@@ -1,0 +1,212 @@
+/// SILK layer decoder: packets of one to three frames, mid/side stereo, 48 kHz output. Port of `dec_API.c` from libopus 1.5.2.
+namespace opus
+
+/// Where the frame comes from: first in the packet, a following one, or no frame at all.
+@derive(Copy, Eq)
+priv enum SilkSource {
+    First
+    Next
+    Lost
+}
+
+struct SilkDecoder {
+    /// One channel; the second appears with the first stereo packet.
+    ch: Vec<SilkChannel>
+    api_channels: u64
+    /// Internal channels in the previous packet.
+    channels: u64 = 0
+    prev_mid_only: bool = false
+    pred_prev_q13: [i32; 2] = [0; 2]
+    mid: [i16; 2] = [0; 2]
+    side: [i16; 2] = [0; 2]
+}
+
+pub fn SilkDecoder.new(api_channels: u64) -> SilkDecoder { SilkDecoder { ch: [SilkChannel {}], api_channels } }
+
+/// Like `silk_InitDecoder`: channels start from scratch, but the previous packet's channel count is kept.
+pub fn SilkDecoder.reset(mut s: SilkDecoder) {
+    for c in mut s.ch { c = SilkChannel {} }
+    s.prev_mid_only = false
+    s.pred_prev_q13 = [0, 0]
+    s.mid = [0, 0]
+    s.side = [0, 0]
+}
+
+@overflow(wrap)
+priv fn silk_read_stereo(mut r: OpusRange) -> [i32; 2] {
+    let n = r.icdf(SILK_STEREO_PRED_JOINT_ICDF, 0, 8)
+    let hi = [n / 5, n % 5]
+    let out = [0i32; 2]
+    for i in 0..2u64 {
+        let a = (r.icdf(SILK_UNIFORM3_ICDF, 0, 8) + 3 * hi[i]).to_u64()
+        let b = r.icdf(SILK_UNIFORM5_ICDF, 0, 8)
+        let low = SILK_STEREO_PRED_QUANT_Q13[a].to_i32()
+        let step = fix_mulwb(SILK_STEREO_PRED_QUANT_Q13[a + 1].to_i32() - low, 6554)
+        out[i] = low + step * (2 * b + 1)
+    }
+    out[0] -= out[1]
+    out
+}
+
+/// Decodes the next SILK frame (10 or 20 ms) into `out0` and, with two channels, `out1`; returns the number of 48 kHz samples.
+/// `packet_ms` is 10, 20, 40 or 60; `fs_khz` is 8, 12 or 16.
+@overflow(wrap)
+pub fn SilkDecoder.frame(
+    mut s: SilkDecoder,
+    mut r: OpusRange,
+    mut out0: [i16],
+    mut out1: [i16],
+    source: SilkSource,
+    channels: u64,
+    fs_khz: i32,
+    packet_ms: u64,
+) -> u64 {
+    let lost = source == .Lost
+    if source != .Next { for n in 0..s.ch.len() { if n < channels { s.ch[n].frames_decoded = 0 } } }
+    if channels > s.channels && channels == 2 {
+        if s.ch.len() < 2 { s.ch.push(SilkChannel {}) } else { s.ch[1] = SilkChannel {} }
+    }
+    let to_mono = channels == 1 && s.channels == 2 && s.ch[0].fs_khz == fs_khz
+    if s.ch[0].frames_decoded == 0 {
+        for n in 0..channels {
+            s.ch[n].frames_per_packet = match packet_ms { 40 => 2, 60 => 3, _ => 1 }
+            s.ch[n].set_rate(fs_khz, if packet_ms <= 10 { 2 } else { 4 })
+        }
+    }
+    if s.api_channels == 2 && channels == 2 && s.channels != 2 {
+        s.pred_prev_q13 = [0, 0]
+        s.side = [0, 0]
+        s.ch[1].rs = s.ch[0].rs.clone()
+    }
+    s.channels = channels
+
+    if !lost && s.ch[0].frames_decoded == 0 { silk_read_header(mut s, mut r, channels) }
+
+    let mid_only = false
+    let pred = s.pred_prev_q13
+    let at = s.ch[0].frames_decoded
+    if channels == 2 && !lost {
+        pred = silk_read_stereo(mut r)
+        if !s.ch[1].vad[at] { mid_only = r.icdf(SILK_STEREO_ONLY_CODE_MID_ICDF, 0, 8) != 0 }
+    }
+    if channels == 2 && !mid_only && s.prev_mid_only {
+        silk_forget_signal(mut s.ch[1])
+        s.ch[1].first_after_reset = true
+    }
+    let has_side = if lost { !s.prev_mid_only } else { !mid_only }
+
+    let x0 = [0i16; 322]
+    let x1 = [0i16; 322]
+    let len = s.ch[0].frame_len
+    let coding: SilkCoding = if at == 0 { .Independent } else { .Conditional }
+    silk_frame(mut s.ch[0], mut r, mut x0[2..2 + len], lost, coding)
+    s.ch[0].frames_decoded = at + 1
+    if channels == 2 {
+        if has_side {
+            // The frame number has already been advanced for mid, so side is compared with the old one.
+            let side: SilkCoding = if at == 0 { .Independent } else if s.prev_mid_only { .IndependentNoLtpScale } else { .Conditional }
+            silk_frame(mut s.ch[1], mut r, mut x1[2..2 + len], lost, side)
+        }
+        s.ch[1].frames_decoded += 1
+    }
+
+    if s.api_channels == 2 && channels == 2 {
+        silk_mid_side(mut s, mut x0, mut x1, pred, fs_khz.to_u64(), len)
+    } else {
+        x0[0] = s.mid[0]
+        x0[1] = s.mid[1]
+        s.mid = [x0[len], x0[len + 1]]
+    }
+
+    let n = len * 48 / fs_khz.to_u64()
+    s.ch[0].rs.run(x0[1..1 + len], mut out0[..n])
+    if s.api_channels == 2 {
+        if channels == 2 {
+            s.ch[1].rs.run(x1[1..1 + len], mut out1[..n])
+        } else if to_mono {
+            // First frame after stereo: the right channel plays out its own filter.
+            s.ch[1].rs.run(x0[1..1 + len], mut out1[..n])
+        } else {
+            let _ = out1.copy_from(out0[..n])
+        }
+    }
+
+    if lost {
+        for n in 0..channels { s.ch[n].last_gain = 10 }
+    } else {
+        s.prev_mid_only = mid_only
+    }
+    n
+}
+
+/// Packet VAD and LBRR flags; the LBRR copies themselves are parsed and discarded.
+@overflow(wrap)
+priv fn silk_read_header(mut s: SilkDecoder, mut r: OpusRange, channels: u64) {
+    let frames = s.ch[0].frames_per_packet
+    let has = [false; 2]
+    for n in 0..channels {
+        for i in 0..frames { s.ch[n].vad[i] = r.bit_logp(1) }
+        has[n] = r.bit_logp(1)
+    }
+    for n in 0..channels {
+        s.ch[n].lbrr = [false; 3]
+        if !has[n] { continue }
+        let flags: i32 = match frames {
+            1 => 1
+            2 => r.icdf(SILK_LBRR_FLAGS_2_ICDF, 0, 8) + 1
+            _ => r.icdf(SILK_LBRR_FLAGS_3_ICDF, 0, 8) + 1
+        }
+        for i in 0..frames { s.ch[n].lbrr[i] = ((flags >> i.to_i32()) & 1) != 0 }
+    }
+    let q = [0i16; 320]
+    for i in 0..frames {
+        for n in 0..channels {
+            if !s.ch[n].lbrr[i] { continue }
+            if channels == 2 && n == 0 {
+                silk_read_stereo(mut r)
+                if !s.ch[1].lbrr[i] { r.icdf(SILK_STEREO_ONLY_CODE_MID_ICDF, 0, 8) }
+            }
+            let coding: SilkCoding = if i > 0 && s.ch[n].lbrr[i - 1] { .Conditional } else { .Independent }
+            silk_read_indices(mut s.ch[n], mut r, true, coding)
+            silk_read_pulses(mut r, mut q, s.ch[n].ix.signal_type, s.ch[n].ix.quant_offset, s.ch[n].frame_len)
+        }
+    }
+}
+
+/// Mid/side to left/right with a smooth predictor change over 8 ms.
+@overflow(wrap)
+priv fn silk_mid_side(mut s: SilkDecoder, mut x0: [i16; 322], mut x1: [i16; 322], pred: [i32; 2], fs: u64, len: u64) {
+    x0[0] = s.mid[0]
+    x0[1] = s.mid[1]
+    x1[0] = s.side[0]
+    x1[1] = s.side[1]
+    s.mid = [x0[len], x0[len + 1]]
+    s.side = [x1[len], x1[len + 1]]
+    let ramp = 8 * fs
+    let denom = 65536 / ramp.to_i32()
+    let p0 = s.pred_prev_q13[0]
+    let p1 = s.pred_prev_q13[1]
+    let d0 = fix_round(fix_mulbb(pred[0] - p0, denom), 16)
+    let d1 = fix_round(fix_mulbb(pred[1] - p1, denom), 16)
+    for i in 0..len {
+        if i < ramp {
+            p0 += d0
+            p1 += d1
+        } else {
+            p0 = pred[0]
+            p1 = pred[1]
+        }
+        let m = x0[i + 1].to_i32()
+        let sum = (x0[i].to_i32() + x0[i + 2].to_i32() + (m << 1)) << 9
+        sum = fix_mlawb(x1[i + 1].to_i32() << 8, sum, p0)
+        sum = fix_mlawb(sum, m << 11, p1)
+        x1[i + 1] = fix_sat16(fix_round(sum, 8))
+    }
+    s.pred_prev_q13 = pred
+    for i in 1..len + 1 {
+        let m = x0[i].to_i32()
+        let d = x1[i].to_i32()
+        x0[i] = fix_sat16(m + d)
+        x1[i] = fix_sat16(m - d)
+    }
+}

@@ -1,0 +1,284 @@
+/// CELT layer decoder, RFC 6716 §4.3. Port of `celt_decoder.c` from libopus 1.5.2 (floating-point variant).
+namespace opus
+
+/// Memory of one channel: 2048 past samples and a 120-sample tail for the next block.
+priv const CELT_MEM: u64 = 2168
+priv const CELT_HISTORY: u64 = 2048
+
+struct CeltDecoder {
+    chans: u64
+    mem: Vec<f32>
+    rng: u32 = 0
+    /// Consecutive loss, in 2.5 ms blocks.
+    lost: i32 = 0
+    plc_noise: bool = true
+    plc_pitch: u64 = 0
+    /// The previous frame was pitch-based concealment: the tail has to be folded with the postfilter.
+    fold: bool = false
+    /// The channel tails are identical: the previous frame was mono.
+    same_tail: bool = false
+    comb: CeltComb = CeltComb {}
+    comb_old: CeltComb = CeltComb {}
+    preemph: [f32; 2] = [0.0; 2]
+    lpc: [f32; 48] = [0.0; 48]
+    energy: [f32; 42] = [0.0; 42]
+    log1: [f32; 42] = [-28.0; 42]
+    log2: [f32; 42] = [-28.0; 42]
+    floor: [f32; 42] = [0.0; 42]
+}
+
+/// Large scratch arrays; their contents are not needed between calls.
+priv struct CeltScratch {
+    w: [f32; 3520] = [0.0; 3520]
+    freq: [f32; 960] = [0.0; 960]
+    freq2: [f32; 960] = [0.0; 960]
+    fft: CeltFft = CeltFft {}
+    pitch: [f32; 1024] = [0.0; 1024]
+}
+
+pub fn CeltDecoder.new(chans: u64) -> CeltDecoder { CeltDecoder { chans, mem: Vec.filled(chans * CELT_MEM, 0.0f32) } }
+
+pub fn CeltDecoder.reset(mut s: CeltDecoder) {
+    s.mem.items.fill(0.0)
+    s.rng = 0
+    s.lost = 0
+    s.plc_noise = true
+    s.plc_pitch = 0
+    s.fold = false
+    s.same_tail = false
+    s.comb = CeltComb {}
+    s.comb_old = CeltComb {}
+    s.preemph = [0.0; 2]
+    s.lpc = [0.0; 48]
+    s.energy = [0.0; 42]
+    s.log1 = [-28.0; 42]
+    s.log2 = [-28.0; 42]
+    s.floor = [0.0; 42]
+}
+
+/// Decodes a frame of `n = 120 << lm` samples into `out0` and, with two channels, `out1`. `bytes` is the length without redundancy;
+/// `bytes <= 1` means a lost frame. `false`: read past the end, so the frame is corrupt. `chans`: stream channels, bands `start..end`.
+@overflow(wrap)
+pub fn CeltDecoder.frame(
+    mut s: CeltDecoder,
+    mut k: CeltScratch,
+    mut r: OpusRange,
+    bytes: u64,
+    mut out0: [f32],
+    mut out1: [f32],
+    n: u64,
+    chans: u64,
+    start: u64,
+    end: u64,
+) -> bool {
+    let lm: u64 = match n { 120 => 0, 240 => 1, 480 => 2, _ => 3 }
+    if bytes <= 1 {
+        celt_conceal(mut s, mut k, n, lm, start, end)
+        celt_output(mut s, mut out0, mut out1, n)
+        return true
+    }
+    if s.lost == 0 { s.plc_noise = false }
+    if chans == 1 {
+        for i in 0..CELT_BANDS { if s.energy[CELT_BANDS + i] > s.energy[i] { s.energy[i] = s.energy[CELT_BANDS + i] } }
+    }
+    let total = (bytes * 8).to_i32()
+    let silence = r.tell() >= total || (r.tell() == 1 && r.bit_logp(15))
+    if silence { r.total_bits += (total - r.tell()).to_u32() }
+    let comb = CeltComb {}
+    if start == 0 && r.tell() + 16 <= total && r.bit_logp(1) {
+        let octave = r.uint(6)
+        comb.period = ((16u32 << octave) + r.bits(4 + octave) - 1).to_u64()
+        let g = r.bits(3)
+        if r.tell() + 2 <= total { comb.tapset = r.icdf(CELT_TAPSET_ICDF, 0, 2).to_u64() }
+        comb.gain = 0.09375 * (g + 1).to_f32()
+    }
+    let transient = lm > 0 && r.tell() + 3 <= total && r.bit_logp(3)
+    let intra = r.tell() + 3 <= total && r.bit_logp(3)
+    if !intra && s.lost != 0 { celt_guess_energy(mut s, start, end, lm) }
+    celt_coarse_energy(mut r, mut s.energy, start, end, intra, chans, lm)
+    let tf = celt_read_tf(mut r, start, end, transient, lm)
+    let spread: i32 = if r.tell() + 4 <= total { r.icdf(CELT_SPREAD_ICDF, 0, 5) } else { 2 }
+
+    let cap = celt_caps(lm, chans)
+    let offsets = [0i32; 21]
+    let logp: u32 = 6
+    let room = total << 3
+    let tell = r.tell_frac()
+    for i in start..end {
+        let width = (chans.to_i32() * celt_width(i)) << lm.to_i32()
+        let quanta = fix_min(width << 3, fix_max(48, width))
+        let now = logp
+        let boost: i32 = 0
+        while tell + (now << 3).to_i32() < room && boost < cap[i] {
+            let more = r.bit_logp(now)
+            tell = r.tell_frac()
+            if !more { break }
+            boost += quanta
+            room -= quanta
+            now = 1
+        }
+        offsets[i] = boost
+        if boost > 0 && logp > 2 { logp -= 1 }
+    }
+    let trim: i32 = if tell + 48 <= room { r.icdf(CELT_TRIM_ICDF, 0, 7) } else { 5 }
+    let bits = (total << 3) - r.tell_frac() - 1
+    let anti: i32 = if transient && lm >= 2 && bits >= (lm.to_i32() + 2) << 3 { 8 } else { 0 }
+    bits -= anti
+    let a = celt_allocate(mut r, start, end, offsets, cap, trim, bits, chans, lm)
+    celt_fine_energy(mut r, mut s.energy, start, end, a.fine, chans)
+
+    let band = CeltBand { intensity: a.intensity, spread, seed: s.rng, no_inversion: s.chans == 1 }
+    let masks = celt_all_bands(mut band, mut r, mut k.w, start, end, chans, a, tf, transient, (total << 3) - anti, lm)
+    let refill = anti > 0 && r.bits(1) != 0
+    celt_final_energy(mut r, mut s.energy, start, end, a, total - r.tell(), chans)
+    if refill { celt_anti_collapse(s, mut k.w, masks, lm, chans, start, end, a, band.seed) }
+    if silence { for i in 0..chans * CELT_BANDS { s.energy[i] = -28.0 } }
+
+    for c in 0..s.chans { s.mem.copy_within(c * CELT_MEM, c * CELT_MEM + n, CELT_MEM - n) }
+    if s.fold { celt_fold(mut s, n) }
+    celt_synthesis(mut s, mut k, n, lm, chans, start, end, transient, silence)
+    for c in 0..s.chans {
+        let at = c * CELT_MEM + CELT_HISTORY - n
+        celt_comb(mut s.mem, at, 120, s.comb_old, s.comb)
+        if lm != 0 { celt_comb(mut s.mem, at + 120, n - 120, s.comb, comb) }
+    }
+    s.comb_old = if lm != 0 { comb } else { s.comb }
+    s.comb = comb
+
+    if chans == 1 { for i in 0..CELT_BANDS { s.energy[CELT_BANDS + i] = s.energy[i] } }
+    if transient {
+        for i in 0..42u64 { if s.energy[i] < s.log1[i] { s.log1[i] = s.energy[i] } }
+    } else {
+        s.log2 = s.log1
+        s.log1 = s.energy
+    }
+    let rise = fix_min(160, s.lost + (1i32 << lm.to_i32())).to_f32() * 0.001
+    for i in 0..42u64 {
+        let up = s.floor[i] + rise
+        s.floor[i] = if up < s.energy[i] { up } else { s.energy[i] }
+    }
+    for i in 0..CELT_BANDS {
+        if i >= start && i < end { continue }
+        for c in 0..2u64 {
+            s.energy[c * CELT_BANDS + i] = 0.0
+            s.log1[c * CELT_BANDS + i] = -28.0
+            s.log2[c * CELT_BANDS + i] = -28.0
+        }
+    }
+    s.rng = r.rng
+    celt_output(mut s, mut out0, mut out1, n)
+    s.lost = 0
+    s.fold = false
+    r.tell() <= total
+}
+
+@overflow(wrap)
+priv fn celt_output(mut s: CeltDecoder, mut out0: [f32], mut out1: [f32], n: u64) {
+    s.preemph[0] = celt_deemphasis(s.mem[CELT_HISTORY - n..CELT_HISTORY], mut out0[..n], s.preemph[0])
+    if s.chans == 2 {
+        s.preemph[1] = celt_deemphasis(s.mem[CELT_MEM + CELT_HISTORY - n..CELT_MEM + CELT_HISTORY], mut out1[..n], s.preemph[1])
+    }
+}
+
+/// After a loss the predicted energy is lowered conservatively.
+@overflow(wrap)
+priv fn celt_guess_energy(mut s: CeltDecoder, start: u64, end: u64, lm: u64) {
+    let missing = fix_min(10, s.lost >> lm.to_i32()).to_f32()
+    let safety: f32 = match lm { 0 => 1.5, 1 => 0.5, _ => 0.0 }
+    for c in 0..2u64 {
+        for i in c * CELT_BANDS + start..c * CELT_BANDS + end {
+            let e0 = s.energy[i]
+            let e1 = s.log1[i]
+            let e2 = s.log2[i]
+            if e0 < std.f32.max(e1, e2) {
+                let slope = std.f32.max(e1 - e0, 0.5 * (e2 - e0))
+                e0 = std.f32.max(-20.0, e0 - std.f32.max(0.0, (1.0 + missing) * slope))
+            } else {
+                e0 = std.f32.min(std.f32.min(e0, e1), e2)
+            }
+            s.energy[i] = e0 - safety
+        }
+    }
+}
+
+/// Fills short blocks left without pulses with noise.
+@overflow(wrap)
+priv fn celt_anti_collapse(
+    s: CeltDecoder, mut w: [f32], masks: [u8; 42], lm: u64, chans: u64, start: u64, end: u64, a: CeltAlloc, seed0: u32,
+) {
+    let seed = seed0
+    for i in start..end {
+        let n0 = celt_width(i)
+        let depth = celt_udiv(1 + a.pulses[i], n0) >> lm.to_i32()
+        let thresh = 0.5 * celt_exp2(-0.125 * depth.to_f32())
+        let norm = 1.0 / (n0 << lm.to_i32()).to_f32().sqrt()
+        for c in 0..chans {
+            let at = c * CELT_BANDS + i
+            let p1 = s.log1[at]
+            let p2 = s.log2[at]
+            if chans == 1 {
+                p1 = std.f32.max(p1, s.log1[CELT_BANDS + i])
+                p2 = std.f32.max(p2, s.log2[CELT_BANDS + i])
+            }
+            let diff = std.f32.max(0.0, s.energy[at] - std.f32.min(p1, p2))
+            let g = 2.0 * celt_exp2(-diff)
+            if lm == 3 { g *= 1.41421356 }
+            g = std.f32.min(thresh, g) * norm
+            let x = c * CELT_RIGHT + (CELT_EBAND5MS[i].to_u64() << lm)
+            let touched = false
+            for b in 0..1u64 << lm {
+                if (masks[i * chans + c].to_u32() & (1u32 << b.to_u32())) != 0 { continue }
+                for j in 0..n0.to_u64() {
+                    seed = celt_rand(seed)
+                    w[x + (j << lm) + b] = if (seed & 0x8000) != 0 { g } else { -g }
+                }
+                touched = true
+            }
+            if touched { celt_renormalise(mut w[x..x + (n0.to_u64() << lm)], 1.0) }
+        }
+    }
+}
+
+/// Restores the energy of the band shapes.
+@overflow(wrap)
+priv fn celt_denormalise(x: [f32], mut freq: [f32], e: [f32], start: u64, end: u64, lm: u64, n: u64, silence: bool) {
+    if silence {
+        opus_zero(mut freq[..n])
+        return
+    }
+    opus_zero(mut freq[..CELT_EBAND5MS[start].to_u64() << lm])
+    for i in start..end {
+        let g = celt_exp2(std.f32.min(32.0, e[i] + CELT_EMEANS[i]))
+        for j in CELT_EBAND5MS[i].to_u64() << lm..CELT_EBAND5MS[i + 1].to_u64() << lm { freq[j] = x[j] * g }
+    }
+    opus_zero(mut freq[CELT_EBAND5MS[end].to_u64() << lm..n])
+}
+
+/// Turns band shapes in `k.w` and energies into audio in the channel memory.
+@overflow(wrap)
+priv fn celt_synthesis(
+    mut s: CeltDecoder, mut k: CeltScratch, n: u64, lm: u64, chans: u64, start: u64, end: u64, transient: bool, silence: bool,
+) {
+    let blocks = if transient { 1u64 << lm } else { 1 }
+    let half = n / blocks
+    celt_denormalise(k.w[..960], mut k.freq, s.energy[..21], start, end, lm, n, silence)
+    if chans == 2 {
+        celt_denormalise(k.w[960..1920], mut k.freq2, s.energy[21..42], start, end, lm, n, silence)
+        if s.chans == 1 { for i in 0..n { k.freq[i] = 0.5 * k.freq[i] + 0.5 * k.freq2[i] } }
+    }
+    let at = CELT_HISTORY - n
+    for b in 0..blocks {
+        celt_imdct(mut k.fft, k.freq, b, blocks, half, mut s.mem[at + b * half..at + b * half + half + 120])
+    }
+    if s.chans == 1 { return }
+    if chans == 1 && s.same_tail {
+        s.mem.copy_within(CELT_MEM + at, at, n + 120)
+        return
+    }
+    s.same_tail = chans == 1
+    let to = CELT_MEM + at
+    for b in 0..blocks {
+        let freq = if chans == 1 { k.freq[..] } else { k.freq2[..] }
+        celt_imdct(mut k.fft, freq, b, blocks, half, mut s.mem[to + b * half..to + b * half + half + 120])
+    }
+}

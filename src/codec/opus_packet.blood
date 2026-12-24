@@ -1,0 +1,121 @@
+/// Opus packet header and frame layout, RFC 6716 §3.
+namespace opus
+
+/// Frame codec. `None` means there has been no frame yet.
+@derive(Copy, Eq)
+priv enum OpusMode {
+    None
+    Silk
+    Hybrid
+    Celt
+}
+
+/// A parsed packet: everything the header says, plus the frame lengths.
+priv struct OpusPacket {
+    mode: OpusMode
+    /// Channels in the stream.
+    channels: u64
+    /// 48 kHz samples per frame.
+    frame: u64
+    /// CELT bands end before this one: 13 NB, 17 MB and WB, 19 SWB, 21 FB.
+    end_band: u64
+    /// SILK internal sample rate.
+    silk_khz: i32
+    count: u64
+    /// Where the first frame starts.
+    offset: u64
+    size: [u16; 48]
+}
+
+/// Parses a packet; `None` means it violates the RFC.
+@overflow(wrap)
+priv fn opus_parse_packet(data: [u8]) -> Option<OpusPacket> {
+    if data.len() == 0 { return .None }
+    let toc = data[0].to_u32()
+    let config = (toc >> 3).to_u64()
+    let p = OpusPacket {
+        mode: .Silk, channels: if (toc & 4) != 0 { 2 } else { 1 }, frame: 0, end_band: 21, silk_khz: 16, count: 1, offset: 1, size: [0; 48],
+    }
+    if config >= 16 {
+        p.mode = .Celt
+        p.frame = 120u64 << (config & 3)
+        p.end_band = match (config >> 2) & 3 { 0 => 13, 1 => 17, 2 => 19, _ => 21 }
+    } else if config >= 12 {
+        p.mode = .Hybrid
+        p.frame = if (config & 1) != 0 { 960 } else { 480 }
+        p.end_band = if config < 14 { 19 } else { 21 }
+    } else {
+        p.frame = match config & 3 { 0 => 480, 1 => 960, 2 => 1920, _ => 2880 }
+        p.end_band = if config < 4 { 13 } else { 17 }
+        p.silk_khz = match config >> 2 { 0 => 8, 1 => 12, _ => 16 }
+    }
+
+    let at: u64 = 1
+    let end = data.len()
+    let last = end - at
+    match toc & 3 {
+        0 => {}
+        1 => {
+            p.count = 2
+            if (last & 1) != 0 { return .None }
+            last = last / 2
+            if last > 1275 { return .None }
+            p.size[0] = last.to_u16()
+        }
+        2 => {
+            p.count = 2
+            if !opus_read_size(data, mut at, end, mut p.size[0]) { return .None }
+            last = end - at - p.size[0].to_u64()
+        }
+        _ => {
+            if end < 2 { return .None }
+            let head = data[1].to_u32()
+            at = 2
+            p.count = (head & 63).to_u64()
+            if p.count == 0 || p.count * p.frame > 5760 { return .None }
+            if (head & 0x40) != 0 {
+                loop {
+                    if at >= end { return .None }
+                    let b = data[at].to_u64()
+                    at += 1
+                    let skip = if b == 255 { 254 } else { b }
+                    if skip > end - at { return .None }
+                    end -= skip
+                    if b != 255 { break }
+                }
+            }
+            if (head & 0x80) != 0 {
+                let sum: u64 = 0
+                for i in 0..p.count - 1 {
+                    if !opus_read_size(data, mut at, end, mut p.size[i]) { return .None }
+                    sum += p.size[i].to_u64()
+                }
+                if sum > end - at { return .None }
+                last = end - at - sum
+            } else {
+                last = (end - at) / p.count
+                if last * p.count != end - at || last > 1275 { return .None }
+                for i in 0..p.count - 1 { p.size[i] = last.to_u16() }
+            }
+        }
+    }
+    if last > 1275 { return .None }
+    p.size[p.count - 1] = last.to_u16()
+    p.offset = at
+    .Some(p)
+}
+
+/// Frame length in one or two bytes; `false` means the frame does not fit before `end`.
+@overflow(wrap)
+priv fn opus_read_size(data: [u8], mut at: u64, end: u64, mut size: u16) -> bool {
+    if at >= end { return false }
+    let n = data[at].to_u64()
+    at += 1
+    if n >= 252 {
+        if at >= end { return false }
+        n += 4 * data[at].to_u64()
+        at += 1
+    }
+    size = n.to_u16()
+    n <= end - at
+}

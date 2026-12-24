@@ -1,0 +1,166 @@
+/// CELT loss concealment: period repetition through LPC, or noise at the background energy. Port of `celt_decode_lost`, libopus 1.5.2.
+namespace opus
+
+@inline
+@overflow(wrap)
+priv fn plc_dot(x: [f32], y: [f32]) -> f32 {
+    let n = x.len()
+    let acc = std.simd.f32x8.splat(0.0)
+    let i: u64 = 0
+    while i + 8 <= n {
+        acc = std.simd.f32x8.fma(std.simd.f32x8.load_slice(x, i), std.simd.f32x8.load_slice(y, i), acc)
+        i += 8
+    }
+    let sum = std.simd.f32x8.reduce_add(acc)
+    while i < n {
+        sum += x[i] * y[i]
+        i += 1
+    }
+    sum
+}
+
+/// Levinson-Durbin: coefficients of order `p` from the autocorrelation.
+@overflow(wrap)
+priv fn plc_lpc(ac: [f32], mut out: [f32], p: u64) {
+    opus_zero(mut out[..p])
+    if ac[0] <= 1.0e-10 { return }
+    let error = ac[0]
+    for i in 0..p {
+        let rr = ac[i + 1]
+        for j in 0..i { rr += out[j] * ac[i - j] }
+        let r = -rr / error
+        out[i] = r
+        for j in 0..(i + 1) >> 1 {
+            let a = out[j]
+            let b = out[i - 1 - j]
+            out[j] = a + r * b
+            out[i - 1 - j] = b + r * a
+        }
+        error -= r * r * error
+        if error <= 0.001 * ac[0] { return }
+    }
+}
+
+/// Pitch period from the last 2048 samples, 100..720. `w` and `t` are scratch space.
+@overflow(wrap)
+priv fn plc_pitch(mem: [f32], chans: u64, mut w: [f32], mut t: [f32]) -> u64 {
+    pitch_halve(mem[..2048], if chans == 2 { mem[CELT_MEM..CELT_MEM + 2048] } else { mem[..0] }, mut w[..1024])
+    720 - pitch_search(w[360..1024], w[..1024], 1328, 620, mut t)
+}
+
+/// Synthesizes `n` samples into the channel memory in place of a lost frame.
+@overflow(wrap)
+priv fn celt_conceal(mut s: CeltDecoder, mut k: CeltScratch, n: u64, lm: u64, start: u64, end: u64) {
+    if s.lost >= 40 || start != 0 || s.plc_noise {
+        for c in 0..s.chans { s.mem.copy_within(c * CELT_MEM, c * CELT_MEM + n, CELT_MEM - n) }
+        if s.fold { celt_fold(mut s, n) }
+        let decay: f32 = if s.lost == 0 { 1.5 } else { 0.5 }
+        let seed = s.rng
+        for c in 0..s.chans {
+            for i in start..end {
+                let e = c * CELT_BANDS + i
+                s.energy[e] = std.f32.max(s.floor[e], s.energy[e] - decay)
+                let at = c * CELT_RIGHT + (CELT_EBAND5MS[i].to_u64() << lm)
+                let len = celt_width(i).to_u64() << lm
+                for j in at..at + len {
+                    seed = celt_rand(seed)
+                    k.w[j] = (seed.to_i32() >> 20).to_f32()
+                }
+                celt_renormalise(mut k.w[at..at + len], 1.0)
+            }
+        }
+        s.rng = seed
+        celt_synthesis(mut s, mut k, n, lm, s.chans, start, end, false, false)
+        s.fold = false
+        s.plc_noise = true
+    } else {
+        let fade: f32 = 0.8
+        if s.lost == 0 {
+            s.plc_pitch = plc_pitch(s.mem, s.chans, mut k.w, mut k.pitch)
+            fade = 1.0
+        }
+        for c in 0..s.chans { plc_repeat(mut s, mut k.w, c, n, fade) }
+        s.fold = true
+        s.same_tail = false
+    }
+    s.lost = fix_min(10000, s.lost + (1i32 << lm.to_i32()))
+}
+
+/// Continues channel `c` by repeating the last period through the LPC filter.
+@overflow(wrap)
+priv fn plc_repeat(mut s: CeltDecoder, mut w: [f32], c: u64, n: u64, fade: f32) {
+    let base = c * CELT_MEM
+    let pitch = s.plc_pitch
+    // Excitation: w[24..1048], preceded by 24 samples of filter history.
+    opus_copy(mut w[..1048], s.mem[base + CELT_HISTORY - 1048..base + CELT_HISTORY])
+    if s.lost == 0 {
+        opus_copy(mut w[1100..2124], s.mem[base + 1024..base + 2048])
+        for i in 0..120u64 {
+            w[1100 + i] *= CELT_WINDOW120[i]
+            w[2123 - i] *= CELT_WINDOW120[i]
+        }
+        let ac = [0.0f32; 25]
+        for i in 0..25u64 { ac[i] = plc_dot(w[1100 + i..2124], w[1100..2124 - i]) }
+        ac[0] *= 1.0001
+        for i in 1..25u64 { ac[i] -= ac[i] * (0.008 * 0.008) * i.to_f32() * i.to_f32() }
+        plc_lpc(ac, mut s.lpc[c * 24..c * 24 + 24], 24)
+    }
+    // Coefficients in reverse order so that the convolution runs sequentially.
+    let back = [0.0f32; 24]
+    for i in 0..24u64 { back[i] = s.lpc[c * 24 + 23 - i] }
+    let len = if 2 * pitch < 1024 { 2 * pitch } else { 1024 }
+    let i: u64 = 1048
+    while i > 1048 - len {
+        i -= 1
+        w[i] = w[i] + plc_dot(back, w[i - 24..i])
+    }
+    let half = len >> 1
+    let e1 = 1.0 + celt_energy(w[1048 - half..1048])
+    let e2 = 1.0 + celt_energy(w[1048 - 2 * half..1048 - half])
+    let decay = (std.f32.min(e1, e2) / e2).sqrt()
+
+    let to = base + CELT_HISTORY - n
+    s.mem.copy_within(base, base + n, CELT_HISTORY - n)
+    let total = n + 120
+    let gain = fade * decay
+    let s1: f32 = 0.0
+    let j: u64 = 0
+    for i in 0..total {
+        if j >= pitch {
+            j -= pitch
+            gain *= decay
+        }
+        s.mem[to + i] = gain * w[1048 - pitch + j]
+        let old = s.mem[to - pitch + j]
+        s1 += old * old
+        j += 1
+    }
+    for i in to..to + total { s.mem[i] = s.mem[i] - plc_dot(back, s.mem[i - 24..i]) }
+    let s2 = celt_energy(s.mem[to..to + total])
+    if !(s1 > 0.2 * s2) {
+        opus_zero(mut s.mem[to..to + total])
+    } else if s1 < s2 {
+        let ratio = ((s1 + 1.0) / (s2 + 1.0)).sqrt()
+        for i in 0..120u64 { s.mem[to + i] *= 1.0 - CELT_WINDOW120[i] * (1.0 - ratio) }
+        celt_scale(mut s.mem[to + 120..to + total], ratio)
+    }
+}
+
+/// Prepares the tail after period repetition: removes the postfilter and overlaps with the window as the MDCT would.
+@overflow(wrap)
+priv fn celt_fold(mut s: CeltDecoder, n: u64) {
+    let t = if s.comb.period < 15 { 15 } else { s.comb.period }
+    let b = s.comb.tapset * 3
+    let g = -s.comb.gain
+    for c in 0..s.chans {
+        let at = c * CELT_MEM + CELT_HISTORY - n
+        let tmp = [0.0f32; 120]
+        let i: u64 = 0
+        while i < 120 {
+            let v = celt_taps(s.mem, at + i - t, g * CELT_COMB_GAINS[b], g * CELT_COMB_GAINS[b + 1], g * CELT_COMB_GAINS[b + 2])
+            std.simd.f32x8.store_slice(std.simd.f32x8.load_slice(s.mem, at + i) + v, mut tmp, i)
+            i += 8
+        }
+        for i in 0..60u64 { s.mem[at + i] = CELT_WINDOW120[i] * tmp[119 - i] + CELT_WINDOW120[119 - i] * tmp[i] }
+    }
+}

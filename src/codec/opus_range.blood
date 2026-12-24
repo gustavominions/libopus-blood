@@ -1,0 +1,199 @@
+/// Opus range decoder, RFC 6716 §4.1. Port of `entdec.c` from libopus 1.5.2.
+/// Reading past the end of the frame yields zeros, as the RFC requires: corrupt input never hits an array bound.
+namespace opus
+
+struct OpusRange {
+    buf: [u8]
+    /// Number of frame bytes available (redundancy cuts off the tail).
+    storage: u64
+    offs: u64
+    end_offs: u64
+    end_window: u32
+    end_bits: u32
+    /// Total bits read, as in `ec_tell`.
+    total_bits: u32
+    rng: u32
+    val: u32
+    ext: u32
+    rem: u32
+    error: bool
+}
+
+@overflow(wrap)
+pub fn OpusRange.new(buf: [u8]) -> OpusRange {
+    let r = OpusRange {
+        buf, storage: buf.len(), offs: 0, end_offs: 0, end_window: 0, end_bits: 0, total_bits: 9, rng: 128, val: 0, ext: 0, rem: 0, error: false,
+    }
+    r.rem = range_read_byte(mut r)
+    r.val = r.rng - 1 - (r.rem >> 1)
+    range_normalize(mut r)
+    r
+}
+
+@inline(always)
+@overflow(wrap)
+priv fn range_read_byte(mut r: OpusRange) -> u32 {
+    if r.offs >= r.storage { return 0 }
+    let b = r.buf[r.offs]
+    r.offs += 1
+    b.to_u32()
+}
+
+@inline(always)
+@overflow(wrap)
+priv fn range_normalize(mut r: OpusRange) {
+    while r.rng <= 0x80_0000 {
+        r.total_bits += 8
+        r.rng = r.rng << 8
+        let prev = r.rem
+        r.rem = range_read_byte(mut r)
+        let sym = ((prev << 8) | r.rem) >> 1
+        r.val = ((r.val << 8) + (255 & (sym ^ 0xffff_ffff))) & 0x7fff_ffff
+    }
+}
+
+/// Decodes a symbol from the inverse CDF that starts at `t[at]` and ends with zero; frequencies sum to `1 << bits`.
+@inline
+@overflow(wrap)
+pub fn OpusRange.icdf(mut r: OpusRange, t: [u8], at: u64, bits: u32) -> i32 {
+    let d = r.val
+    let q = r.rng >> bits
+    let s = r.rng
+    let i = at
+    let top = s
+    loop {
+        top = s
+        s = q * t[i].to_u32()
+        if d >= s { break }
+        i += 1
+    }
+    r.val = d - s
+    r.rng = top - s
+    range_normalize(mut r)
+    (i - at).to_i32()
+}
+
+/// Decodes a bit that is 1 with probability `1 / (1 << logp)`.
+@inline
+@overflow(wrap)
+pub fn OpusRange.bit_logp(mut r: OpusRange, logp: u32) -> bool {
+    let s = r.rng >> logp
+    let one = r.val < s
+    if one {
+        r.rng = s
+    } else {
+        r.val -= s
+        r.rng -= s
+    }
+    range_normalize(mut r)
+    one
+}
+
+@inline
+@overflow(wrap)
+pub fn OpusRange.decode(mut r: OpusRange, ft: u32) -> u32 {
+    r.ext = r.rng / ft
+    let s = r.val / r.ext + 1
+    ft - if s < ft { s } else { ft }
+}
+
+@inline
+@overflow(wrap)
+pub fn OpusRange.decode_bin(mut r: OpusRange, bits: u32) -> u32 {
+    r.ext = r.rng >> bits
+    let ft = 1u32 << bits
+    let s = r.val / r.ext + 1
+    ft - if s < ft { s } else { ft }
+}
+
+@inline
+@overflow(wrap)
+pub fn OpusRange.update(mut r: OpusRange, fl: u32, fh: u32, ft: u32) {
+    let s = r.ext * (ft - fh)
+    r.val -= s
+    r.rng = if fl > 0 { r.ext * (fh - fl) } else { r.rng - s }
+    range_normalize(mut r)
+}
+
+/// Decodes a uniformly distributed number in `[0, ft)`, `ft >= 2`.
+@overflow(wrap)
+pub fn OpusRange.uint(mut r: OpusRange, ft: u32) -> u32 {
+    let top = ft - 1
+    let bits = 32 - top.leading_zeros()
+    if bits <= 8 {
+        let s = r.decode(ft)
+        r.update(s, s + 1, ft)
+        return s
+    }
+    bits -= 8
+    let ft1 = (top >> bits) + 1
+    let s = r.decode(ft1)
+    r.update(s, s + 1, ft1)
+    let t = (s << bits) | r.bits(bits)
+    if t <= top { return t }
+    r.error = true
+    top
+}
+
+/// Reads up to 25 raw bits from the end of the frame.
+@overflow(wrap)
+pub fn OpusRange.bits(mut r: OpusRange, n: u32) -> u32 {
+    while r.end_bits < n {
+        if r.end_offs < r.storage {
+            r.end_offs += 1
+            r.end_window |= r.buf[r.storage - r.end_offs].to_u32() << r.end_bits
+        }
+        r.end_bits += 8
+    }
+    let v = r.end_window & ((1u32 << n) - 1)
+    r.end_window = r.end_window >> n
+    r.end_bits -= n
+    r.total_bits += n
+    v
+}
+
+/// Bits read so far, rounded up.
+@inline
+@overflow(wrap)
+pub fn OpusRange.tell(r: OpusRange) -> i32 { (r.total_bits - (32 - r.rng.leading_zeros())).to_i32() }
+
+/// Bits read so far, in eighths of a bit.
+@overflow(wrap)
+pub fn OpusRange.tell_frac(r: OpusRange) -> i32 {
+    let l = 32 - r.rng.leading_zeros()
+    let q = r.rng >> (l - 16)
+    let b = (q >> 12) - 8
+    if q > RANGE_CORRECTION[b.to_u64()] { b += 1 }
+    ((r.total_bits << 3) - ((l << 3) + b)).to_i32()
+}
+
+priv const RANGE_CORRECTION: [u32; 8] = [35733, 38967, 42495, 46340, 50535, 55109, 60097, 65535]
+
+/// Decodes a Laplace-distributed number: `fs` is the weight of zero out of 32768, `decay` is the decay rate.
+@overflow(wrap)
+pub fn OpusRange.laplace(mut r: OpusRange, fs0: u32, decay: u32) -> i32 {
+    let fs = fs0
+    let val: i32 = 0
+    let fm = r.decode_bin(15)
+    let fl: u32 = 0
+    if fm >= fs {
+        val = 1
+        fl = fs
+        fs = (((32768 - 32 - fs) * (16384 - decay)) >> 15) + 1
+        while fs > 1 && fm >= fl + 2 * fs {
+            fs *= 2
+            fl += fs
+            fs = (((fs - 2) * decay) >> 15) + 1
+            val += 1
+        }
+        if fs <= 1 {
+            let di = (fm - fl) >> 1
+            val += di.to_i32()
+            fl += 2 * di
+        }
+        if fm < fl + fs { val = -val } else { fl += fs }
+    }
+    let fh = fl + fs
+    r.update(fl, if fh < 32768 { fh } else { 32768 }, 32768)
+    val
+}

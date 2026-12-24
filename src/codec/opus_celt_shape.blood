@@ -1,0 +1,626 @@
+/// CELT spectrum shape in the encoder: PVQ search, band splitting and stereo. Port of `bands.c`, `vq.c` and `cwrs.c` from libopus 1.5.2.
+///
+/// Work arrays follow the decoder's layout (see [[opus.celt_all_bands]]); above it are the copies for trying a band twice.
+namespace opus
+
+priv const SHAPE_X1: u64 = 3520
+priv const SHAPE_Y1: u64 = 3696
+priv const SHAPE_X2: u64 = 3872
+priv const SHAPE_Y2: u64 = 4048
+priv const SHAPE_NORM: u64 = 4224
+priv const SHAPE_WORK: u64 = 4400
+
+/// Scratch space and settings shared by all bands of a frame.
+priv struct CeltShape {
+    w: [f32; 4400] = [0.0; 4400]
+    /// Pulses of the vector being searched, as doubled floats and as signed integers.
+    y: [f32; 176] = [0.0; 176]
+    pulses: [i32; 176] = [0; 176]
+    bytes: [u8; 1276] = [0; 1276]
+    energy: [f32; 42] = [0.0; 42]
+    band: CeltBand = CeltBand { intensity: 0, spread: 2, seed: 0, no_inversion: false }
+    /// Rounds the stereo angle down (-1), up (1) or to the nearest step (0).
+    round: i32 = 0
+    /// Reconstructs the band as the decoder will: needed for folding and for comparing two tries.
+    resynth: bool = false
+    /// Do not let a split leave one short block without any bits.
+    avoid_noise: bool = false
+}
+
+/// Greedy search for the `k`-pulse vector closest to `x`, which is made non-negative. Leaves the signed pulses in `s.pulses`, returns their sum of squares.
+@overflow(wrap)
+priv fn shape_search(mut x: [f32], mut y: [f32], mut iy: [i32], k: i32) -> f32 {
+    let n = x.len()
+    let negative = [false; 176]
+    let sum: f32 = 0.0
+    for j in 0..n {
+        negative[j] = x[j] < 0.0
+        x[j] = x[j].abs()
+        iy[j] = 0
+        y[j] = 0.0
+        sum += x[j]
+    }
+    let xy: f32 = 0.0
+    let yy: f32 = 0.0
+    let left = k
+    if k > n.to_i32() >> 1 {
+        if !(sum > 1.0e-15 && sum < 64.0) {
+            x.fill(0.0)
+            x[0] = 1.0
+            sum = 1.0
+        }
+        let scale = (k.to_f32() + 0.8) * (1.0 / sum)
+        for j in 0..n {
+            let v = (scale * x[j]).floor()
+            iy[j] = v.to_i32()
+            yy += v * v
+            xy += x[j] * v
+            y[j] = 2.0 * v
+            left -= iy[j]
+        }
+    }
+    if left > n.to_i32() + 3 {
+        let t = left.to_f32()
+        yy += t * t + t * y[0]
+        iy[0] += left
+        left = 0
+    }
+    for _ in 0..left {
+        yy += 1.0
+        let best = shape_best(x, y, xy, yy)
+        xy += x[best]
+        yy += y[best]
+        y[best] += 2.0
+        iy[best] += 1
+    }
+    for j in 0..n { if negative[j] { iy[j] = -iy[j] } }
+    yy
+}
+
+/// Where the next pulse raises `(x·y)² / (y·y)` the most.
+@inline
+@overflow(wrap)
+priv fn shape_best(x: [f32], y: [f32], xy: f32, yy: f32) -> u64 {
+    let best: u64 = 0
+    let num: f32 = -1.0
+    let den: f32 = 1.0
+    for j in 0..x.len() {
+        let r = xy + x[j]
+        let e = yy + y[j]
+        if den * (r * r) > e * num {
+            den = e
+            num = r * r
+            best = j
+        }
+    }
+    best
+}
+
+/// Writes the pulses as their number among all combinations.
+@overflow(wrap)
+priv fn shape_write_pulses(mut r: OpusRangeEnc, iy: [i32], pulses: u64) {
+    let n = iy.len()
+    let j = n - 1
+    let i: u32 = if iy[j] < 0 { 1 } else { 0 }
+    let k = iy[j].abs().to_u64()
+    while j > 0 {
+        j -= 1
+        i += celt_pvq_u(n - j, k)
+        k += iy[j].abs().to_u64()
+        if iy[j] < 0 { i += celt_pvq_u(n - j, k + 1) }
+    }
+    r.uint(i, celt_pvq_u(n, pulses) + celt_pvq_u(n, pulses + 1))
+}
+
+/// Quantizes `w[x..x + n]` with `k` pulses and returns the mask of blocks that received any.
+@overflow(wrap)
+priv fn shape_quant(mut s: CeltShape, mut r: OpusRangeEnc, x: u64, n: u64, k: u64, blocks: u64, gain: f32) -> u32 {
+    let ki = k.to_i32()
+    celt_rotate(mut s.w[x..x + n], blocks, ki, s.band.spread, true)
+    let yy = shape_search(mut s.w[x..x + n], mut s.y, mut s.pulses, ki)
+    shape_write_pulses(mut r, s.pulses[0..n], k)
+    if s.resynth {
+        let g = gain / yy.sqrt()
+        for j in 0..n { s.w[x + j] = g * s.pulses[j].to_f32() }
+        celt_rotate(mut s.w[x..x + n], blocks, ki, s.band.spread, false)
+    }
+    if blocks <= 1 { return 1 }
+    let mask: u32 = 0
+    let n0 = n / blocks
+    for b in 0..blocks {
+        for j in b * n0..(b + 1) * n0 {
+            if s.pulses[j] != 0 {
+                mask |= 1u32 << b.to_u32()
+                break
+            }
+        }
+    }
+    mask
+}
+
+@inline
+@overflow(wrap)
+priv fn shape_atan2(y: f32, x: f32) -> f32 {
+    let x2 = x * x
+    let y2 = y * y
+    if x2 + y2 < 1.0e-18 { return 0.0 }
+    let half: f32 = 1.5707963
+    let quarter = if y < 0.0 { -half } else { half }
+    if x2 < y2 { return -x * y * (y2 + 0.43157974 * x2) / ((y2 + 0.67848403 * x2) * (y2 + 0.08595542 * x2)) + quarter }
+    x * y * (x2 + 0.43157974 * y2) / ((x2 + 0.67848403 * y2) * (x2 + 0.08595542 * y2)) + quarter - if x * y < 0.0 { -half } else { half }
+}
+
+/// The angle between the halves of a band, or between its middle and side, in units of 1/16384 of a right angle.
+@overflow(wrap)
+priv fn shape_angle(w: [f32], x: u64, y: u64, n: u64, stereo: bool) -> i32 {
+    let mid: f32 = 1.0e-15
+    let side: f32 = 1.0e-15
+    if stereo {
+        for j in 0..n {
+            let m = w[x + j] + w[y + j]
+            let d = w[x + j] - w[y + j]
+            mid += m * m
+            side += d * d
+        }
+    } else {
+        mid += celt_energy(w[x..x + n])
+        side += celt_energy(w[y..y + n])
+    }
+    (0.5 + 16384.0 * 0.63662 * shape_atan2(side.sqrt(), mid.sqrt())).floor().to_i32()
+}
+
+/// Replaces the left channel with the energy-weighted sum of both.
+@overflow(wrap)
+priv fn shape_intensity(mut s: CeltShape, x: u64, y: u64, n: u64) {
+    let left = s.energy[s.band.band]
+    let right = s.energy[s.band.band + CELT_BANDS]
+    let norm = 1.0e-15 + (1.0e-15 + left * left + right * right).sqrt()
+    let a = left / norm
+    let b = right / norm
+    for j in 0..n { s.w[x + j] = a * s.w[x + j] + b * s.w[y + j] }
+}
+
+/// Chooses and writes the angle between halves or channels, and turns left and right into middle and side.
+@overflow(wrap)
+priv fn shape_theta(
+    mut s: CeltShape,
+    mut r: OpusRangeEnc,
+    x: u64,
+    y: u64,
+    n: u64,
+    bits: i32,
+    blocks: u64,
+    blocks0: u64,
+    lm: i32,
+    stereo: bool,
+    fill: u32,
+) -> CeltSplit {
+    let ni = n.to_i32()
+    let qn = celt_theta_steps(s.band, n, bits, lm, stereo)
+    let theta = shape_angle(s.w, x, y, n, stereo)
+    let before = r.tell_frac()
+    let inverted = false
+    if qn != 1 {
+        if !stereo || s.round == 0 {
+            theta = (theta * qn + 8192) >> 14
+            if !stereo && s.avoid_noise && theta > 0 && theta < qn {
+                let t = celt_udiv(theta * 16384, qn)
+                let delta = celt_frac((ni - 1) << 7, celt_log2tan(celt_cos(16384 - t), celt_cos(t)))
+                if delta > bits { theta = qn } else if delta < -bits { theta = 0 }
+            }
+        } else {
+            let bias = if theta > 8192 { 32767 / qn } else { -32767 / qn }
+            let down = fix_min(qn - 1, fix_max(0, (theta * qn + bias) >> 14))
+            theta = if s.round < 0 { down } else { down + 1 }
+        }
+        if stereo && n > 2 {
+            let x0 = qn / 2
+            let ft = 3 * (x0 + 1) + x0
+            if theta <= x0 {
+                r.encode((3 * theta).to_u32(), (3 * (theta + 1)).to_u32(), ft.to_u32())
+            } else {
+                r.encode((theta - 1 - x0 + (x0 + 1) * 3).to_u32(), (theta - x0 + (x0 + 1) * 3).to_u32(), ft.to_u32())
+            }
+        } else if blocks0 > 1 || stereo {
+            r.uint(theta.to_u32(), (qn + 1).to_u32())
+        } else {
+            let h = qn >> 1
+            let ft = (h + 1) * (h + 1)
+            let fs = if theta <= h { theta + 1 } else { qn + 1 - theta }
+            let fl = if theta <= h { (theta * (theta + 1)) >> 1 } else { ft - (((qn + 1 - theta) * (qn + 2 - theta)) >> 1) }
+            r.encode(fl.to_u32(), (fl + fs).to_u32(), ft.to_u32())
+        }
+        theta = celt_udiv(theta * 16384, qn)
+        if stereo {
+            if theta == 0 {
+                shape_intensity(mut s, x, y, n)
+            } else {
+                for j in 0..n {
+                    let a = 0.70710678 * s.w[x + j]
+                    let b = 0.70710678 * s.w[y + j]
+                    s.w[x + j] = a + b
+                    s.w[y + j] = b - a
+                }
+            }
+        }
+    } else {
+        // Only stereo bands above the intensity limit get here: halves of one channel are split when there are bits for the angle.
+        if stereo {
+            inverted = theta > 8192 && !s.band.no_inversion
+            if inverted { for j in y..y + n { s.w[j] = -s.w[j] } }
+            shape_intensity(mut s, x, y, n)
+            if bits > 16 && s.band.left > 16 { r.bit_logp(inverted, 2) } else { inverted = false }
+        }
+        theta = 0
+    }
+    let cost = r.tell_frac() - before
+    celt_split(theta, inverted, ni, bits, cost, blocks, fill)
+}
+
+/// A band with one sample per channel: only the sign.
+@overflow(wrap)
+priv fn shape_one(mut s: CeltShape, mut r: OpusRangeEnc, x: u64) {
+    let negative = false
+    if s.band.left >= 8 {
+        negative = s.w[x] < 0.0
+        r.bits(if negative { 1 } else { 0 }, 1)
+        s.band.left -= 8
+    }
+    if s.resynth { s.w[x] = if negative { -1.0 } else { 1.0 } }
+}
+
+/// Encoder counterpart of [[opus.celt_partition]].
+@overflow(wrap)
+priv fn shape_partition(
+    mut s: CeltShape,
+    mut r: OpusRangeEnc,
+    x: u64,
+    n0: u64,
+    bits: i32,
+    blocks0: u64,
+    low: u64,
+    lm0: i32,
+    gain: f32,
+    fill0: u32,
+) -> u32 {
+    let cache = CELT_CACHE_INDEX50[((lm0 + 1) * 21).to_u64() + s.band.band].to_u64()
+    let top = CELT_CACHE_BITS50[cache].to_u64()
+    if lm0 != -1 && bits > CELT_CACHE_BITS50[cache + top].to_i32() + 12 && n0 > 2 {
+        let n = n0 / 2
+        let lm = lm0 - 1
+        let fill = if blocks0 == 1 { (fill0 & 1) | (fill0 << 1) } else { fill0 }
+        let blocks = (blocks0 + 1) >> 1
+        let t = shape_theta(mut s, mut r, x, x + n, n, bits, blocks, blocks0, lm, false, fill)
+        let delta = t.delta
+        if blocks0 > 1 && (t.theta & 0x3fff) != 0 {
+            if t.theta > 8192 {
+                delta -= delta >> (4 - lm)
+            } else {
+                delta = fix_min(0, delta + ((n.to_i32() << 3) >> (5 - lm)))
+            }
+        }
+        let mbits = fix_max(0, fix_min(t.bits, (t.bits - delta) / 2))
+        let sbits = t.bits - mbits
+        s.band.left -= t.cost
+        let low2 = if low == CELT_NONE { CELT_NONE } else { low + n }
+        let before = s.band.left
+        let up = (blocks0 >> 1).to_u32()
+        let side_fill = t.fill >> blocks.to_u32()
+        if mbits >= sbits {
+            let cm = shape_partition(mut s, mut r, x, n, mbits, blocks, low, lm, gain * t.mid, t.fill)
+            let spare = mbits - (before - s.band.left)
+            if spare > 24 && t.theta != 0 { sbits += spare - 24 }
+            return cm | (shape_partition(mut s, mut r, x + n, n, sbits, blocks, low2, lm, gain * t.side, side_fill) << up)
+        }
+        let cm = shape_partition(mut s, mut r, x + n, n, sbits, blocks, low2, lm, gain * t.side, side_fill) << up
+        let spare = sbits - (before - s.band.left)
+        if spare > 24 && t.theta != 16384 { mbits += spare - 24 }
+        return cm | shape_partition(mut s, mut r, x, n, mbits, blocks, low, lm, gain * t.mid, t.fill)
+    }
+    let q = celt_affordable(mut s.band, cache, bits)
+    if q != 0 {
+        let k = if q < 8 { q } else { (8 + (q & 7)) << ((q >> 3) - 1) }
+        return shape_quant(mut s, mut r, x, n0, k, blocks0, gain)
+    }
+    if !s.resynth { return 0 }
+    celt_fill(mut s.band.seed, mut s.w, x, n0, blocks0, low, gain, fill0)
+}
+
+/// Encoder counterpart of [[opus.celt_band]].
+@overflow(wrap)
+priv fn shape_band(
+    mut s: CeltShape,
+    mut r: OpusRangeEnc,
+    x: u64,
+    n: u64,
+    bits: i32,
+    blocks0: u64,
+    low0: u64,
+    lm: i32,
+    keep: u64,
+    gain: f32,
+    fill0: u32,
+) -> u32 {
+    if n == 1 {
+        shape_one(mut s, mut r, x)
+        if keep != CELT_NONE { s.w[keep] = s.w[x] }
+        return 1
+    }
+    let tf = s.band.tf
+    let long = blocks0 == 1
+    let per = n / blocks0
+    let blocks = blocks0
+    let join: u64 = if tf > 0 { tf.to_u64() } else { 0 }
+    let fill = fill0
+    let low = low0
+    if low != CELT_NONE && (join > 0 || ((per & 1) == 0 && tf < 0) || blocks0 > 1) {
+        s.w.copy_within(CELT_COPY, low, n)
+        low = CELT_COPY
+    }
+    for k in 0..join {
+        celt_haar(mut s.w[x..x + n], n >> k, 1u64 << k)
+        if low != CELT_NONE { celt_haar(mut s.w[low..low + n], n >> k, 1u64 << k) }
+        fill = CELT_BIT_INTERLEAVE_TABLE[(fill & 15).to_u64()].to_u32()
+            | (CELT_BIT_INTERLEAVE_TABLE[((fill >> 4) & 15).to_u64()].to_u32() << 2)
+    }
+    blocks = blocks >> join
+    per = per << join
+    let divide: u64 = 0
+    while (per & 1) == 0 && tf < 0 {
+        celt_haar(mut s.w[x..x + n], per, blocks)
+        if low != CELT_NONE { celt_haar(mut s.w[low..low + n], per, blocks) }
+        fill |= fill << blocks.to_u32()
+        blocks *= 2
+        per = per >> 1
+        divide += 1
+        tf += 1
+    }
+    let stride = blocks << join
+    let n0 = per >> join
+    if blocks > 1 {
+        celt_deinterleave(mut s.w, x, n0, stride, long)
+        if low != CELT_NONE { celt_deinterleave(mut s.w, low, n0, stride, long) }
+    }
+    let cm = shape_partition(mut s, mut r, x, n, bits, blocks, low, lm, gain, fill)
+    if !s.resynth { return cm }
+    if blocks > 1 { celt_interleave(mut s.w, x, n0, stride, long) }
+    for _ in 0..divide {
+        blocks = blocks >> 1
+        per = per << 1
+        cm |= cm >> blocks.to_u32()
+        celt_haar(mut s.w[x..x + n], per, blocks)
+    }
+    for k in 0..join {
+        cm = CELT_BIT_DEINTERLEAVE_TABLE[(cm & 15).to_u64()].to_u32()
+        celt_haar(mut s.w[x..x + n], n >> k, 1u64 << k)
+    }
+    blocks = blocks << join
+    if keep != CELT_NONE {
+        s.w.copy_within(keep, x, n)
+        celt_scale(mut s.w[keep..keep + n], n.to_f32().sqrt())
+    }
+    cm & ((1u32 << blocks.to_u32()) - 1)
+}
+
+/// Encoder counterpart of [[opus.celt_band_stereo]].
+@overflow(wrap)
+priv fn shape_band_stereo(
+    mut s: CeltShape,
+    mut r: OpusRangeEnc,
+    x: u64,
+    y: u64,
+    n: u64,
+    bits: i32,
+    blocks: u64,
+    low: u64,
+    lm: i32,
+    keep: u64,
+    fill: u32,
+) -> u32 {
+    if n == 1 {
+        shape_one(mut s, mut r, x)
+        shape_one(mut s, mut r, y)
+        if keep != CELT_NONE { s.w[keep] = s.w[x] }
+        return 1
+    }
+    let t = shape_theta(mut s, mut r, x, y, n, bits, blocks, blocks, lm, true, fill)
+    let cm: u32 = 0
+    if n == 2 {
+        let sbits: i32 = if t.theta != 0 && t.theta != 16384 { 8 } else { 0 }
+        s.band.left -= t.cost + sbits
+        let (a, b) = if t.theta > 8192 { (y, x) } else { (x, y) }
+        let sign: f32 = 1.0
+        if sbits != 0 {
+            let negative = s.w[a] * s.w[b + 1] - s.w[a + 1] * s.w[b] < 0.0
+            r.bits(if negative { 1 } else { 0 }, 1)
+            if negative { sign = -1.0 }
+        }
+        cm = shape_band(mut s, mut r, a, n, t.bits - sbits, blocks, low, lm, keep, 1.0, fill)
+        s.w[b] = -sign * s.w[a + 1]
+        s.w[b + 1] = sign * s.w[a]
+        if s.resynth {
+            for j in 0..2u64 {
+                let p = t.mid * s.w[x + j]
+                let q = t.side * s.w[y + j]
+                s.w[x + j] = p - q
+                s.w[y + j] = p + q
+            }
+        }
+    } else {
+        let mbits = fix_max(0, fix_min(t.bits, (t.bits - t.delta) / 2))
+        let sbits = t.bits - mbits
+        s.band.left -= t.cost
+        let before = s.band.left
+        let side_fill = t.fill >> blocks.to_u32()
+        if mbits >= sbits {
+            cm = shape_band(mut s, mut r, x, n, mbits, blocks, low, lm, keep, 1.0, t.fill)
+            let spare = mbits - (before - s.band.left)
+            if spare > 24 && t.theta != 0 { sbits += spare - 24 }
+            cm |= shape_band(mut s, mut r, y, n, sbits, blocks, CELT_NONE, lm, CELT_NONE, t.side, side_fill)
+        } else {
+            cm = shape_band(mut s, mut r, y, n, sbits, blocks, CELT_NONE, lm, CELT_NONE, t.side, side_fill)
+            let spare = sbits - (before - s.band.left)
+            if spare > 24 && t.theta != 16384 { mbits += spare - 24 }
+            cm |= shape_band(mut s, mut r, x, n, mbits, blocks, low, lm, keep, 1.0, t.fill)
+        }
+        if s.resynth { celt_merge(mut s.w, x, y, t.mid, n) }
+    }
+    if s.resynth && t.inverted { for j in y..y + n { s.w[j] = -s.w[j] } }
+    cm
+}
+
+/// How close the decoded band is to the original in `SHAPE_X1`, `SHAPE_Y1`: the larger the better.
+@overflow(wrap)
+priv fn shape_match(s: CeltShape, x: u64, y: u64, n: u64) -> f32 {
+    let ex = s.energy[s.band.band]
+    let ey = s.energy[s.band.band + CELT_BANDS]
+    let less = (if ex < ey { ex } else { ey }) / 3.0
+    (ex + less) * plc_dot(s.w[SHAPE_X1..SHAPE_X1 + n], s.w[x..x + n]) + (ey + less) * plc_dot(s.w[SHAPE_Y1..SHAPE_Y1 + n], s.w[y..y + n])
+}
+
+/// Tries the stereo angle rounded down and up and keeps the better one.
+@overflow(wrap)
+priv fn shape_try_both(
+    mut s: CeltShape,
+    mut r: OpusRangeEnc,
+    x: u64,
+    y: u64,
+    n: u64,
+    bits: i32,
+    blocks: u64,
+    low: u64,
+    lm: i32,
+    keep: u64,
+    fill: u32,
+) -> u32 {
+    let r0 = r.s
+    let band0 = s.band
+    s.w.copy_within(SHAPE_X1, x, n)
+    s.w.copy_within(SHAPE_Y1, y, n)
+    s.round = -1
+    let cm = shape_band_stereo(mut s, mut r, x, y, n, bits, blocks, low, lm, keep, fill)
+    let down = shape_match(s, x, y, n)
+    let r1 = r.s
+    let band1 = s.band
+    s.w.copy_within(SHAPE_X2, x, n)
+    s.w.copy_within(SHAPE_Y2, y, n)
+    if keep != CELT_NONE { s.w.copy_within(SHAPE_NORM, keep, n) }
+    for i in r0.offs..r0.storage { s.bytes[i] = r.buf[i] }
+
+    r.s = r0
+    s.band = band0
+    s.w.copy_within(x, SHAPE_X1, n)
+    s.w.copy_within(y, SHAPE_Y1, n)
+    if low != CELT_NONE && keep != CELT_NONE && low + n > keep {
+        // The second hybrid band folds from the history extended over this band's own place.
+        let over = low + n - keep
+        s.w.copy_within(keep, keep - over, over)
+    }
+    s.round = 1
+    let cm2 = shape_band_stereo(mut s, mut r, x, y, n, bits, blocks, low, lm, keep, fill)
+    s.round = 0
+    if down < shape_match(s, x, y, n) { return cm2 }
+    r.s = r1
+    s.band = band1
+    s.w.copy_within(x, SHAPE_X2, n)
+    s.w.copy_within(y, SHAPE_Y2, n)
+    if keep != CELT_NONE { s.w.copy_within(keep, SHAPE_NORM, n) }
+    for i in r0.offs..r0.storage { r.buf[i] = s.bytes[i] }
+    cm
+}
+
+/// All bands of the frame. `total` is the frame's bits in eighths; `s.band` holds the settings and the noise seed.
+@overflow(wrap)
+priv fn shape_all_bands(
+    mut s: CeltShape,
+    mut r: OpusRangeEnc,
+    start: u64,
+    end: u64,
+    chans: u64,
+    a: CeltAlloc,
+    tf: [i32; 21],
+    transient: bool,
+    total: i32,
+    lm: u64,
+    complexity: i32,
+) {
+    let masks = [0u8; 42]
+    let m = 1u64 << lm
+    let blocks = if transient { m } else { 1 }
+    let base = m * CELT_EBAND5MS[start].to_u64()
+    let dual = a.dual
+    let balance = a.balance
+    let refresh = true
+    let source: u64 = 0
+    let slm = lm.to_i32()
+    let twice = chans == 2 && !dual && complexity >= 8
+    s.resynth = twice
+    s.round = 0
+    s.avoid_noise = blocks > 1
+    for i in start..end {
+        let last = i == end - 1
+        let at = m * CELT_EBAND5MS[i].to_u64()
+        let n = m * CELT_EBAND5MS[i + 1].to_u64() - at
+        let tell = r.tell_frac()
+        if i != start { balance -= tell }
+        let left = total - tell - 1
+        s.band.band = i
+        s.band.left = left
+        s.band.tf = tf[i]
+        let bits: i32 = 0
+        if i < a.coded {
+            let share = balance / fix_min(3, (a.coded - i).to_i32())
+            bits = fix_max(0, fix_min(16383, fix_min(left + 1, a.pulses[i] + share)))
+        }
+        let low = CELT_NONE
+        let xm = (1u32 << blocks.to_u32()) - 1
+        let ym = xm
+        if s.resynth {
+            if (at - base >= n || i == start + 1) && (refresh || source == 0) { source = i }
+            if i == start + 1 {
+                let n1 = m * celt_width(start).to_u64()
+                let n2 = m * celt_width(start + 1).to_u64()
+                if n2 > n1 { s.w.copy_within(CELT_NORM + n1, CELT_NORM + 2 * n1 - n2, n2 - n1) }
+            }
+            if source != 0 && (s.band.spread != 3 || blocks > 1 || s.band.tf < 0) {
+                let from = m * CELT_EBAND5MS[source].to_u64() - base
+                low = if from > n { from - n } else { 0 }
+                let first = source
+                loop {
+                    first -= 1
+                    if m * CELT_EBAND5MS[first].to_u64() <= low + base { break }
+                }
+                let stop = source
+                while stop < i && m * CELT_EBAND5MS[stop].to_u64() < low + base + n { stop += 1 }
+                xm = 0
+                ym = 0
+                for f in first..stop {
+                    xm |= masks[f * chans].to_u32()
+                    ym |= masks[f * chans + chans - 1].to_u32()
+                }
+            }
+        }
+        if dual && i == a.intensity { dual = false }
+        let keep = if last || !s.resynth { CELT_NONE } else { CELT_NORM + at - base }
+        let low1 = if low == CELT_NONE { CELT_NONE } else { CELT_NORM + low }
+        let y = CELT_RIGHT + at
+        if dual {
+            xm = shape_band(mut s, mut r, at, n, bits / 2, blocks, CELT_NONE, slm, CELT_NONE, 1.0, xm)
+            ym = shape_band(mut s, mut r, y, n, bits / 2, blocks, CELT_NONE, slm, CELT_NONE, 1.0, ym)
+        } else {
+            xm = if chans == 1 {
+                shape_band(mut s, mut r, at, n, bits, blocks, low1, slm, keep, 1.0, xm | ym)
+            } else if twice && i < a.intensity {
+                shape_try_both(mut s, mut r, at, y, n, bits, blocks, low1, slm, keep, xm | ym)
+            } else {
+                shape_band_stereo(mut s, mut r, at, y, n, bits, blocks, low1, slm, keep, xm | ym)
+            }
+            ym = xm
+        }
+        masks[i * chans] = xm.to_u8()
+        masks[i * chans + chans - 1] = ym.to_u8()
+        balance += a.pulses[i] + tell
+        refresh = bits > n.to_i32() << 3
+        s.avoid_noise = false
+    }
+}

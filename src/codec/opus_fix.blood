@@ -1,0 +1,199 @@
+/// SILK integer arithmetic: wrapping 32-bit operations, as in `macros.h` and `Inlines.h` from libopus 1.5.2.
+/// Wrapping is explicit: a corrupt stream must not trap on overflow.
+namespace opus
+
+/// `(a * (i16)b) >> 16`.
+@inline(always)
+@overflow(wrap)
+priv fn fix_mulwb(a: i32, b: i32) -> i32 { ((a.to_i64() * b.to_i16().to_i64()) >> 16).to_i32() }
+
+/// `c + ((a * (i16)b) >> 16)`.
+@inline(always)
+@overflow(wrap)
+priv fn fix_mlawb(c: i32, a: i32, b: i32) -> i32 { c + ((a.to_i64() * b.to_i16().to_i64()) >> 16).to_i32() }
+
+/// `(a * b) >> 16`.
+@inline(always)
+@overflow(wrap)
+priv fn fix_mulww(a: i32, b: i32) -> i32 { ((a.to_i64() * b.to_i64()) >> 16).to_i32() }
+
+/// `(a * b) >> 32`.
+@inline(always)
+@overflow(wrap)
+priv fn fix_mmul(a: i32, b: i32) -> i32 { ((a.to_i64() * b.to_i64()) >> 32).to_i32() }
+
+/// Product of the low halves.
+@inline(always)
+@overflow(wrap)
+priv fn fix_mulbb(a: i32, b: i32) -> i32 { a.to_i16().to_i32() * b.to_i16().to_i32() }
+
+/// Right shift with rounding, `s >= 1`.
+@inline(always)
+@overflow(wrap)
+priv fn fix_round(a: i32, s: i32) -> i32 { ((a >> (s - 1)) + 1) >> 1 }
+
+@inline(always)
+@overflow(wrap)
+priv fn fix_round64(a: i64, s: i64) -> i64 { ((a >> (s - 1)) + 1) >> 1 }
+
+@inline(always)
+priv fn fix_sat16(x: i32) -> i16 { (if x > 32767 { 32767 } else if x < -32768 { -32768 } else { x }).to_i16() }
+
+@inline(always)
+priv fn fix_sat32(x: i64) -> i32 {
+    (if x > 0x7fff_ffff { 0x7fff_ffff } else if x < -0x8000_0000 { -0x8000_0000 } else { x }).to_i32()
+}
+
+@inline(always)
+priv fn fix_add_sat(a: i32, b: i32) -> i32 { fix_sat32(a.to_i64() + b.to_i64()) }
+
+@inline(always)
+priv fn fix_sub_sat(a: i32, b: i32) -> i32 { fix_sat32(a.to_i64() - b.to_i64()) }
+
+/// Saturating left shift, as in libopus: the low bits of the limit are zeroed.
+@inline(always)
+@overflow(wrap)
+priv fn fix_shl_sat(a: i32, s: i32) -> i32 {
+    let hi = 0x7fff_ffffi32 >> s
+    let lo = -hi - 1
+    (if a > hi { hi } else if a < lo { lo } else { a }) << s
+}
+
+@inline(always)
+priv fn fix_min(a: i32, b: i32) -> i32 { if a < b { a } else { b } }
+
+@inline(always)
+priv fn fix_max(a: i32, b: i32) -> i32 { if a > b { a } else { b } }
+
+@inline(always)
+priv fn fix_limit(x: i32, lo: i32, hi: i32) -> i32 { if x < lo { lo } else if x > hi { hi } else { x } }
+
+@inline(always)
+@overflow(wrap)
+priv fn fix_abs(x: i32) -> i32 { if x < 0 { -x } else { x } }
+
+@inline(always)
+priv fn fix_clz(x: i32) -> i32 { x.to_u32().leading_zeros().to_i32() }
+
+/// Next SILK pseudorandom number.
+@inline(always)
+@overflow(wrap)
+priv fn fix_rand(seed: i32) -> i32 { seed * 196314165 + 907633515 }
+
+/// `(1 << q) / b`; `b != 0`.
+@overflow(wrap)
+priv fn fix_inverse(b: i32, q: i32) -> i32 {
+    let head = fix_clz(fix_abs(b)) - 1
+    let nrm = b << head
+    let inv = 0x1fff_ffffi32 / (nrm >> 16)
+    let err = ((1i32 << 29) - fix_mulwb(nrm, inv)) << 3
+    let res = (inv << 16) + fix_mulww(err, inv)
+    let sh = 61 - head - q
+    if sh <= 0 { return fix_shl_sat(res, -sh) }
+    if sh < 32 { res >> sh } else { 0 }
+}
+
+/// `(a << q) / b`; `b != 0`.
+@overflow(wrap)
+priv fn fix_div(a: i32, b: i32, q: i32) -> i32 {
+    let ah = fix_clz(fix_abs(a)) - 1
+    let an = a << ah
+    let bh = fix_clz(fix_abs(b)) - 1
+    let bn = b << bh
+    let inv = 0x1fff_ffffi32 / (bn >> 16)
+    let res = fix_mulwb(an, inv)
+    an -= fix_mmul(bn, res) << 3
+    res = fix_mlawb(res, an, inv)
+    let sh = 29 + ah - bh - q
+    if sh < 0 { return fix_shl_sat(res, -sh) }
+    if sh < 32 { res >> sh } else { 0 }
+}
+
+/// Approximate square root.
+@overflow(wrap)
+priv fn fix_sqrt(x: i32) -> i32 {
+    if x <= 0 { return 0 }
+    let lz = fix_clz(x)
+    let frac = x.to_u32().rotate_right((24 - lz).to_u32() & 31).to_i32() & 0x7f
+    let y: i32 = if (lz & 1) != 0 { 32768 } else { 46214 }
+    y = y >> (lz >> 1)
+    fix_mlawb(y, y, fix_mulbb(213, frac))
+}
+
+/// `2^(x / 128)`.
+@overflow(wrap)
+priv fn fix_log2lin(x: i32) -> i32 {
+    if x < 0 { return 0 }
+    if x >= 3967 { return 0x7fff_ffff }
+    let out = 1i32 << (x >> 7)
+    let frac = x & 0x7f
+    let k = fix_mlawb(frac, fix_mulbb(frac, 128 - frac), -174)
+    if x < 2048 { out + ((out * k) >> 7) } else { out + (out >> 7) * k }
+}
+
+/// Energy of `xs` and the shift that makes it fit in 30 bits.
+@overflow(wrap)
+priv fn fix_energy(xs: [i16]) -> (i32, i32) {
+    let n = xs.len()
+    let shift = 31 - fix_clz(n.to_i32())
+    let sum = fix_energy_at(xs, n.to_i32(), shift)
+    shift = fix_max(0, shift + 3 - fix_clz(sum))
+    (fix_energy_at(xs, 0, shift), shift)
+}
+
+@overflow(wrap)
+priv fn fix_energy_at(xs: [i16], start: i32, shift: i32) -> i32 {
+    let sum = start.to_u32()
+    let s = shift.to_u32()
+    let n = xs.len()
+    let i: u64 = 0
+    while i + 1 < n {
+        let a = xs[i].to_i32()
+        let b = xs[i + 1].to_i32()
+        sum += (a * a + b * b).to_u32() >> s
+        i += 2
+    }
+    if i < n {
+        let a = xs[i].to_i32()
+        sum += (a * a).to_u32() >> s
+    }
+    sum.to_i32()
+}
+
+/// `128 * log2(x)`; `x > 0`.
+@overflow(wrap)
+priv fn fix_lin2log(x: i32) -> i32 {
+    let lz = fix_clz(x)
+    let frac = x.to_u32().rotate_right((24 - lz).to_u32() & 31).to_i32() & 0x7f
+    fix_mlawb(frac, frac * (128 - frac), 179) + ((31 - lz) << 7)
+}
+
+priv const FIX_SIGM_SLOPE: [i32; 6] = [237, 153, 73, 30, 12, 7]
+priv const FIX_SIGM_POS: [i32; 6] = [16384, 23955, 28861, 31213, 32178, 32548]
+priv const FIX_SIGM_NEG: [i32; 6] = [16384, 8812, 3906, 1554, 589, 219]
+
+/// Sigmoid in Q15 of an argument in Q5.
+@overflow(wrap)
+priv fn fix_sigmoid(x: i32) -> i32 {
+    if x < 0 {
+        let v = -x
+        if v >= 192 { return 0 }
+        let i = (v >> 5).to_u64()
+        return FIX_SIGM_NEG[i] - FIX_SIGM_SLOPE[i] * (v & 31)
+    }
+    if x >= 192 { return 32767 }
+    let i = (x >> 5).to_u64()
+    FIX_SIGM_POS[i] + FIX_SIGM_SLOPE[i] * (x & 31)
+}
+
+/// Sum of non-negative numbers, saturated.
+@inline(always)
+@overflow(wrap)
+priv fn fix_add_pos_sat(a: i32, b: i32) -> i32 {
+    let s = a + b
+    if s < 0 { 0x7fff_ffff } else { s }
+}
+
+/// Nearest integer.
+@inline(always)
+priv fn fix_nearest(x: f32) -> i32 { x.round().to_i32() }

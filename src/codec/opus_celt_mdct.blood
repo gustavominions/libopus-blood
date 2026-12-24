@@ -1,0 +1,418 @@
+/// CELT inverse MDCT, comb postfilter and de-emphasis, RFC 6716 §4.3.7. Formulas from libopus 1.5.2.
+/// The FFT is original: Stockham passes over separate re and im arrays, without bit-reversal permutation.
+namespace opus
+
+/// Space for one transform: passes alternate between input and output.
+priv struct CeltFft {
+    re: [f32; 480] = [0.0; 480]
+    im: [f32; 480] = [0.0; 480]
+    re2: [f32; 480] = [0.0; 480]
+    im2: [f32; 480] = [0.0; 480]
+}
+
+/// First pass: groups of four distant samples are written consecutively, each group with its own twiddle.
+@inline(always)
+@overflow(wrap)
+priv fn fft_first(re: [f32], im: [f32], mut yr: [f32], mut yi: [f32], tw: [f32], n: u64) {
+    let m = n / 4
+    let p: u64 = 0
+    // m = 120, 60, 30 or 15: a tail shorter than eight is handled one at a time.
+    while p + 8 <= m {
+        let ar = std.simd.f32x8.load_slice(re, p)
+        let ai = std.simd.f32x8.load_slice(im, p)
+        let br = std.simd.f32x8.load_slice(re, p + m)
+        let bi = std.simd.f32x8.load_slice(im, p + m)
+        let cr = std.simd.f32x8.load_slice(re, p + 2 * m)
+        let ci = std.simd.f32x8.load_slice(im, p + 2 * m)
+        let dr = std.simd.f32x8.load_slice(re, p + 3 * m)
+        let di = std.simd.f32x8.load_slice(im, p + 3 * m)
+        let s0r = ar + cr
+        let s0i = ai + ci
+        let s1r = ar - cr
+        let s1i = ai - ci
+        let s2r = br + dr
+        let s2i = bi + di
+        let s3r = br - dr
+        let s3i = bi - di
+        let t1r = s1r + s3i
+        let t1i = s1i - s3r
+        let t2r = s0r - s2r
+        let t2i = s0i - s2i
+        let t3r = s1r - s3i
+        let t3i = s1i + s3r
+        let w1r = std.simd.f32x8.load_slice(tw, p)
+        let w1i = std.simd.f32x8.load_slice(tw, p + m)
+        let w2r = std.simd.f32x8.load_slice(tw, p + 2 * m)
+        let w2i = std.simd.f32x8.load_slice(tw, p + 3 * m)
+        let w3r = std.simd.f32x8.load_slice(tw, p + 4 * m)
+        let w3i = std.simd.f32x8.load_slice(tw, p + 5 * m)
+        fft_put4(mut yr[4 * p..4 * p + 32], s0r + s2r, t1r * w1r - t1i * w1i, t2r * w2r - t2i * w2i, t3r * w3r - t3i * w3i)
+        fft_put4(mut yi[4 * p..4 * p + 32], s0i + s2i, t1r * w1i + t1i * w1r, t2r * w2i + t2i * w2r, t3r * w3i + t3i * w3r)
+        p += 8
+    }
+    while p < m {
+        let s0r = re[p] + re[p + 2 * m]
+        let s0i = im[p] + im[p + 2 * m]
+        let s1r = re[p] - re[p + 2 * m]
+        let s1i = im[p] - im[p + 2 * m]
+        let s2r = re[p + m] + re[p + 3 * m]
+        let s2i = im[p + m] + im[p + 3 * m]
+        let s3r = re[p + m] - re[p + 3 * m]
+        let s3i = im[p + m] - im[p + 3 * m]
+        yr[4 * p] = s0r + s2r
+        yi[4 * p] = s0i + s2i
+        let t1r = s1r + s3i
+        let t1i = s1i - s3r
+        yr[4 * p + 1] = t1r * tw[p] - t1i * tw[p + m]
+        yi[4 * p + 1] = t1r * tw[p + m] + t1i * tw[p]
+        let t2r = s0r - s2r
+        let t2i = s0i - s2i
+        yr[4 * p + 2] = t2r * tw[p + 2 * m] - t2i * tw[p + 3 * m]
+        yi[4 * p + 2] = t2r * tw[p + 3 * m] + t2i * tw[p + 2 * m]
+        let t3r = s1r - s3i
+        let t3i = s1i + s3r
+        yr[4 * p + 3] = t3r * tw[p + 4 * m] - t3i * tw[p + 5 * m]
+        yi[4 * p + 3] = t3r * tw[p + 5 * m] + t3i * tw[p + 4 * m]
+        p += 1
+    }
+}
+
+/// Interleaves four vectors: `a0 b0 c0 d0 a1 b1 …`.
+@inline(always)
+priv fn fft_put4(mut out: [f32], a: simd<f32, 8>, b: simd<f32, 8>, c: simd<f32, 8>, d: simd<f32, 8>) {
+    let x = std.simd.f32x8.to_array(a)
+    let y = std.simd.f32x8.to_array(b)
+    let z = std.simd.f32x8.to_array(c)
+    let t = std.simd.f32x8.to_array(d)
+    for i in 0..8u64 {
+        std.simd.f32x4.store_slice(std.simd.f32x4.from_array([x[i], y[i], z[i], t[i]]), mut out, 4 * i)
+    }
+}
+
+/// Twiddle `e^(-2πi·k/480)`.
+@inline(always)
+@overflow(wrap)
+priv fn fft_turn(k: u64) -> (f32, f32) { (CELT_FFT_TWIDDLES48000_960[2 * k], CELT_FFT_TWIDDLES48000_960[2 * k + 1]) }
+
+/// Radix-4 pass: `s` is the length of the finished pieces, `m` is the number of groups of four.
+@inline(always)
+@overflow(wrap)
+priv fn fft_radix4(re: [f32], im: [f32], mut yr: [f32], mut yi: [f32], s: u64, m: u64) {
+    let q = s * m
+    let step = 120 / m
+    for p in 0..m {
+        let (w1r, w1i) = fft_turn(p * step)
+        let (w2r, w2i) = fft_turn(2 * p * step)
+        let (w3r, w3i) = fft_turn(3 * p * step)
+        let a = s * p
+        let y = 4 * a
+        let j: u64 = 0
+        while j < s {
+            let ar = std.simd.f32x4.load_slice(re, a + j)
+            let ai = std.simd.f32x4.load_slice(im, a + j)
+            let br = std.simd.f32x4.load_slice(re, a + j + q)
+            let bi = std.simd.f32x4.load_slice(im, a + j + q)
+            let cr = std.simd.f32x4.load_slice(re, a + j + 2 * q)
+            let ci = std.simd.f32x4.load_slice(im, a + j + 2 * q)
+            let dr = std.simd.f32x4.load_slice(re, a + j + 3 * q)
+            let di = std.simd.f32x4.load_slice(im, a + j + 3 * q)
+            let s0r = ar + cr
+            let s0i = ai + ci
+            let s1r = ar - cr
+            let s1i = ai - ci
+            let s2r = br + dr
+            let s2i = bi + di
+            let s3r = br - dr
+            let s3i = bi - di
+            std.simd.f32x4.store_slice(s0r + s2r, mut yr, y + j)
+            std.simd.f32x4.store_slice(s0i + s2i, mut yi, y + j)
+            fft_put(mut yr, mut yi, y + s + j, s1r + s3i, s1i - s3r, w1r, w1i)
+            fft_put(mut yr, mut yi, y + 2 * s + j, s0r - s2r, s0i - s2i, w2r, w2i)
+            fft_put(mut yr, mut yi, y + 3 * s + j, s1r - s3i, s1i + s3r, w3r, w3i)
+            j += 4
+        }
+    }
+}
+
+/// Writes four samples rotated by `(wr, wi)`.
+@inline(always)
+@overflow(wrap)
+priv fn fft_put(mut yr: [f32], mut yi: [f32], at: u64, r: simd<f32, 4>, i: simd<f32, 4>, wr: f32, wi: f32) {
+    let c = std.simd.f32x4.splat(wr)
+    let s = std.simd.f32x4.splat(wi)
+    std.simd.f32x4.store_slice(r * c - i * s, mut yr, at)
+    std.simd.f32x4.store_slice(r * s + i * c, mut yi, at)
+}
+
+@inline(always)
+@overflow(wrap)
+priv fn fft_radix5(re: [f32], im: [f32], mut yr: [f32], mut yi: [f32], s: u64, m: u64) {
+    let q = s * m
+    let step = 96 / m
+    let c1 = std.simd.f32x4.splat(0.30901699)
+    let c2 = std.simd.f32x4.splat(-0.80901699)
+    let s1 = std.simd.f32x4.splat(0.95105652)
+    let s2 = std.simd.f32x4.splat(0.58778525)
+    for p in 0..m {
+        let (w1r, w1i) = fft_turn(p * step)
+        let (w2r, w2i) = fft_turn(2 * p * step)
+        let (w3r, w3i) = fft_turn(3 * p * step)
+        let (w4r, w4i) = fft_turn(4 * p * step)
+        let a = s * p
+        let y = 5 * a
+        let j: u64 = 0
+        while j < s {
+            let x0r = std.simd.f32x4.load_slice(re, a + j)
+            let x0i = std.simd.f32x4.load_slice(im, a + j)
+            let x1r = std.simd.f32x4.load_slice(re, a + j + q)
+            let x1i = std.simd.f32x4.load_slice(im, a + j + q)
+            let x2r = std.simd.f32x4.load_slice(re, a + j + 2 * q)
+            let x2i = std.simd.f32x4.load_slice(im, a + j + 2 * q)
+            let x3r = std.simd.f32x4.load_slice(re, a + j + 3 * q)
+            let x3i = std.simd.f32x4.load_slice(im, a + j + 3 * q)
+            let x4r = std.simd.f32x4.load_slice(re, a + j + 4 * q)
+            let x4i = std.simd.f32x4.load_slice(im, a + j + 4 * q)
+            let ar = x1r + x4r
+            let ai = x1i + x4i
+            let br = x2r + x3r
+            let bi = x2i + x3i
+            let dr = x1r - x4r
+            let di = x1i - x4i
+            let er = x2r - x3r
+            let ei = x2i - x3i
+            std.simd.f32x4.store_slice(x0r + ar + br, mut yr, y + j)
+            std.simd.f32x4.store_slice(x0i + ai + bi, mut yi, y + j)
+            let ur = x0r + ar * c1 + br * c2
+            let ui = x0i + ai * c1 + bi * c2
+            let vr = di * s1 + ei * s2
+            let vi = dr * s1 + er * s2
+            let gr = x0r + ar * c2 + br * c1
+            let gi = x0i + ai * c2 + bi * c1
+            let hr = di * s2 - ei * s1
+            let hi = dr * s2 - er * s1
+            fft_put(mut yr, mut yi, y + s + j, ur + vr, ui - vi, w1r, w1i)
+            fft_put(mut yr, mut yi, y + 2 * s + j, gr + hr, gi - hi, w2r, w2i)
+            fft_put(mut yr, mut yi, y + 3 * s + j, gr - hr, gi + hi, w3r, w3i)
+            fft_put(mut yr, mut yi, y + 4 * s + j, ur - vr, ui + vi, w4r, w4i)
+            j += 4
+        }
+    }
+}
+
+@inline(always)
+@overflow(wrap)
+priv fn fft_radix3(re: [f32], im: [f32], mut yr: [f32], mut yi: [f32], s: u64, m: u64) {
+    let q = s * m
+    let step = 160 / m
+    let half = std.simd.f32x4.splat(0.5)
+    let k = std.simd.f32x4.splat(0.86602540)
+    for p in 0..m {
+        let (w1r, w1i) = fft_turn(p * step)
+        let (w2r, w2i) = fft_turn(2 * p * step)
+        let a = s * p
+        let y = 3 * a
+        let j: u64 = 0
+        while j < s {
+            let x0r = std.simd.f32x4.load_slice(re, a + j)
+            let x0i = std.simd.f32x4.load_slice(im, a + j)
+            let x1r = std.simd.f32x4.load_slice(re, a + j + q)
+            let x1i = std.simd.f32x4.load_slice(im, a + j + q)
+            let x2r = std.simd.f32x4.load_slice(re, a + j + 2 * q)
+            let x2i = std.simd.f32x4.load_slice(im, a + j + 2 * q)
+            let ar = x1r + x2r
+            let ai = x1i + x2i
+            let dr = (x1r - x2r) * k
+            let di = (x1i - x2i) * k
+            std.simd.f32x4.store_slice(x0r + ar, mut yr, y + j)
+            std.simd.f32x4.store_slice(x0i + ai, mut yi, y + j)
+            let ur = x0r - ar * half
+            let ui = x0i - ai * half
+            fft_put(mut yr, mut yi, y + s + j, ur + di, ui - dr, w1r, w1i)
+            fft_put(mut yr, mut yi, y + 2 * s + j, ur - di, ui + dr, w2r, w2i)
+            j += 4
+        }
+    }
+}
+
+@inline(always)
+@overflow(wrap)
+priv fn fft_radix2(re: [f32], im: [f32], mut yr: [f32], mut yi: [f32], s: u64, m: u64) {
+    let q = s * m
+    let step = 240 / m
+    for p in 0..m {
+        let (wr, wi) = fft_turn(p * step)
+        let a = s * p
+        let y = 2 * a
+        let j: u64 = 0
+        while j < s {
+            let x0r = std.simd.f32x4.load_slice(re, a + j)
+            let x0i = std.simd.f32x4.load_slice(im, a + j)
+            let x1r = std.simd.f32x4.load_slice(re, a + j + q)
+            let x1i = std.simd.f32x4.load_slice(im, a + j + q)
+            std.simd.f32x4.store_slice(x0r + x1r, mut yr, y + j)
+            std.simd.f32x4.store_slice(x0i + x1i, mut yi, y + j)
+            fft_put(mut yr, mut yi, y + s + j, x0r - x1r, x0i - x1i, wr, wi)
+            j += 4
+        }
+    }
+}
+
+/// Forward FFT of `re + i·im` with 480, 240, 120 or 60 points; `true` means the result ended up in `re2`, `im2`.
+priv fn fft_run(mut f: CeltFft, n: u64) -> bool {
+    match n {
+        480 => {
+            fft_first(f.re, f.im, mut f.re2, mut f.im2, CELT_FFT_FIRST_480, 480)
+            fft_radix4(f.re2, f.im2, mut f.re, mut f.im, 4, 30)
+            fft_radix2(f.re, f.im, mut f.re2, mut f.im2, 16, 15)
+            fft_radix5(f.re2, f.im2, mut f.re, mut f.im, 32, 3)
+            fft_radix3(f.re, f.im, mut f.re2, mut f.im2, 160, 1)
+            true
+        }
+        240 => {
+            fft_first(f.re, f.im, mut f.re2, mut f.im2, CELT_FFT_FIRST_240, 240)
+            fft_radix4(f.re2, f.im2, mut f.re, mut f.im, 4, 15)
+            fft_radix5(f.re, f.im, mut f.re2, mut f.im2, 16, 3)
+            fft_radix3(f.re2, f.im2, mut f.re, mut f.im, 80, 1)
+            false
+        }
+        120 => {
+            fft_first(f.re, f.im, mut f.re2, mut f.im2, CELT_FFT_FIRST_120, 120)
+            fft_radix2(f.re2, f.im2, mut f.re, mut f.im, 4, 15)
+            fft_radix5(f.re, f.im, mut f.re2, mut f.im2, 8, 3)
+            fft_radix3(f.re2, f.im2, mut f.re, mut f.im, 40, 1)
+            false
+        }
+        _ => {
+            fft_first(f.re, f.im, mut f.re2, mut f.im2, CELT_FFT_FIRST_60, 60)
+            fft_radix5(f.re2, f.im2, mut f.re, mut f.im, 4, 3)
+            fft_radix3(f.re, f.im, mut f.re2, mut f.im2, 20, 1)
+            true
+        }
+    }
+}
+
+/// Inverse MDCT of a block: `half` coefficients from `freq` with step `stride` overlap-add with the previous block's tail in `out`.
+/// Writes `out[60..60 + half]` and smooths the first 120 samples with the window.
+@overflow(wrap)
+priv fn celt_imdct(mut f: CeltFft, freq: [f32], first: u64, stride: u64, half: u64, mut out: [f32]) {
+    let n = half / 2
+    // Twiddles for smaller lengths follow each other in the table: 960, 480, 240, 120.
+    let trig = 1920 - 2 * half
+    let t0 = CELT_MDCT_TWIDDLES960[trig..trig + n]
+    let t1 = CELT_MDCT_TWIDDLES960[trig + n..trig + 2 * n]
+    let a = first
+    let b = first + stride * (half - 1)
+    for i in 0..n {
+        let x1 = freq[a]
+        let x2 = freq[b]
+        f.im[i] = x2 * t0[i] + x1 * t1[i]
+        f.re[i] = x1 * t0[i] - x2 * t1[i]
+        a += 2 * stride
+        b -= 2 * stride
+    }
+    if fft_run(mut f, n) {
+        celt_unfold(f.re2, f.im2, t0, t1, mut out[60..60 + half])
+    } else {
+        celt_unfold(f.re, f.im, t0, t1, mut out[60..60 + half])
+    }
+    for i in 0..60u64 {
+        let x1 = out[119 - i]
+        let x2 = out[i]
+        let wa = CELT_WINDOW120[i]
+        let wb = CELT_WINDOW120[119 - i]
+        out[i] = wb * x2 - wa * x1
+        out[119 - i] = wa * x2 + wb * x1
+    }
+}
+
+/// Final MDCT rotation: even samples go from the start, odd ones from the end.
+@overflow(wrap)
+priv fn celt_unfold(re: [f32], im: [f32], t0: [f32], t1: [f32], mut out: [f32]) {
+    let n = t0.len()
+    for i in 0..n {
+        out[2 * i] = im[i] * t0[i] + re[i] * t1[i]
+        out[2 * n - 1 - 2 * i] = im[i] * t1[i] - re[i] * t0[i]
+    }
+}
+
+priv const CELT_COMB_GAINS: [f32; 9] = [0.3066406250, 0.2170410156, 0.1296386719, 0.4638671875, 0.2680664062, 0.0, 0.7998046875, 0.1000976562, 0.0]
+
+/// Postfilter parameters.
+@derive(Copy)
+priv struct CeltComb {
+    period: u64 = 0
+    gain: f32 = 0.0
+    tapset: u64 = 0
+}
+
+/// In-place comb filter: `x[at..at + n]` from past `x`; the first 120 samples fade from `a` to `b`.
+@overflow(wrap)
+priv fn celt_comb(mut x: [f32], at: u64, n: u64, a: CeltComb, b: CeltComb) {
+    if a.gain == 0.0 && b.gain == 0.0 { return }
+    let ta = if a.period < 15 { 15 } else { a.period }
+    let tb = if b.period < 15 { 15 } else { b.period }
+    let g0 = b.gain * CELT_COMB_GAINS[b.tapset * 3]
+    let g1 = b.gain * CELT_COMB_GAINS[b.tapset * 3 + 1]
+    let g2 = b.gain * CELT_COMB_GAINS[b.tapset * 3 + 2]
+    let i = at
+    if a.gain != b.gain || ta != tb || a.tapset != b.tapset {
+        let h0 = a.gain * CELT_COMB_GAINS[a.tapset * 3]
+        let h1 = a.gain * CELT_COMB_GAINS[a.tapset * 3 + 1]
+        let h2 = a.gain * CELT_COMB_GAINS[a.tapset * 3 + 2]
+        let one = std.simd.f32x8.splat(1.0)
+        while i < at + 120 {
+            let w = std.simd.f32x8.load_slice(CELT_WINDOW120, i - at)
+            let f = w * w
+            let old = celt_taps(x, i - ta, h0, h1, h2)
+            let new = celt_taps(x, i - tb, g0, g1, g2)
+            std.simd.f32x8.store_slice(std.simd.f32x8.load_slice(x, i) + (one - f) * old + f * new, mut x, i)
+            i += 8
+        }
+    }
+    if b.gain == 0.0 { return }
+    while i + 8 <= at + n {
+        std.simd.f32x8.store_slice(std.simd.f32x8.load_slice(x, i) + celt_taps(x, i - tb, g0, g1, g2), mut x, i)
+        i += 8
+    }
+}
+
+/// Weighted sum of five taps around `at` for eight samples at once. The period is at least 15, so the output is never read back.
+@inline(always)
+@overflow(wrap)
+priv fn celt_taps(x: [f32], at: u64, g0: f32, g1: f32, g2: f32) -> simd<f32, 8> {
+    let near = std.simd.f32x8.load_slice(x, at - 1) + std.simd.f32x8.load_slice(x, at + 1)
+    let far = std.simd.f32x8.load_slice(x, at - 2) + std.simd.f32x8.load_slice(x, at + 2)
+    std.simd.f32x8.load_slice(x, at) * std.simd.f32x8.splat(g0) + near * std.simd.f32x8.splat(g1) + far * std.simd.f32x8.splat(g2)
+}
+
+/// Powers of 0.85 for [[opus.celt_deemphasis]]: column `j` is the contribution of sample `j` to eight consecutive outputs.
+priv const CELT_DEEMPHASIS: [[f32; 8]; 8] = [
+    [1.0, 0.8500061, 0.72251037, 0.614138222, 0.522021235, 0.443721234, 0.377165756, 0.320593193],
+    [0.0, 1.0, 0.8500061, 0.72251037, 0.614138222, 0.522021235, 0.443721234, 0.377165756],
+    [0.0, 0.0, 1.0, 0.8500061, 0.72251037, 0.614138222, 0.522021235, 0.443721234],
+    [0.0, 0.0, 0.0, 1.0, 0.8500061, 0.72251037, 0.614138222, 0.522021235],
+    [0.0, 0.0, 0.0, 0.0, 1.0, 0.8500061, 0.72251037, 0.614138222],
+    [0.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.8500061, 0.72251037],
+    [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.8500061],
+    [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0],
+]
+
+/// De-emphasis `y[i] = x[i] + 0.85·y[i-1]`, scaled to [-1, 1]. Returns the last `0.85·y`.
+/// Computes eight samples at once: the recursion is unrolled into a sum of columns. The length of `x` is a multiple of eight.
+@overflow(wrap)
+priv fn celt_deemphasis(x: [f32], mut out: [f32], mem: f32) -> f32 {
+    let m = mem
+    let scale = std.simd.f32x8.splat(1.0 / 32768.0)
+    let col: [simd<f32, 8>; 8] = [std.simd.f32x8.splat(0.0); 8]
+    for j in 0..8u64 { col[j] = std.simd.f32x8.from_array(CELT_DEEMPHASIS[j]) }
+    let i: u64 = 0
+    while i + 8 <= x.len() {
+        // The addend keeps the tail out of slow denormal numbers.
+        let y = std.simd.f32x8.splat(x[i] + 1.0e-30 + m) * col[0]
+        for j in 1..8u64 { y = y + std.simd.f32x8.splat(x[i + j]) * col[j] }
+        std.simd.f32x8.store_slice(y * scale, mut out, i)
+        m = 0.85000610 * std.simd.f32x8.lane(y, 7)
+        i += 8
+    }
+    m
+}

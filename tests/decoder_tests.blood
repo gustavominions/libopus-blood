@@ -1,0 +1,61 @@
+namespace opus
+
+priv const CELT_TONE: [str; 2] = [
+    "78817bc61176f4750000078eca69dbbbe29fd3ac1b0ebde0fe4b06f83dcd0ca791183a5d4be1c914efff5204f0cfab8c5c9cf7600057137b97a90401109c4e599f961a4182d03fa61678a02d0fe8f340bc3dcc442818e631837940603fecb3266483a2d94e3441ff59221c4dc3634eb48e894d"
+    "789e1ea1e7ff835eeea1c611ff5fb833e0751c9eeac20dd41c45ff73ccf439184bb3eeabde736ef92a790bc8b69566dd489b61e89efa70ad0f2bcee54789366baa3af715d1"
+]
+
+priv fn hex_packet(text: str) -> Vec<u8> {
+    let out: Vec<u8> = []
+    let bytes = std.bytes.of_str(text)
+    for i in 0..bytes.len() / 2 { out.push(hex_digit(bytes[2 * i]) * 16 + hex_digit(bytes[2 * i + 1])) }
+    out
+}
+
+priv fn hex_digit(byte: u8) -> u8 {
+    if byte >= 97 { byte - 87 } else { byte - 48 }
+}
+
+test "opus celt packet decodes to pcm" {
+    let decoder = OpusDecoder.new(1)
+    let scratch = OpusScratch.new()
+    let pcm = [0i16; 960]
+    for text in CELT_TONE {
+        let packet = hex_packet(text)
+        assert decoder.decode(mut scratch, packet, mut pcm) is .Some(960)
+        let nonzero = false
+        for sample in pcm { if sample != 0 { nonzero = true } }
+        assert nonzero
+    }
+}
+
+test "opus decoder rejects empty packet and short output" {
+    let decoder = OpusDecoder.new(1)
+    let scratch = OpusScratch.new()
+    let empty: Vec<u8> = []
+    let small = [0i16; 100]
+    assert decoder.decode(mut scratch, empty, mut small) is .None
+    assert decoder.decode(mut scratch, hex_packet(CELT_TONE[0]), mut small) is .None
+}
+
+test "opus decoder conceals loss" {
+    let decoder = OpusDecoder.new(1)
+    let scratch = OpusScratch.new()
+    let pcm = [0i16; 960]
+    assert decoder.decode(mut scratch, hex_packet(CELT_TONE[0]), mut pcm) is .Some(960)
+    assert decoder.conceal(mut scratch, 960, mut pcm) == 960
+    let nonzero = false
+    for sample in pcm { if sample != 0 { nonzero = true } }
+    assert nonzero
+}
+
+test "opus decoder writes float pcm" {
+    let decoder = OpusDecoder.new(1)
+    let scratch = OpusScratch.new()
+    let pcm = [0.0f32; 960]
+    assert decoder.decode_float(mut scratch, hex_packet(CELT_TONE[0]), mut pcm) is .Some(960)
+    let nonzero = false
+    for sample in pcm { if sample != 0.0 { nonzero = true } }
+    assert nonzero
+    assert decoder.conceal_float(mut scratch, 960, mut pcm) == 960
+}

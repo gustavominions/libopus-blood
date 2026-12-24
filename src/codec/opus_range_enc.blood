@@ -1,0 +1,285 @@
+/// Opus range encoder, RFC 6716 §5.1. Port of `entenc.c` from libopus 1.5.2.
+/// When the frame runs out of room the encoder raises `error` instead of writing past the end.
+namespace opus
+
+/// Largest frame the format can carry.
+priv const ENC_MAX_FRAME: u64 = 1275
+
+/// Everything except the bytes: copied to try a band twice and roll back.
+@derive(Copy)
+priv struct OpusRangeState {
+    storage: u64
+    offs: u64 = 0
+    end_offs: u64 = 0
+    end_window: u32 = 0
+    end_bits: u32 = 0
+    total_bits: u32 = 33
+    rng: u32 = 0x8000_0000
+    val: u32 = 0
+    ext: u32 = 0
+    /// The byte waiting for a carry; -1 before the first one.
+    rem: i32 = -1
+    error: bool = false
+}
+
+struct OpusRangeEnc {
+    buf: [u8; 1276] = [0; 1276]
+    s: OpusRangeState
+}
+
+pub fn OpusRangeEnc.new(size: u64) -> OpusRangeEnc { OpusRangeEnc { s: OpusRangeState { storage: size } } }
+
+/// Starts a new frame of at most `size` bytes.
+pub fn OpusRangeEnc.start(mut r: OpusRangeEnc, size: u64) { r.s = OpusRangeState { storage: size } }
+
+@inline
+@overflow(wrap)
+priv fn renc_byte(mut r: OpusRangeEnc, v: u32) {
+    if r.s.offs + r.s.end_offs >= r.s.storage {
+        r.s.error = true
+        return
+    }
+    r.buf[r.s.offs] = v.to_u8()
+    r.s.offs += 1
+}
+
+@inline
+@overflow(wrap)
+priv fn renc_byte_at_end(mut r: OpusRangeEnc, v: u32) {
+    if r.s.offs + r.s.end_offs >= r.s.storage {
+        r.s.error = true
+        return
+    }
+    r.s.end_offs += 1
+    r.buf[r.s.storage - r.s.end_offs] = v.to_u8()
+}
+
+/// Writes a symbol, holding back bytes that a later carry may still change.
+@overflow(wrap)
+priv fn renc_carry_out(mut r: OpusRangeEnc, c: u32) {
+    if c == 255 {
+        r.s.ext += 1
+        return
+    }
+    let carry = c >> 8
+    if r.s.rem >= 0 { renc_byte(mut r, r.s.rem.to_u32() + carry) }
+    while r.s.ext > 0 {
+        renc_byte(mut r, 255 + carry)
+        r.s.ext -= 1
+    }
+    r.s.rem = (c & 255).to_i32()
+}
+
+@inline(always)
+@overflow(wrap)
+priv fn renc_normalize(mut r: OpusRangeEnc) {
+    while r.s.rng <= 0x80_0000 {
+        renc_carry_out(mut r, r.s.val >> 23)
+        r.s.val = (r.s.val << 8) & 0x7fff_ffff
+        r.s.rng = r.s.rng << 8
+        r.s.total_bits += 8
+    }
+}
+
+/// Takes the part `[fl, fh)` of the range split into `ft` parts of `q` each.
+@inline(always)
+@overflow(wrap)
+priv fn renc_narrow(mut r: OpusRangeEnc, q: u32, fl: u32, fh: u32, ft: u32) {
+    if fl > 0 {
+        r.s.val += r.s.rng - q * (ft - fl)
+        r.s.rng = q * (fh - fl)
+    } else {
+        r.s.rng -= q * (ft - fh)
+    }
+    renc_normalize(mut r)
+}
+
+@inline
+@overflow(wrap)
+pub fn OpusRangeEnc.encode(mut r: OpusRangeEnc, fl: u32, fh: u32, ft: u32) { renc_narrow(mut r, r.s.rng / ft, fl, fh, ft) }
+
+@inline
+@overflow(wrap)
+pub fn OpusRangeEnc.encode_bin(mut r: OpusRangeEnc, fl: u32, fh: u32, bits: u32) { renc_narrow(mut r, r.s.rng >> bits, fl, fh, 1u32 << bits) }
+
+/// Encodes a bit that is 1 with probability `1 / (1 << logp)`.
+@inline
+@overflow(wrap)
+pub fn OpusRangeEnc.bit_logp(mut r: OpusRangeEnc, one: bool, logp: u32) {
+    let s = r.s.rng >> logp
+    let rest = r.s.rng - s
+    if one {
+        r.s.val += rest
+        r.s.rng = s
+    } else {
+        r.s.rng = rest
+    }
+    renc_normalize(mut r)
+}
+
+/// Encodes symbol `v` with the inverse CDF that starts at `t[at]`; frequencies sum to `1 << bits`.
+@inline
+@overflow(wrap)
+pub fn OpusRangeEnc.icdf(mut r: OpusRangeEnc, v: i32, t: [u8], at: u64, bits: u32) {
+    let q = r.s.rng >> bits
+    let i = at + v.to_u64()
+    let low = t[i].to_u32()
+    if v > 0 {
+        let high = t[i - 1].to_u32()
+        r.s.val += r.s.rng - q * high
+        r.s.rng = q * (high - low)
+    } else {
+        r.s.rng -= q * low
+    }
+    renc_normalize(mut r)
+}
+
+/// Encodes a uniformly distributed `v` in `[0, ft)`, `ft >= 2`.
+@overflow(wrap)
+pub fn OpusRangeEnc.uint(mut r: OpusRangeEnc, v: u32, ft: u32) {
+    let top = ft - 1
+    let bits = 32 - top.leading_zeros()
+    if bits <= 8 {
+        r.encode(v, v + 1, ft)
+        return
+    }
+    bits -= 8
+    let high = v >> bits
+    r.encode(high, high + 1, (top >> bits) + 1)
+    r.bits(v & ((1u32 << bits) - 1), bits)
+}
+
+/// Writes up to 25 raw bits at the end of the frame.
+@overflow(wrap)
+pub fn OpusRangeEnc.bits(mut r: OpusRangeEnc, v: u32, n: u32) {
+    if r.s.end_bits + n > 32 {
+        loop {
+            renc_byte_at_end(mut r, r.s.end_window & 255)
+            r.s.end_window = r.s.end_window >> 8
+            r.s.end_bits -= 8
+            if r.s.end_bits < 8 { break }
+        }
+    }
+    r.s.end_window |= v << r.s.end_bits
+    r.s.end_bits += n
+    r.s.total_bits += n
+}
+
+/// Encodes a Laplace-distributed number and returns the value that was really coded: the tail is limited.
+@overflow(wrap)
+pub fn OpusRangeEnc.laplace(mut r: OpusRangeEnc, value: i32, fs0: u32, decay: u32) -> i32 {
+    if value == 0 {
+        r.encode_bin(0, fs0, 15)
+        return 0
+    }
+    let s: i32 = if value < 0 { -1 } else { 0 }
+    let val = (value + s) ^ s
+    let fl = fs0
+    let fs = ((32768 - 32 - fs0) * (16384 - decay)) >> 15
+    let i: i32 = 1
+    while fs > 0 && i < val {
+        fs *= 2
+        fl += fs + 2
+        fs = (fs * decay) >> 15
+        i += 1
+    }
+    let coded = value
+    if fs == 0 {
+        let most = ((32768 - fl).to_i32() - s) >> 1
+        let di = fix_min(val - i, most - 1)
+        fl += (2 * di + 1 + s).to_u32()
+        fs = if 32768 - fl < 1 { 32768 - fl } else { 1 }
+        coded = (i + di + s) ^ s
+    } else {
+        fs += 1
+        if s == 0 { fl += fs }
+    }
+    r.encode_bin(fl, fl + fs, 15)
+    coded
+}
+
+/// Overwrites the first `n` bits of the frame, which must have been coded with equal probabilities.
+@overflow(wrap)
+pub fn OpusRangeEnc.patch(mut r: OpusRangeEnc, v: u32, n: u32) {
+    let shift = 8 - n
+    let mask = ((1u32 << n) - 1) << shift
+    if r.s.offs > 0 {
+        r.buf[0] = ((r.buf[0].to_u32() & (mask ^ 255)) | (v << shift)).to_u8()
+    } else if r.s.rem >= 0 {
+        r.s.rem = ((r.s.rem.to_u32() & (mask ^ 0xffff_ffff)) | (v << shift)).to_i32()
+    } else if r.s.rng <= 0x8000_0000 >> n {
+        r.s.val = (r.s.val & ((mask << 23) ^ 0xffff_ffff)) | (v << (23 + shift))
+    } else {
+        r.s.error = true
+    }
+}
+
+/// Makes the frame smaller: the bits already written at the end move with it.
+@overflow(wrap)
+pub fn OpusRangeEnc.shrink(mut r: OpusRangeEnc, size: u64) {
+    if size >= r.s.storage { return }
+    if r.s.offs + r.s.end_offs > size {
+        r.s.error = true
+        return
+    }
+    r.buf.copy_within(size - r.s.end_offs, r.s.storage - r.s.end_offs, r.s.end_offs)
+    r.s.storage = size
+}
+
+/// Bits written so far, rounded up.
+@inline
+@overflow(wrap)
+pub fn OpusRangeEnc.tell(r: OpusRangeEnc) -> i32 { (r.s.total_bits - (32 - r.s.rng.leading_zeros())).to_i32() }
+
+/// Bits written so far, in eighths of a bit.
+@overflow(wrap)
+pub fn OpusRangeEnc.tell_frac(r: OpusRangeEnc) -> i32 {
+    let l = 32 - r.s.rng.leading_zeros()
+    let q = r.s.rng >> (l - 16)
+    let b = (q >> 12) - 8
+    if q > RANGE_CORRECTION[b.to_u64()] { b += 1 }
+    ((r.s.total_bits << 3) - ((l << 3) + b)).to_i32()
+}
+
+/// Bytes at the front of the frame that are already final.
+@inline
+@overflow(wrap)
+pub fn OpusRangeEnc.done_bytes(r: OpusRangeEnc) -> u64 { r.s.offs }
+
+/// Finishes the frame: the shortest tail that decodes to the same symbols, zeros in between, raw bits at the end.
+@overflow(wrap)
+pub fn OpusRangeEnc.finish(mut r: OpusRangeEnc) {
+    let l = r.s.rng.leading_zeros().to_i32()
+    let mask = 0x7fff_ffffu32 >> l.to_u32()
+    let end = (r.s.val + mask) & (mask ^ 0xffff_ffff)
+    if (end | mask) >= r.s.val + r.s.rng {
+        l += 1
+        mask = mask >> 1
+        end = (r.s.val + mask) & (mask ^ 0xffff_ffff)
+    }
+    while l > 0 {
+        renc_carry_out(mut r, end >> 23)
+        end = (end << 8) & 0x7fff_ffff
+        l -= 8
+    }
+    if r.s.rem >= 0 || r.s.ext > 0 { renc_carry_out(mut r, 0) }
+    while r.s.end_bits >= 8 {
+        renc_byte_at_end(mut r, r.s.end_window & 255)
+        r.s.end_window = r.s.end_window >> 8
+        r.s.end_bits -= 8
+    }
+    if r.s.error { return }
+    for i in r.s.offs..r.s.storage - r.s.end_offs { r.buf[i] = 0 }
+    if r.s.end_bits == 0 { return }
+    if r.s.end_offs >= r.s.storage {
+        r.s.error = true
+        return
+    }
+    let window = r.s.end_window
+    let spare = (-l).to_u32()
+    if r.s.offs + r.s.end_offs >= r.s.storage && spare < r.s.end_bits {
+        window = window & ((1u32 << spare) - 1)
+        r.s.error = true
+    }
+    r.buf[r.s.storage - r.s.end_offs - 1] |= window.to_u8()
+}

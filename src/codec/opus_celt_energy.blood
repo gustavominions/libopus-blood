@@ -1,0 +1,389 @@
+/// CELT band energies, resolution flags and bit allocation, RFC 6716 §4.3.1–4.3.3. Port of libopus 1.5.2 (floating-point variant).
+namespace opus
+
+/// Number of bands in the 48 kHz mode.
+priv const CELT_BANDS: u64 = 21
+
+priv const CELT_PRED_COEF: [f32; 4] = [0.8984375, 0.796875, 0.6484375, 0.5]
+priv const CELT_BETA_COEF: [f32; 4] = [0.92001343, 0.6799927, 0.36999512, 0.20001221]
+priv const CELT_BETA_INTRA: f32 = 0.14999390
+priv const CELT_SMALL_ENERGY_ICDF: [u8; 3] = [2, 1, 0]
+priv const CELT_TAPSET_ICDF: [u8; 3] = [2, 1, 0]
+
+/// Band width in samples of the shortest block.
+@inline(always)
+@overflow(wrap)
+priv fn celt_width(i: u64) -> i32 { (CELT_EBAND5MS[i + 1] - CELT_EBAND5MS[i]).to_i32() }
+
+/// Coarse band energy. `lm` is the base-2 logarithm of the number of short blocks.
+@overflow(wrap)
+priv fn celt_coarse_energy(mut r: OpusRange, mut e: [f32; 42], start: u64, end: u64, intra: bool, chans: u64, lm: u64) {
+    let model = lm * 84 + if intra { 42 } else { 0 }
+    let coef: f32 = if intra { 0.0 } else { CELT_PRED_COEF[lm] }
+    let beta: f32 = if intra { CELT_BETA_INTRA } else { CELT_BETA_COEF[lm] }
+    let prev = [0.0f32; 2]
+    let budget = (r.storage * 8).to_i32()
+    for i in start..end {
+        for c in 0..chans {
+            let left = budget - r.tell()
+            let qi: i32 = -1
+            if left >= 15 {
+                let at = model + 2 * i
+                qi = r.laplace(CELT_E_PROB_MODEL[at].to_u32() << 7, CELT_E_PROB_MODEL[at + 1].to_u32() << 6)
+            } else if left >= 2 {
+                let s = r.icdf(CELT_SMALL_ENERGY_ICDF, 0, 2)
+                qi = (s >> 1) ^ -(s & 1)
+            } else if left >= 1 {
+                qi = if r.bit_logp(1) { -1 } else { 0 }
+            }
+            let q = qi.to_f32()
+            let at = i + c * CELT_BANDS
+            let old = if e[at] > -9.0 { e[at] } else { -9.0 }
+            e[at] = coef * old + prev[c] + q
+            prev[c] = prev[c] + q - beta * q
+        }
+    }
+}
+
+@overflow(wrap)
+priv fn celt_fine_energy(mut r: OpusRange, mut e: [f32; 42], start: u64, end: u64, fine: [i32; 21], chans: u64) {
+    for i in start..end {
+        if fine[i] <= 0 { continue }
+        for c in 0..chans {
+            let q = r.bits(fine[i].to_u32()).to_f32()
+            e[i + c * CELT_BANDS] += (q + 0.5) * (1i32 << (14 - fine[i])).to_f32() * (1.0 / 16384.0) - 0.5
+        }
+    }
+}
+
+/// The last unspent bits go to energy refinement.
+@overflow(wrap)
+priv fn celt_final_energy(mut r: OpusRange, mut e: [f32; 42], start: u64, end: u64, a: CeltAlloc, bits: i32, chans: u64) {
+    let left = bits
+    for prio in 0..2u64 {
+        for i in start..end {
+            if left < chans.to_i32() { return }
+            if a.fine[i] >= 8 || a.late[i] != (prio == 1) { continue }
+            for c in 0..chans {
+                let q = r.bits(1).to_f32()
+                e[i + c * CELT_BANDS] += (q - 0.5) * (1i32 << (13 - a.fine[i])).to_f32() * (1.0 / 16384.0)
+                left -= 1
+            }
+        }
+    }
+}
+
+/// Time/frequency resolution change per band.
+@overflow(wrap)
+priv fn celt_read_tf(mut r: OpusRange, start: u64, end: u64, transient: bool, lm: u64) -> [i32; 21] {
+    let out = [0i32; 21]
+    let budget = (r.storage * 8).to_i32()
+    let tell = r.tell()
+    let logp: u32 = if transient { 2 } else { 4 }
+    let reserve = lm > 0 && tell + logp.to_i32() + 1 <= budget
+    if reserve { budget -= 1 }
+    let cur: i32 = 0
+    let changed: u64 = 0
+    for i in start..end {
+        if tell + logp.to_i32() <= budget {
+            if r.bit_logp(logp) { cur = cur ^ 1 }
+            tell = r.tell()
+            if cur == 1 { changed = 1 }
+        }
+        out[i] = cur
+        logp = if transient { 4 } else { 5 }
+    }
+    let row = lm * 8 + if transient { 4 } else { 0 }
+    if reserve && CELT_TF_SELECT_TABLE[row + changed] != CELT_TF_SELECT_TABLE[row + 2 + changed] && r.bit_logp(1) { row += 2 }
+    for i in start..end { out[i] = CELT_TF_SELECT_TABLE[row + out[i].to_u64()].to_i32() }
+    out
+}
+
+/// Result of the per-band bit allocation, in eighths of a bit.
+priv struct CeltAlloc {
+    pulses: [i32; 21] = [0; 21]
+    fine: [i32; 21] = [0; 21]
+    /// The band has second priority for final refinement.
+    late: [bool; 21] = [false; 21]
+    coded: u64 = 0
+    balance: i32 = 0
+    intensity: u64 = 0
+    dual: bool = false
+}
+
+@inline
+@overflow(wrap)
+priv fn celt_caps(lm: u64, chans: u64) -> [i32; 21] {
+    let out = [0i32; 21]
+    let row = CELT_BANDS * (2 * lm + chans - 1)
+    for i in 0..CELT_BANDS {
+        let n = celt_width(i) << lm.to_i32()
+        out[i] = ((CELT_CACHE_CAPS50[row + i].to_i32() + 64) * chans.to_i32() * n) >> 2
+    }
+    out
+}
+
+/// The allocation before the upper bands are dropped, shared by the decoder and the encoder.
+priv struct CeltPlan {
+    pulses: [i32; 21]
+    thresh: [i32; 21]
+    /// Eighths of a bit left for bands and already given to them.
+    total: i32
+    sum: i32
+    /// Bands up to this one are never skipped.
+    skip_start: u64
+    skip_rsv: i32
+    intensity_rsv: i32
+    dual_rsv: i32
+}
+
+/// Finds the row of the static table, and the fraction between two rows, that fits into `bits`.
+@overflow(wrap)
+priv fn celt_plan(start: u64, end: u64, offsets: [i32; 21], cap: [i32; 21], trim: i32, bits: i32, chans: u64, lm: u64) -> CeltPlan {
+    let ch = chans.to_i32()
+    let sh = lm.to_i32()
+    let total = fix_max(bits, 0)
+    let skip_start = start
+    let skip_rsv: i32 = if total >= 8 { 8 } else { 0 }
+    total -= skip_rsv
+    let intensity_rsv: i32 = 0
+    let dual_rsv: i32 = 0
+    if chans == 2 {
+        intensity_rsv = CELT_LOG2_FRAC_TABLE[end - start].to_i32()
+        if intensity_rsv > total {
+            intensity_rsv = 0
+        } else {
+            total -= intensity_rsv
+            dual_rsv = if total >= 8 { 8 } else { 0 }
+            total -= dual_rsv
+        }
+    }
+    let thresh = [0i32; 21]
+    let tilt = [0i32; 21]
+    for j in start..end {
+        let w = celt_width(j)
+        thresh[j] = fix_max(ch << 3, ((3 * w) << (sh + 3)) >> 4)
+        tilt[j] = (ch * w * (trim - 5 - sh) * (end - j - 1).to_i32() * (1i32 << (sh + 3))) >> 6
+        if (w << sh) == 1 { tilt[j] -= ch << 3 }
+    }
+    let lo: i32 = 1
+    let hi: i32 = 10
+    while lo <= hi {
+        let mid = (lo + hi) >> 1
+        let done = false
+        let sum: i32 = 0
+        let j = end
+        while j > start {
+            j -= 1
+            let b = (ch * celt_width(j) * CELT_BAND_ALLOCATION[mid.to_u64() * CELT_BANDS + j].to_i32()) << sh >> 2
+            if b > 0 { b = fix_max(0, b + tilt[j]) }
+            b += offsets[j]
+            if b >= thresh[j] || done {
+                done = true
+                sum += fix_min(b, cap[j])
+            } else if b >= ch << 3 {
+                sum += ch << 3
+            }
+        }
+        if sum > total { hi = mid - 1 } else { lo = mid + 1 }
+    }
+    hi = lo
+    lo -= 1
+    let bits1 = [0i32; 21]
+    let bits2 = [0i32; 21]
+    for j in start..end {
+        let k = ch * celt_width(j)
+        let b1 = (k * CELT_BAND_ALLOCATION[lo.to_u64() * CELT_BANDS + j].to_i32()) << sh >> 2
+        let b2 = if hi >= 11 { cap[j] } else { (k * CELT_BAND_ALLOCATION[hi.to_u64() * CELT_BANDS + j].to_i32()) << sh >> 2 }
+        if b1 > 0 { b1 = fix_max(0, b1 + tilt[j]) }
+        if b2 > 0 { b2 = fix_max(0, b2 + tilt[j]) }
+        if lo > 0 { b1 += offsets[j] }
+        b2 += offsets[j]
+        if offsets[j] > 0 { skip_start = j }
+        bits1[j] = b1
+        bits2[j] = fix_max(0, b2 - b1)
+    }
+
+    // Exact fraction between two adjacent rows of the table.
+    let floor = ch << 3
+    let lo2: i32 = 0
+    let hi2: i32 = 64
+    for _ in 0..6u64 {
+        let mid = (lo2 + hi2) >> 1
+        let done = false
+        let sum: i32 = 0
+        let j = end
+        while j > start {
+            j -= 1
+            let t = bits1[j] + ((mid * bits2[j]) >> 6)
+            if t >= thresh[j] || done {
+                done = true
+                sum += fix_min(t, cap[j])
+            } else if t >= floor {
+                sum += floor
+            }
+        }
+        if sum > total { hi2 = mid } else { lo2 = mid }
+    }
+    let pulses = [0i32; 21]
+    let sum: i32 = 0
+    let done = false
+    let j = end
+    while j > start {
+        j -= 1
+        let t = bits1[j] + ((lo2 * bits2[j]) >> 6)
+        if t < thresh[j] && !done {
+            t = if t >= floor { floor } else { 0 }
+        } else {
+            done = true
+        }
+        t = fix_min(t, cap[j])
+        pulses[j] = t
+        sum += t
+    }
+    CeltPlan { pulses, thresh, total, sum, skip_start, skip_rsv, intensity_rsv, dual_rsv }
+}
+
+/// The top coded band with the leftovers added, and the state after skipping it.
+@inline
+@overflow(wrap)
+priv fn celt_top_band(p: CeltPlan, start: u64, coded: u64) -> i32 {
+    let j = coded - 1
+    let base = CELT_EBAND5MS[start].to_i32()
+    let span = CELT_EBAND5MS[coded].to_i32() - base
+    let left = p.total - p.sum
+    let per = celt_udiv(left, span)
+    left -= span * per
+    p.pulses[j] + per * celt_width(j) + fix_max(left - (CELT_EBAND5MS[j].to_i32() - base), 0)
+}
+
+/// Takes the bits of the skipped band `j` back, except the minimum for its energy.
+@inline
+@overflow(wrap)
+priv fn celt_skip_band(mut p: CeltPlan, start: u64, j: u64, band0: i32, floor: i32) {
+    p.sum += 8
+    p.sum -= p.pulses[j] + p.intensity_rsv
+    if p.intensity_rsv > 0 { p.intensity_rsv = CELT_LOG2_FRAC_TABLE[j - start].to_i32() }
+    p.sum += p.intensity_rsv
+    p.pulses[j] = if band0 - 8 >= floor { floor } else { 0 }
+    p.sum += p.pulses[j]
+}
+
+@overflow(wrap)
+priv fn celt_allocate(
+    mut r: OpusRange,
+    start: u64,
+    end: u64,
+    offsets: [i32; 21],
+    cap: [i32; 21],
+    trim: i32,
+    bits: i32,
+    chans: u64,
+    lm: u64,
+) -> CeltAlloc {
+    let floor = chans.to_i32() << 3
+    let p = celt_plan(start, end, offsets, cap, trim, bits, chans, lm)
+    // Upper bands that cannot be given enough bits are skipped.
+    let coded = end
+    loop {
+        let j = coded - 1
+        if j <= p.skip_start {
+            p.total += p.skip_rsv
+            break
+        }
+        let band = celt_top_band(p, start, coded)
+        if band >= fix_max(p.thresh[j], floor + 8) {
+            if r.bit_logp(1) { break }
+        } else {
+            p.sum -= 8
+            band += 8
+        }
+        celt_skip_band(mut p, start, j, band, floor)
+        coded -= 1
+    }
+    let intensity: u64 = 0
+    if p.intensity_rsv > 0 { intensity = start + r.uint((coded + 1 - start).to_u32()).to_u64() }
+    let dual = false
+    if intensity <= start { p.total += p.dual_rsv } else if p.dual_rsv > 0 { dual = r.bit_logp(1) }
+    celt_share(p, start, end, coded, cap, intensity, dual, chans, lm)
+}
+
+/// Splits each band's bits between fine energy and shape.
+@overflow(wrap)
+priv fn celt_share(p: CeltPlan, start: u64, end: u64, coded: u64, cap: [i32; 21], intensity: u64, dual: bool, chans: u64, lm: u64) -> CeltAlloc {
+    let ch = chans.to_i32()
+    let sh = lm.to_i32()
+    let stereo = ch - 1
+    let base = CELT_EBAND5MS[start].to_i32()
+    let a = CeltAlloc { pulses: p.pulses, coded, intensity, dual }
+    let left = p.total - p.sum
+    let span = CELT_EBAND5MS[coded].to_i32() - base
+    let per = celt_udiv(left, span)
+    left -= span * per
+    for j in start..coded { a.pulses[j] += per * celt_width(j) }
+    for j in start..coded {
+        let t = fix_min(left, celt_width(j))
+        a.pulses[j] += t
+        left -= t
+    }
+
+    // Each band's share is split between fine energy and shape.
+    let balance: i32 = 0
+    for j in start..coded {
+        let n = celt_width(j) << sh
+        let bit = a.pulses[j] + balance
+        let excess: i32 = 0
+        if n > 1 {
+            excess = fix_max(bit - cap[j], 0)
+            let b = bit - excess
+            let den = ch * n + if ch == 2 && n > 2 && !a.dual && j < a.intensity { 1 } else { 0 }
+            let nlog = den * (CELT_LOGN400[j].to_i32() + (sh << 3))
+            let off = (nlog >> 1) - den * 21
+            if n == 2 { off += (den << 3) >> 2 }
+            if b + off < (den * 2) << 3 { off += nlog >> 2 } else if b + off < (den * 3) << 3 { off += nlog >> 3 }
+            let fine = celt_udiv(fix_max(0, b + off + (den << 2)), den) >> 3
+            if ch * fine > b >> 3 { fine = b >> stereo >> 3 }
+            fine = fix_min(fine, 8)
+            a.fine[j] = fine
+            a.late[j] = fine * (den << 3) >= b + off
+            a.pulses[j] = b - ((ch * fine) << 3)
+        } else {
+            excess = fix_max(0, bit - (ch << 3))
+            a.pulses[j] = bit - excess
+            a.fine[j] = 0
+            a.late[j] = true
+        }
+        if excess > 0 {
+            let extra = fix_min(excess >> (stereo + 3), 8 - a.fine[j])
+            a.fine[j] += extra
+            let used = (extra * ch) << 3
+            a.late[j] = used >= excess - balance
+            excess -= used
+        }
+        balance = excess
+    }
+    a.balance = balance
+    for j in coded..end {
+        a.fine[j] = a.pulses[j] >> stereo >> 3
+        a.pulses[j] = 0
+        a.late[j] = a.fine[j] < 1
+    }
+    a
+}
+
+/// Unsigned division, like `celt_udiv`: the dividend is never negative in a valid stream.
+@inline(always)
+@overflow(wrap)
+priv fn celt_udiv(n: i32, d: i32) -> i32 { (n.to_u32() / d.to_u32()).to_i32() }
+
+/// `2^x`, the polynomial from libopus.
+@inline
+@overflow(wrap)
+priv fn celt_exp2(x: f32) -> f32 {
+    let whole = x.floor()
+    let i = whole.to_i32()
+    if i < -50 { return 0.0 }
+    let f = x - whole
+    let m = 0.99992522 + f * (0.69583354 + f * (0.22606716 + 0.078024523 * f))
+    std.f32.from_bits((m.to_bits() + (i.to_u32() << 23)) & 0x7fff_ffff)
+}

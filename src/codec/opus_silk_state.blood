@@ -1,0 +1,238 @@
+/// SILK state (RFC 6716 §4.2). Port of libopus 1.5.2; the integer arithmetic is bit-exact with it.
+namespace opus
+
+/// Frame signal type.
+priv const SILK_VOICED: i32 = 2
+
+/// How a frame is coded relative to the previous one in the packet.
+@derive(Copy, Eq)
+priv enum SilkCoding {
+    Independent
+    IndependentNoLtpScale
+    Conditional
+}
+
+/// Parsed indices of one frame.
+priv struct SilkIndices {
+    signal_type: i32 = 0
+    quant_offset: i32 = 0
+    gains: [i32; 4] = [0; 4]
+    nlsf: [i32; 17] = [0; 17]
+    nlsf_interp: i32 = 0
+    lag: i32 = 0
+    contour: i32 = 0
+    period: i32 = 0
+    ltp: [i32; 4] = [0; 4]
+    ltp_scale: i32 = 0
+    seed: i32 = 0
+}
+
+/// Frame parameters after dequantization.
+priv struct SilkControl {
+    pitch: [i32; 4] = [0; 4]
+    gains_q16: [i32; 4] = [0; 4]
+    /// LPC coefficients for the first and second halves of the frame.
+    lpc0_q12: [i16; 16] = [0; 16]
+    lpc1_q12: [i16; 16] = [0; 16]
+    ltp_q14: [i32; 20] = [0; 20]
+    ltp_scale_q14: i32 = 0
+}
+
+/// One internal SILK channel (mid or side).
+struct SilkChannel {
+    fs_khz: i32 = 0
+    order: u64 = 0
+    subframes: u64 = 0
+    subfr_len: u64 = 0
+    frame_len: u64 = 0
+    ltp_mem: u64 = 0
+    frames_decoded: u64 = 0
+    frames_per_packet: u64 = 0
+    vad: [bool; 3] = [false; 3]
+    lbrr: [bool; 3] = [false; 3]
+    first_after_reset: bool = true
+    prev_gain_q16: i32 = 65536
+    exc_q14: [i32; 320] = [0; 320]
+    lpc_q14: [i32; 16] = [0; 16]
+    /// Output history for LTP; the tail is needed within a frame.
+    out: [i16; 480] = [0; 480]
+    lag_prev: i32 = 0
+    last_gain: i32 = 0
+    prev_nlsf: [i16; 16] = [0; 16]
+    ec_prev_signal: i32 = 0
+    ec_prev_lag: i32 = 0
+    prev_signal: i32 = 0
+    lost: i32 = 0
+    ix: SilkIndices = SilkIndices {}
+    // Packet loss concealment.
+    plc_fs_khz: i32 = 0
+    plc_pitch_q8: i32 = 0
+    plc_ltp_q14: [i32; 5] = [0; 5]
+    plc_lpc_q12: [i16; 16] = [0; 16]
+    plc_last_lost: bool = false
+    plc_seed: i32 = 0
+    plc_rand_scale_q14: i32 = 0
+    plc_energy: i32 = 0
+    plc_energy_shift: i32 = 0
+    plc_ltp_scale_q14: i32 = 0
+    plc_gain_q16: [i32; 2] = [65536; 2]
+    plc_subframes: u64 = 2
+    plc_subfr_len: u64 = 20
+    // Comfort noise.
+    cng_fs_khz: i32 = 0
+    cng_exc_q14: [i32; 320] = [0; 320]
+    cng_nlsf: [i16; 16] = [0; 16]
+    cng_synth: [i32; 16] = [0; 16]
+    cng_gain_q16: i32 = 0
+    cng_seed: i32 = 3176576
+    rs: SilkResampler = SilkResampler {}
+}
+
+/// Sets the channel up for the sample rate and subframe count of a new packet.
+@overflow(wrap)
+pub fn SilkChannel.set_rate(mut c: SilkChannel, fs_khz: i32, subframes: u64) {
+    let fs = fs_khz.to_u64()
+    c.subframes = subframes
+    c.subfr_len = 5 * fs
+    if c.fs_khz != fs_khz {
+        c.rs = SilkResampler.new(fs_khz)
+        c.ltp_mem = 20 * fs
+        c.order = if fs_khz == 16 { 16 } else { 10 }
+        c.first_after_reset = true
+        silk_forget_signal(mut c)
+        c.fs_khz = fs_khz
+    }
+    c.frame_len = subframes * c.subfr_len
+}
+
+/// Forgets the signal and behaves as at stream start, except for the rate parameters.
+priv fn silk_forget_signal(mut c: SilkChannel) {
+    c.lag_prev = 100
+    c.last_gain = 10
+    c.prev_signal = 0
+    c.out = [0; 480]
+    c.lpc_q14 = [0; 16]
+}
+
+/// Upsampling coefficients: two filters, then a fractional FIR.
+priv const SILK_UP2_0: [i32; 3] = [1746, 14986, -26453]
+priv const SILK_UP2_1: [i32; 3] = [6854, 25769, -9994]
+
+/// Converts 8, 12 or 16 kHz to 48 kHz.
+struct SilkResampler {
+    iir: [i32; 6] = [0; 6]
+    fir: [i16; 8] = [0; 8]
+    delay: [i16; 16] = [0; 16]
+    fs_khz: u64 = 0
+    input_delay: u64 = 0
+}
+
+pub fn SilkResampler.new(fs_khz: i32) -> SilkResampler {
+    SilkResampler {
+        fs_khz: fs_khz.to_u64()
+        input_delay: match fs_khz { 8 => 0, 12 => 4, _ => 7 }
+    }
+}
+
+/// Writes `input.len() * 48 / fs` samples to `out`; `input` is a whole frame (10 or 20 ms).
+@overflow(wrap)
+pub fn SilkResampler.run(mut s: SilkResampler, input: [i16], mut out: [i16]) {
+    let fs = s.fs_khz
+    let head = fs - s.input_delay
+    for i in 0..head { s.delay[s.input_delay + i] = input[i] }
+    // One millisecond from the delay buffer, then batches of up to 10 ms.
+    let first = s.delay
+    silk_resample_batch(mut s, first[0..fs], mut out[0..48])
+    let at = head
+    let done: u64 = 48
+    let left = input.len() - fs
+    while left > 0 {
+        let n = if left < 10 * fs { left } else { 10 * fs }
+        let m = n / fs * 48
+        silk_resample_batch(mut s, input[at..at + n], mut out[done..done + m])
+        at += n
+        done += m
+        left -= n
+    }
+    for i in 0..s.input_delay { s.delay[i] = input[input.len() - s.input_delay + i] }
+}
+
+@overflow(wrap)
+priv fn silk_resample_batch(mut s: SilkResampler, input: [i16], mut out: [i16]) {
+    let buf = [0i16; 328]
+    for i in 0..8u64 { buf[i] = s.fir[i] }
+    let n = input.len()
+    silk_up2(mut s.iir, input, mut buf[8..8 + 2 * n])
+    // The step over the doubled signal is 1/3, 1/2 or 2/3: phases repeat every 3, 2 or 3 samples.
+    let m = out.len()
+    match s.fs_khz {
+        8 => silk_fir_phases(buf, mut out[..m], 3, 1, [0, 4, 8], [0, 0, 0])
+        12 => silk_fir_phases(buf, mut out[..m], 2, 1, [0, 6, 0], [0, 0, 0])
+        _ => silk_fir_phases(buf, mut out[..m], 3, 2, [0, 8, 4], [0, 0, 1])
+    }
+    for i in 0..8u64 { s.fir[i] = buf[2 * n + i] }
+}
+
+/// `count` phases per `step` input samples; phase `p` uses table row `rows[p]` and offset `offs[p]`.
+@inline(always)
+@overflow(wrap)
+priv fn silk_fir_phases(buf: [i16], mut out: [i16], count: u64, step: u64, rows: [u64; 3], offs: [u64; 3]) {
+    let taps: [simd<i16, 8>; 3] = [silk_fir_row(rows[0]), silk_fir_row(rows[1]), silk_fir_row(rows[2])]
+    let at: u64 = 0
+    let o: u64 = 0
+    let n = out.len()
+    while o < n {
+        for p in 0..count {
+            let x = std.simd.i16x8.load_slice(buf, at + offs[p])
+            let sum = std.simd.i32x4.reduce_add(std.simd.i16x8.madd(x, taps[p]))
+            out[o + p] = fix_sat16(fix_round(sum, 15))
+        }
+        o += count
+        at += step
+    }
+}
+
+@inline(always)
+@overflow(wrap)
+priv fn silk_fir_row(row: u64) -> simd<i16, 8> {
+    let a = row * 4
+    let b = (11 - row) * 4
+    let t = SILK_RESAMPLER_FRAC_FIR_12
+    std.simd.i16x8.from_array([t[a], t[a + 1], t[a + 2], t[a + 3], t[b + 3], t[b + 2], t[b + 1], t[b]])
+}
+
+/// Doubles the sample rate with two chains of all-pass filters.
+@overflow(wrap)
+priv fn silk_up2(mut st: [i32; 6], input: [i16], mut out: [i16]) {
+    let s0 = st[0]
+    let s1 = st[1]
+    let s2 = st[2]
+    let s3 = st[3]
+    let s4 = st[4]
+    let s5 = st[5]
+    let n = input.len()
+    for k in 0..n {
+        let x = input[k].to_i32() << 10
+        let d = fix_mulwb(x - s0, SILK_UP2_0[0])
+        let a = s0 + d
+        s0 = x + d
+        d = fix_mulwb(a - s1, SILK_UP2_0[1])
+        let b = s1 + d
+        s1 = a + d
+        d = fix_mlawb(b - s2, b - s2, SILK_UP2_0[2])
+        a = s2 + d
+        s2 = b + d
+        out[2 * k] = fix_sat16(fix_round(a, 10))
+        d = fix_mulwb(x - s3, SILK_UP2_1[0])
+        a = s3 + d
+        s3 = x + d
+        d = fix_mulwb(a - s4, SILK_UP2_1[1])
+        b = s4 + d
+        s4 = a + d
+        d = fix_mlawb(b - s5, b - s5, SILK_UP2_1[2])
+        a = s5 + d
+        s5 = b + d
+        out[2 * k + 1] = fix_sat16(fix_round(a, 10))
+    }
+    st = [s0, s1, s2, s3, s4, s5]
+}

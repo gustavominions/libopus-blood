@@ -1,0 +1,378 @@
+/// SILK synthesis, packet loss concealment and comfort noise, RFC 6716 §4.2.7.9 and §4.4. Port of libopus 1.5.2.
+namespace opus
+
+/// LPC prediction in Q10: `h` is the history, newest sample last.
+@inline(always)
+@overflow(wrap)
+priv fn silk_predict(h: [i32], lpc: [i32; 16], order: u64) -> i32 {
+    let sum = (order / 2).to_i32()
+    let n = h.len()
+    for j in 0..order { sum += ((h[n - 1 - j].to_i64() * lpc[j].to_i64()) >> 16).to_i32() }
+    sum
+}
+
+/// LPC filter: adds the prediction from the previous 16 samples to `sig[16..]`.
+@inline(always)
+@overflow(wrap)
+priv fn silk_lpc_run(mut sig: [i32], lpc: [i32; 16], order: u64) {
+    for i in 16..sig.len() {
+        let p = silk_predict(sig[i - 16..i], lpc, order)
+        sig[i] = fix_add_sat(sig[i], fix_shl_sat(p, 4))
+    }
+}
+
+@overflow(wrap)
+priv fn silk_lpc_synth(mut sig: [i32], lpc: [i16; 16], order: u64) {
+    let wide = [0i32; 16]
+    for i in 0..16u64 { wide[i] = lpc[i].to_i32() }
+    if order == 16 { silk_lpc_run(mut sig, wide, 16) } else { silk_lpc_run(mut sig, wide, 10) }
+}
+
+/// Five-tap prediction around the previous period: `h[4]` is the newest.
+@inline(always)
+@overflow(wrap)
+priv fn silk_ltp(h: [i32], b: [i32; 5]) -> i32 {
+    let sum: i32 = 2
+    for j in 0..5u64 { sum += ((h[4 - j].to_i64() * b[j].to_i64()) >> 16).to_i32() }
+    sum
+}
+
+/// LPC residual: `out[i]` for `i >= order`, the first `order` are zeros.
+@overflow(wrap)
+priv fn silk_whiten(mut out: [i16], x: [i16], lpc: [i16; 16], order: u64) {
+    let n = out.len()
+    for i in 0..order { out[i] = 0 }
+    let taps = [0i16; 16]
+    // Taps in sample order: the last one is the newest.
+    for i in 0..order { taps[15 - i] = lpc[i] }
+    let hi = std.simd.i16x8.load_slice(taps, 8)
+    let lo = std.simd.i16x8.load_slice(taps, 0)
+    for i in order..n {
+        let sum = std.simd.i32x4.reduce_add(std.simd.i16x8.madd(std.simd.i16x8.load_slice(x, i - 8), hi))
+        if i >= 16 {
+            sum += std.simd.i32x4.reduce_add(std.simd.i16x8.madd(std.simd.i16x8.load_slice(x, i - 16), lo))
+        } else {
+            for j in 8..order { sum += x[i - 1 - j].to_i32() * lpc[j].to_i32() }
+        }
+        out[i] = fix_sat16(fix_round((x[i].to_i32() << 12) - sum, 12))
+    }
+}
+
+/// Frame audio from pulses and parameters.
+@overflow(wrap)
+priv fn silk_core(mut c: SilkChannel, mut k: SilkControl, mut out: [i16], q: [i16; 320]) {
+    let offset = SILK_QUANTIZATION_OFFSETS_Q10[((c.ix.signal_type >> 1) * 2 + c.ix.quant_offset).to_u64()].to_i32() << 4
+    let seed = c.ix.seed
+    for i in 0..c.frame_len {
+        seed = fix_rand(seed)
+        let p = q[i].to_i32()
+        let e = (p << 14) + offset
+        if p > 0 { e -= 1280 } else if p < 0 { e += 1280 }
+        c.exc_q14[i] = if seed < 0 { -e } else { e }
+        seed += p
+    }
+    let interp = c.ix.nlsf_interp < 4
+    let n = c.subfr_len
+    let mem = c.ltp_mem
+    let ltp = [0i32; 640]
+    let sig = [0i32; 96]
+    for i in 0..16u64 { sig[i] = c.lpc_q14[i] }
+    let at = mem
+    for s in 0..c.subframes {
+        let lpc = if s < 2 { k.lpc0_q12 } else { k.lpc1_q12 }
+        let b = [0i32; 5]
+        for j in 0..5u64 { b[j] = k.ltp_q14[s * 5 + j] }
+        let voiced = c.ix.signal_type == SILK_VOICED
+        let gain = k.gains_q16[s]
+        let inv = fix_inverse(gain, 47)
+        let adj: i32 = 65536
+        if gain != c.prev_gain_q16 {
+            adj = fix_div(c.prev_gain_q16, gain, 16)
+            for i in 0..16u64 { sig[i] = fix_mulww(adj, sig[i]) }
+        }
+        c.prev_gain_q16 = gain
+        // After a loss voiced sound does not stop abruptly: the first subframes carry on the previous period.
+        if c.lost != 0 && c.prev_signal == SILK_VOICED && !voiced && s < 2 {
+            b = [0, 0, 4096, 0, 0]
+            voiced = true
+            k.pitch[s] = c.lag_prev
+        }
+        let exc = s * n
+        for i in 0..n { sig[16 + i] = c.exc_q14[exc + i] }
+        if voiced {
+            let lag = k.pitch[s].to_u64()
+            if s == 0 || (s == 2 && interp) {
+                let start = mem - lag - c.order - 2
+                if s == 2 { for i in 0..2 * n { c.out[mem + i] = out[i] } }
+                let white = [0i16; 320]
+                silk_whiten(mut white[start..mem], c.out[start + s * n..mem + s * n], lpc, c.order)
+                if s == 0 { inv = fix_mulwb(inv, k.ltp_scale_q14) << 2 }
+                for i in 0..lag + 2 { ltp[at - i - 1] = fix_mulwb(inv, white[mem - i - 1].to_i32()) }
+            } else if adj != 65536 {
+                for i in 0..lag + 2 { ltp[at - i - 1] = fix_mulww(adj, ltp[at - i - 1]) }
+            }
+            for i in 0..n {
+                let from = at - lag - 2
+                let r = sig[16 + i] + (silk_ltp(ltp[from..from + 5], b) << 1)
+                sig[16 + i] = r
+                ltp[at] = r << 1
+                at += 1
+            }
+        }
+        silk_lpc_synth(mut sig[..16 + n], lpc, c.order)
+        let g = gain >> 6
+        for i in 0..n { out[exc + i] = fix_sat16(fix_round(fix_mulww(sig[16 + i], g), 8)) }
+        for i in 0..16u64 { sig[i] = sig[n + i] }
+    }
+    for i in 0..16u64 { c.lpc_q14[i] = sig[i] }
+}
+
+/// One channel frame: from the stream (`lost == false`) or concealed. Writes `frame_len` samples.
+@overflow(wrap)
+priv fn silk_frame(mut c: SilkChannel, mut r: OpusRange, mut out: [i16], lost: bool, coding: SilkCoding) {
+    let n = c.frame_len
+    let k = SilkControl {}
+    if !lost {
+        let q = [0i16; 320]
+        let active = c.vad[c.frames_decoded]
+        silk_read_indices(mut c, mut r, active, coding)
+        silk_read_pulses(mut r, mut q, c.ix.signal_type, c.ix.quant_offset, n)
+        k = silk_control(mut c, coding is .Conditional)
+        silk_core(mut c, mut k, mut out, q)
+        silk_remember(mut c, out)
+        silk_plc_check_rate(mut c)
+        silk_plc_update(mut c, k)
+        c.lost = 0
+        c.prev_signal = c.ix.signal_type
+        c.first_after_reset = false
+    } else {
+        silk_plc_check_rate(mut c)
+        silk_conceal(mut c, mut k, mut out)
+        c.lost += 1
+        silk_remember(mut c, out)
+    }
+    silk_cng(mut c, k, mut out)
+    silk_glue(mut c, mut out)
+    c.lag_prev = k.pitch[c.subframes - 1]
+}
+
+/// Shifts the output history by one frame.
+@overflow(wrap)
+priv fn silk_remember(mut c: SilkChannel, out: [i16]) {
+    let keep = c.ltp_mem - c.frame_len
+    for i in 0..keep { c.out[i] = c.out[c.frame_len + i] }
+    for i in 0..c.frame_len { c.out[keep + i] = out[i] }
+}
+
+@overflow(wrap)
+priv fn silk_plc_check_rate(mut c: SilkChannel) {
+    if c.fs_khz == c.plc_fs_khz { return }
+    c.plc_pitch_q8 = c.frame_len.to_i32() << 7
+    c.plc_gain_q16 = [65536, 65536]
+    c.plc_subfr_len = 20
+    c.plc_subframes = 2
+    c.plc_fs_khz = c.fs_khz
+}
+
+/// Saves everything from a received frame that is later used to conceal a loss.
+@overflow(wrap)
+priv fn silk_plc_update(mut c: SilkChannel, k: SilkControl) {
+    let last = c.subframes - 1
+    c.plc_ltp_q14 = [0; 5]
+    if c.ix.signal_type == SILK_VOICED {
+        let best: i32 = 0
+        for j in 0..c.subframes {
+            if (j * c.subfr_len).to_i32() >= k.pitch[last] { break }
+            let sum: i32 = 0
+            for i in 0..5u64 { sum += k.ltp_q14[(last - j) * 5 + i] }
+            if sum > best {
+                best = sum
+                c.plc_pitch_q8 = k.pitch[last - j] << 8
+            }
+        }
+        c.plc_ltp_q14[2] = if best < 11469 {
+            fix_mulbb(best, (11469 << 10) / fix_max(best, 1)) >> 10
+        } else if best > 15565 {
+            fix_mulbb(best, (15565 << 14) / best) >> 14
+        } else {
+            best
+        }
+    } else {
+        c.plc_pitch_q8 = (c.fs_khz * 18) << 8
+    }
+    c.plc_lpc_q12 = k.lpc1_q12
+    c.plc_ltp_scale_q14 = k.ltp_scale_q14
+    c.plc_gain_q16 = [k.gains_q16[last - 1], k.gains_q16[last]]
+    c.plc_subfr_len = c.subfr_len
+    c.plc_subframes = c.subframes
+}
+
+/// Excitation energy of one of the last two subframes.
+@overflow(wrap)
+priv fn silk_exc_energy(c: SilkChannel, back: u64, gain_q10: i32) -> (i32, i32) {
+    let buf = [0i16; 80]
+    let at = (c.subframes - back) * c.subfr_len
+    for i in 0..c.subfr_len { buf[i] = fix_sat16(fix_mulww(c.exc_q14[at + i], gain_q10) >> 8) }
+    fix_energy(buf[..c.subfr_len])
+}
+
+/// Continues the signal without a packet: a decaying period plus noise from past excitation.
+@overflow(wrap)
+priv fn silk_conceal(mut c: SilkChannel, mut k: SilkControl, mut out: [i16]) {
+    let n = c.frame_len
+    let mem = c.ltp_mem
+    if c.first_after_reset { c.plc_lpc_q12 = [0; 16] }
+    let (e1, s1) = silk_exc_energy(c, 2, c.plc_gain_q16[0] >> 6)
+    let (e2, s2) = silk_exc_energy(c, 1, c.plc_gain_q16[1] >> 6)
+    let quiet = (e1 >> s2) < (e2 >> s1)
+    let end = (if quiet { c.plc_subframes - 1 } else { c.plc_subframes }) * c.plc_subfr_len
+    let noise = if end > 128 { end - 128 } else { 0 }
+    let step: u64 = if c.lost == 0 { 0 } else { 1 }
+    let harm = [32440i32, 31130][step]
+    let voiced = c.prev_signal == SILK_VOICED
+    let fade = if voiced { [31130i32, 26214][step] } else { [32440i32, 29491][step] }
+    silk_widen16(mut c.plc_lpc_q12, c.order, 64881)
+    let lpc = c.plc_lpc_q12
+    let scale = c.plc_rand_scale_q14
+    if c.lost == 0 {
+        scale = 16384
+        if voiced {
+            for i in 0..5u64 { scale = (scale - c.plc_ltp_q14[i]).to_i16().to_i32() }
+            scale = fix_mulbb(fix_max(3277, scale), c.plc_ltp_scale_q14) >> 14
+        } else {
+            let g = fix_min((1i32 << 30) >> 3, silk_lpc_inverse_gain(lpc, c.order))
+            g = fix_max((1i32 << 30) >> 8, g) << 3
+            fade = fix_mulwb(g, fade) >> 14
+        }
+    }
+    let seed = c.plc_seed
+    let lag = fix_round(c.plc_pitch_q8, 8).to_u64()
+    let start = mem - lag - c.order - 2
+    let white = [0i16; 320]
+    silk_whiten(mut white[start..mem], c.out[start..mem], lpc, c.order)
+    let inv = fix_min(fix_inverse(c.plc_gain_q16[1], 46), 0x3fff_ffff)
+    let sig = [0i32; 640]
+    for i in start + c.order..mem { sig[i] = fix_mulwb(inv, white[i].to_i32()) }
+    let at = mem
+    for _ in 0..c.subframes {
+        for _ in 0..c.subfr_len {
+            let from = at - lag - 2
+            let p = silk_ltp(sig[from..from + 5], c.plc_ltp_q14)
+            seed = fix_rand(seed)
+            let e = c.exc_q14[noise + ((seed >> 25) & 127).to_u64()]
+            sig[at] = fix_mlawb(p, e, scale) << 2
+            at += 1
+        }
+        for j in 0..5u64 { c.plc_ltp_q14[j] = fix_mulbb(harm, c.plc_ltp_q14[j]) >> 15 }
+        scale = fix_mulbb(scale, fade) >> 15
+        c.plc_pitch_q8 = fix_min(fix_mlawb(c.plc_pitch_q8, c.plc_pitch_q8, 655), (18 * c.fs_khz) << 8)
+        lag = fix_round(c.plc_pitch_q8, 8).to_u64()
+    }
+    for i in 0..16u64 { sig[mem - 16 + i] = c.lpc_q14[i] }
+    silk_lpc_synth(mut sig[mem - 16..mem + n], lpc, c.order)
+    let g = c.plc_gain_q16[1] >> 6
+    for i in 0..n { out[i] = fix_sat16(fix_round(fix_mulww(sig[mem + i], g), 8)) }
+    for i in 0..16u64 { c.lpc_q14[i] = sig[mem + n - 16 + i] }
+    c.plc_seed = seed
+    c.plc_rand_scale_q14 = scale
+    k.pitch = [lag.to_i32(); 4]
+}
+
+/// Smooth transition from concealment to the first received frame.
+@overflow(wrap)
+priv fn silk_glue(mut c: SilkChannel, mut out: [i16]) {
+    let n = c.frame_len
+    if c.lost != 0 {
+        let (e, s) = fix_energy(out[..n])
+        c.plc_energy = e
+        c.plc_energy_shift = s
+        c.plc_last_lost = true
+        return
+    }
+    if !c.plc_last_lost { return }
+    c.plc_last_lost = false
+    let (e, s) = fix_energy(out[..n])
+    if s > c.plc_energy_shift {
+        c.plc_energy = c.plc_energy >> (s - c.plc_energy_shift)
+    } else if s < c.plc_energy_shift {
+        e = e >> (c.plc_energy_shift - s)
+    }
+    if e <= c.plc_energy { return }
+    let lz = fix_clz(c.plc_energy) - 1
+    c.plc_energy = c.plc_energy << lz
+    e = e >> fix_max(24 - lz, 0)
+    let gain = fix_sqrt(c.plc_energy / fix_max(e, 1)) << 4
+    let slope = ((65536 - gain) / n.to_i32()) << 2
+    for i in 0..n {
+        out[i] = fix_mulwb(gain, out[i].to_i32()).to_i16()
+        gain += slope
+        if gain > 65536 { break }
+    }
+}
+
+/// Comfort noise: learns the background on quiet frames and mixes it in on loss.
+@overflow(wrap)
+priv fn silk_cng(mut c: SilkChannel, k: SilkControl, mut out: [i16]) {
+    if c.fs_khz != c.cng_fs_khz {
+        let step = 32767 / (c.order.to_i32() + 1)
+        for i in 0..c.order { c.cng_nlsf[i] = (step * (i.to_i32() + 1)).to_i16() }
+        c.cng_gain_q16 = 0
+        c.cng_seed = 3176576
+        c.cng_fs_khz = c.fs_khz
+    }
+    if c.lost == 0 && c.prev_signal == 0 {
+        for i in 0..c.order {
+            let v = c.cng_nlsf[i].to_i32()
+            c.cng_nlsf[i] = (v + fix_mulwb(c.prev_nlsf[i].to_i32() - v, 16348)).to_i16()
+        }
+        let top: i32 = 0
+        let from: u64 = 0
+        for i in 0..c.subframes {
+            if k.gains_q16[i] > top {
+                top = k.gains_q16[i]
+                from = i * c.subfr_len
+            }
+        }
+        let i = c.subframes * c.subfr_len
+        while i > c.subfr_len {
+            i -= 1
+            c.cng_exc_q14[i] = c.cng_exc_q14[i - c.subfr_len]
+        }
+        for i in 0..c.subfr_len { c.cng_exc_q14[i] = c.exc_q14[from + i] }
+        for i in 0..c.subframes {
+            let g = k.gains_q16[i]
+            c.cng_gain_q16 += fix_mulwb(g - c.cng_gain_q16, 4634)
+            if fix_mulww(c.cng_gain_q16, 46396) > g { c.cng_gain_q16 = g }
+        }
+    }
+    if c.lost == 0 {
+        // As in libopus: with order 10 only the oldest samples are cleared, the last six stay.
+        for i in 0..c.order { c.cng_synth[i] = 0 }
+        return
+    }
+    let n = c.frame_len
+    let noise = c.cng_gain_q16
+    let g = fix_mulww(c.plc_rand_scale_q14, c.plc_gain_q16[1])
+    if g >= 1 << 21 || noise > 1 << 23 {
+        let a = g >> 16
+        let b = noise >> 16
+        g = fix_sqrt(b * b - ((a * a) << 5)) << 16
+    } else {
+        g = fix_sqrt(fix_mulww(noise, noise) - (fix_mulww(g, g) << 5)) << 8
+    }
+    let mask: i32 = 255
+    while mask.to_u64() > n { mask = mask >> 1 }
+    let sig = [0i32; 336]
+    for i in 0..16u64 { sig[i] = c.cng_synth[i] }
+    for i in 0..n {
+        c.cng_seed = fix_rand(c.cng_seed)
+        sig[16 + i] = c.cng_exc_q14[((c.cng_seed >> 24) & mask).to_u64()]
+    }
+    silk_lpc_synth(mut sig[..16 + n], silk_nlsf_to_lpc(c.cng_nlsf, c.order), c.order)
+    let g10 = g >> 6
+    for i in 0..n {
+        let v = fix_sat16(fix_round(fix_mulww(sig[16 + i], g10), 8))
+        out[i] = fix_sat16(out[i].to_i32() + v.to_i32())
+    }
+    for i in 0..16u64 { c.cng_synth[i] = sig[n + i] }
+}

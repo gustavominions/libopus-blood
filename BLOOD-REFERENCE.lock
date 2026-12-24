@@ -1,0 +1,4 @@
+repository=https://github.com/CapacityLove/blood-rtc
+commit=a615c1d4bd84a58d1490540a1844f5a973b8c916
+path=opus/src
+license=MIT; see LICENSE.BLOOD-RTC

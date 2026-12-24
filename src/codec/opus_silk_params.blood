@@ -1,0 +1,457 @@
+/// Parsing of SILK frame indices, pulses and parameters, RFC 6716 §4.2.7. Port of libopus 1.5.2.
+namespace opus
+
+/// For first-stage vector `index`: where the CDF of each residual starts, and the prediction weight.
+@overflow(wrap)
+priv fn silk_nlsf_unpack(order: u64, index: i32, mut ec: [u64; 16], mut pred: [i32; 16]) {
+    let select = if order == 16 { SILK_NLSF_CB2_SELECT_WB[..] } else { SILK_NLSF_CB2_SELECT_NB_MB[..] }
+    let book = if order == 16 { SILK_NLSF_PRED_WB_Q8[..] } else { SILK_NLSF_PRED_NB_MB_Q8[..] }
+    let at = index.to_u64() * order / 2
+    let i: u64 = 0
+    while i < order {
+        let e = select[at + i / 2].to_u64()
+        ec[i] = ((e >> 1) & 7) * 9
+        pred[i] = book[i + (e & 1) * (order - 1)].to_i32()
+        ec[i + 1] = ((e >> 5) & 7) * 9
+        pred[i + 1] = book[i + ((e >> 4) & 1) * (order - 1) + 1].to_i32()
+        i += 2
+    }
+}
+
+/// Reads the frame indices into `c.ix`. `active` means a frame with VAD voice activity or an LBRR copy.
+@overflow(wrap)
+priv fn silk_read_indices(mut c: SilkChannel, mut r: OpusRange, active: bool, coding: SilkCoding) {
+    let t = if active { r.icdf(SILK_TYPE_OFFSET_VAD_ICDF, 0, 8) + 2 } else { r.icdf(SILK_TYPE_OFFSET_NO_VAD_ICDF, 0, 8) }
+    let signal = t >> 1
+    c.ix.signal_type = signal
+    c.ix.quant_offset = t & 1
+    c.ix.gains[0] = if coding is .Conditional {
+        r.icdf(SILK_DELTA_GAIN_ICDF, 0, 8)
+    } else {
+        let hi = r.icdf(SILK_GAIN_ICDF, signal.to_u64() * 8, 8) << 3
+        hi + r.icdf(SILK_UNIFORM8_ICDF, 0, 8)
+    }
+    for i in 1..c.subframes { c.ix.gains[i] = r.icdf(SILK_DELTA_GAIN_ICDF, 0, 8) }
+
+    let wide = c.order == 16
+    c.ix.nlsf[0] = r.icdf(if wide { SILK_NLSF_CB1_ICDF_WB[..] } else { SILK_NLSF_CB1_ICDF_NB_MB[..] }, (signal >> 1).to_u64() * 32, 8)
+    let ec = [0u64; 16]
+    let pred = [0i32; 16]
+    silk_nlsf_unpack(c.order, c.ix.nlsf[0], mut ec, mut pred)
+    for i in 0..c.order {
+        let x = r.icdf(if wide { SILK_NLSF_CB2_ICDF_WB[..] } else { SILK_NLSF_CB2_ICDF_NB_MB[..] }, ec[i], 8)
+        if x == 0 {
+            x -= r.icdf(SILK_NLSF_EXT_ICDF, 0, 8)
+        } else if x == 8 {
+            x += r.icdf(SILK_NLSF_EXT_ICDF, 0, 8)
+        }
+        c.ix.nlsf[i + 1] = x - 4
+    }
+    c.ix.nlsf_interp = if c.subframes == 4 { r.icdf(SILK_NLSF_INTERPOLATION_FACTOR_ICDF, 0, 8) } else { 4 }
+
+    if signal == SILK_VOICED {
+        let absolute = true
+        if coding is .Conditional && c.ec_prev_signal == SILK_VOICED {
+            let delta = r.icdf(SILK_PITCH_DELTA_ICDF, 0, 8)
+            if delta > 0 {
+                c.ix.lag = (c.ec_prev_lag + delta - 9).to_i16().to_i32()
+                absolute = false
+            }
+        }
+        if absolute {
+            let hi = r.icdf(SILK_PITCH_LAG_ICDF, 0, 8) * (c.fs_khz >> 1)
+            c.ix.lag = hi + match c.fs_khz {
+                16 => r.icdf(SILK_UNIFORM8_ICDF, 0, 8)
+                12 => r.icdf(SILK_UNIFORM6_ICDF, 0, 8)
+                _ => r.icdf(SILK_UNIFORM4_ICDF, 0, 8)
+            }
+        }
+        c.ec_prev_lag = c.ix.lag
+        let full = c.subframes == 4
+        c.ix.contour = if c.fs_khz == 8 {
+            if full { r.icdf(SILK_PITCH_CONTOUR_NB_ICDF, 0, 8) } else { r.icdf(SILK_PITCH_CONTOUR_10_MS_NB_ICDF, 0, 8) }
+        } else {
+            if full { r.icdf(SILK_PITCH_CONTOUR_ICDF, 0, 8) } else { r.icdf(SILK_PITCH_CONTOUR_10_MS_ICDF, 0, 8) }
+        }
+        c.ix.period = r.icdf(SILK_LTP_PER_INDEX_ICDF, 0, 8)
+        for k in 0..c.subframes {
+            c.ix.ltp[k] = match c.ix.period {
+                0 => r.icdf(SILK_LTP_GAIN_ICDF_0, 0, 8)
+                1 => r.icdf(SILK_LTP_GAIN_ICDF_1, 0, 8)
+                _ => r.icdf(SILK_LTP_GAIN_ICDF_2, 0, 8)
+            }
+        }
+        c.ix.ltp_scale = if coding is .Independent { r.icdf(SILK_LTPSCALE_ICDF, 0, 8) } else { 0 }
+    }
+    c.ec_prev_signal = signal
+    c.ix.seed = r.icdf(SILK_UNIFORM4_ICDF, 0, 8)
+}
+
+/// Splits `p` pulses between two halves using table `t`; returns the first half's share.
+@inline(always)
+@overflow(wrap)
+priv fn silk_split(mut r: OpusRange, t: [u8], p: i32) -> i32 {
+    if p <= 0 { return 0 }
+    r.icdf(t, SILK_SHELL_CODE_TABLE_OFFSETS[p.to_u64()].to_u64(), 8)
+}
+
+/// Distributes `total` pulses over 16 positions; `q` must arrive zeroed.
+@overflow(wrap)
+priv fn silk_read_shell(mut r: OpusRange, total: i32, mut q: [i16]) {
+    let a = silk_split(mut r, SILK_SHELL_CODE_TABLE3, total)
+    for i in 0..2u64 {
+        let p3 = if i == 0 { a } else { total - a }
+        if p3 == 0 { continue }
+        let b = silk_split(mut r, SILK_SHELL_CODE_TABLE2, p3)
+        for j in 0..2u64 {
+            let p2 = if j == 0 { b } else { p3 - b }
+            if p2 == 0 { continue }
+            let c = silk_split(mut r, SILK_SHELL_CODE_TABLE1, p2)
+            for k in 0..2u64 {
+                let p1 = if k == 0 { c } else { p2 - c }
+                if p1 == 0 { continue }
+                let d = silk_split(mut r, SILK_SHELL_CODE_TABLE0, p1)
+                let at = 8 * i + 4 * j + 2 * k
+                q[at] = d.to_i16()
+                q[at + 1] = (p1 - d).to_i16()
+            }
+        }
+    }
+}
+
+/// Reads the excitation pulses with signs. `q` is zeroed here.
+@overflow(wrap)
+priv fn silk_read_pulses(mut r: OpusRange, mut q: [i16; 320], signal: i32, offset: i32, frame_len: u64) {
+    q = [0; 320]
+    let level = r.icdf(SILK_RATE_LEVELS_ICDF, (signal >> 1).to_u64() * 9, 8)
+    let blocks = (frame_len + 15) / 16
+    let sums = [0i32; 20]
+    let shifts = [0i32; 20]
+    for i in 0..blocks {
+        let s = r.icdf(SILK_PULSES_PER_BLOCK_ICDF, level.to_u64() * 18, 8)
+        while s == 17 {
+            shifts[i] += 1
+            s = r.icdf(SILK_PULSES_PER_BLOCK_ICDF, 162 + (if shifts[i] == 10 { 1 } else { 0 }), 8)
+        }
+        sums[i] = s
+    }
+    for i in 0..blocks {
+        if sums[i] > 0 { silk_read_shell(mut r, sums[i], mut q[16 * i..16 * i + 16]) }
+    }
+    for i in 0..blocks {
+        if shifts[i] == 0 { continue }
+        for k in 16 * i..16 * i + 16 {
+            let v = q[k].to_i32()
+            for _ in 0..shifts[i] { v = (v << 1) + r.icdf(SILK_LSB_ICDF, 0, 8) }
+            q[k] = v.to_i16()
+        }
+        sums[i] |= shifts[i] << 5
+    }
+    let row = 7 * (offset + (signal << 1)).to_u64()
+    for i in 0..(frame_len + 8) / 16 {
+        if sums[i] == 0 { continue }
+        let cdf = [SILK_SIGN_ICDF[row + fix_min(sums[i] & 31, 6).to_u64()], 0u8]
+        for k in 16 * i..16 * i + 16 {
+            if q[k] > 0 && r.icdf(cdf, 0, 8) == 0 { q[k] = -q[k] }
+        }
+    }
+}
+
+/// Subframe gains from the indices.
+@overflow(wrap)
+priv fn silk_gains(mut c: SilkChannel, conditional: bool) -> [i32; 4] {
+    let out = [0i32; 4]
+    let prev = c.last_gain
+    for k in 0..c.subframes {
+        if k == 0 && !conditional {
+            prev = fix_max(c.ix.gains[k], prev - 16)
+        } else {
+            let d = c.ix.gains[k] - 4
+            let edge = 8 + prev
+            prev += if d > edge { (d << 1) - edge } else { d }
+        }
+        prev = fix_limit(prev, 0, 63)
+        out[k] = fix_log2lin(fix_min(fix_mulwb(1907825, prev) + 2090, 3967))
+    }
+    c.last_gain = prev
+    out
+}
+
+/// Frame NLSFs from the indices, in ascending order with minimum spacing.
+@overflow(wrap)
+priv fn silk_nlsf(order: u64, ix: [i32; 17]) -> [i16; 16] {
+    let wide = order == 16
+    let base = if wide { SILK_NLSF_CB1_WB_Q8[..] } else { SILK_NLSF_CB1_NB_MB_Q8[..] }
+    let weight = if wide { SILK_NLSF_CB1_WB_WGHT_Q9[..] } else { SILK_NLSF_CB1_WGHT_Q9[..] }
+    let delta_min = if wide { SILK_NLSF_DELTA_MIN_WB_Q15[..] } else { SILK_NLSF_DELTA_MIN_NB_MB_Q15[..] }
+    let step: i32 = if wide { 9830 } else { 11796 }
+    let ec = [0u64; 16]
+    let pred = [0i32; 16]
+    silk_nlsf_unpack(order, ix[0], mut ec, mut pred)
+    let out = [0i16; 16]
+    let at = ix[0].to_u64() * order
+    let acc: i32 = 0
+    let i = order
+    while i > 0 {
+        i -= 1
+        let p = fix_mulbb(acc, pred[i]) >> 8
+        acc = ix[i + 1] << 10
+        if acc > 0 { acc -= 102 } else if acc < 0 { acc += 102 }
+        acc = fix_mlawb(p, acc, step).to_i16().to_i32()
+        let v = (acc << 14) / weight[at + i].to_i32() + (base[at + i].to_i32() << 7)
+        out[i] = fix_limit(v, 0, 32767).to_i16()
+    }
+    silk_nlsf_stabilize(mut out, delta_min, order)
+    out
+}
+
+@overflow(wrap)
+priv fn silk_nlsf_stabilize(mut x: [i16; 16], gap: [i16], n: u64) {
+    for _ in 0..20u64 {
+        let worst = x[0].to_i32() - gap[0].to_i32()
+        let at: u64 = 0
+        for i in 1..n {
+            let d = x[i].to_i32() - (x[i - 1].to_i32() + gap[i].to_i32())
+            if d < worst {
+                worst = d
+                at = i
+            }
+        }
+        let last = 32768 - (x[n - 1].to_i32() + gap[n].to_i32())
+        if last < worst {
+            worst = last
+            at = n
+        }
+        if worst >= 0 { return }
+        if at == 0 {
+            x[0] = gap[0]
+            continue
+        }
+        if at == n {
+            x[n - 1] = (32768 - gap[n].to_i32()).to_i16()
+            continue
+        }
+        let half = gap[at].to_i32() >> 1
+        let lo = half
+        for k in 0..at { lo += gap[k].to_i32() }
+        let hi = 32768 - half
+        for k in at + 1..n + 1 { hi -= gap[k].to_i32() }
+        let mid = fix_round(x[at - 1].to_i32() + x[at].to_i32(), 1)
+        // Same comparison order as silk_LIMIT_32: the limits may be swapped.
+        let center = if lo > hi { fix_limit(mid, hi, lo) } else { fix_limit(mid, lo, hi) }
+        x[at - 1] = (center - half).to_i16()
+        x[at] = (x[at - 1].to_i32() + gap[at].to_i32()).to_i16()
+    }
+    // Did not converge: sort, then one pass in each direction.
+    for i in 1..n {
+        let v = x[i]
+        let j = i
+        while j > 0 && x[j - 1] > v {
+            x[j] = x[j - 1]
+            j -= 1
+        }
+        x[j] = v
+    }
+    x[0] = fix_max(x[0].to_i32(), gap[0].to_i32()).to_i16()
+    for i in 1..n {
+        let floor = fix_sat16(x[i - 1].to_i32() + gap[i].to_i32()).to_i32()
+        x[i] = fix_max(x[i].to_i32(), floor).to_i16()
+    }
+    x[n - 1] = fix_min(x[n - 1].to_i32(), 32768 - gap[n].to_i32()).to_i16()
+    let i = n - 1
+    while i > 0 {
+        i -= 1
+        x[i] = fix_min(x[i].to_i32(), x[i + 1].to_i32() - gap[i + 1].to_i32()).to_i16()
+    }
+}
+
+priv const SILK_ORDER16: [u8; 16] = [0, 15, 8, 7, 4, 11, 12, 3, 2, 13, 10, 5, 6, 9, 14, 1]
+priv const SILK_ORDER10: [u8; 10] = [0, 9, 6, 3, 4, 5, 8, 1, 2, 7]
+
+/// Polynomial from every second cosine, starting at `at`.
+@overflow(wrap)
+priv fn silk_nlsf_poly(cs: [i32; 16], at: u64, half: u64) -> [i32; 9] {
+    let out = [0i32; 9]
+    out[0] = 65536
+    out[1] = -cs[at]
+    for k in 1..half {
+        let f = cs[at + 2 * k].to_i64()
+        out[k + 1] = (out[k - 1] << 1) - fix_round64(f * out[k].to_i64(), 16).to_i32()
+        let n = k
+        while n > 1 {
+            out[n] += out[n - 2] - fix_round64(f * out[n - 1].to_i64(), 16).to_i32()
+            n -= 1
+        }
+        out[1] -= f.to_i32()
+    }
+    out
+}
+
+/// Stable LPC filter (Q12) from NLSFs.
+@overflow(wrap)
+priv fn silk_nlsf_to_lpc(nlsf: [i16; 16], order: u64) -> [i16; 16] {
+    let cs = [0i32; 16]
+    for k in 0..order {
+        let x = nlsf[k].to_i32()
+        let i = (x >> 8).to_u64()
+        let frac = x & 255
+        let c = SILK_LSFCOSTAB_FIX_Q12[i].to_i32()
+        let d = SILK_LSFCOSTAB_FIX_Q12[i + 1].to_i32() - c
+        let to = if order == 16 { SILK_ORDER16[k] } else { SILK_ORDER10[k] }
+        cs[to.to_u64()] = fix_round((c << 8) + d * frac, 4)
+    }
+    let half = order / 2
+    let p = silk_nlsf_poly(cs, 0, half)
+    let q = silk_nlsf_poly(cs, 1, half)
+    let a = [0i32; 16]
+    for k in 0..half {
+        let pt = p[k + 1] + p[k]
+        let qt = q[k + 1] - q[k]
+        a[k] = -qt - pt
+        a[order - k - 1] = qt - pt
+    }
+    let out = silk_lpc_fit(mut a, order)
+    let i: i32 = 0
+    while i < 16 && silk_lpc_inverse_gain(out, order) == 0 {
+        silk_widen32(mut a, order, 65536 - (2i32 << i))
+        for k in 0..order { out[k] = fix_round(a[k], 5).to_i16() }
+        i += 1
+    }
+    out
+}
+
+/// Q17 to Q12 such that the coefficients fit in 16 bits.
+@overflow(wrap)
+priv fn silk_lpc_fit(mut a: [i32; 16], order: u64) -> [i16; 16] {
+    let out = [0i16; 16]
+    let idx: i32 = 0
+    for _ in 0..10u64 {
+        let top: i32 = 0
+        for k in 0..order {
+            let v = fix_abs(a[k])
+            if v > top {
+                top = v
+                idx = k.to_i32()
+            }
+        }
+        top = fix_round(top, 5)
+        if top <= 32767 {
+            for k in 0..order { out[k] = fix_round(a[k], 5).to_i16() }
+            return out
+        }
+        top = fix_min(top, 163838)
+        silk_widen32(mut a, order, 65470 - ((top - 32767) << 14) / ((top * (idx + 1)) >> 2))
+    }
+    for k in 0..order {
+        out[k] = fix_sat16(fix_round(a[k], 5))
+        a[k] = out[k].to_i32() << 5
+    }
+    out
+}
+
+/// Bandwidth expansion of a Q17 filter.
+@overflow(wrap)
+priv fn silk_widen32(mut a: [i32; 16], order: u64, chirp0: i32) {
+    let chirp = chirp0
+    let step = chirp - 65536
+    for i in 0..order {
+        a[i] = fix_mulww(chirp, a[i])
+        chirp += fix_round(chirp * step, 16)
+    }
+}
+
+/// Bandwidth expansion of a Q12 filter.
+@overflow(wrap)
+priv fn silk_widen16(mut a: [i16; 16], order: u64, chirp0: i32) {
+    let chirp = chirp0
+    let step = chirp - 65536
+    for i in 0..order {
+        a[i] = fix_round(chirp * a[i].to_i32(), 16).to_i16()
+        chirp += fix_round(chirp * step, 16)
+    }
+}
+
+/// Inverse prediction gain in Q30; 0 means the filter is unstable.
+@overflow(wrap)
+priv fn silk_lpc_inverse_gain(lpc: [i16; 16], order: u64) -> i32 {
+    let a = [0i32; 16]
+    let dc: i32 = 0
+    for k in 0..order {
+        dc += lpc[k].to_i32()
+        a[k] = lpc[k].to_i32() << 12
+    }
+    if dc >= 4096 { return 0 }
+    let gain: i32 = 1 << 30
+    let k = order - 1
+    loop {
+        if a[k] > 16773022 || a[k] < -16773022 { return 0 }
+        let rc = -(a[k] << 7)
+        let mult1 = (1i32 << 30) - fix_mmul(rc, rc)
+        gain = fix_mmul(gain, mult1) << 2
+        if gain < 107374 { return 0 }
+        if k == 0 { return gain }
+        let q = 32 - fix_clz(fix_abs(mult1))
+        let mult2 = fix_inverse(mult1, q + 30).to_i64()
+        for n in 0..(k + 1) / 2 {
+            let x = a[n]
+            let y = a[k - n - 1]
+            let u = fix_round64(fix_sub_sat(x, fix_round64(y.to_i64() * rc.to_i64(), 31).to_i32()).to_i64() * mult2, q.to_i64())
+            if u != u.to_i32().to_i64() { return 0 }
+            a[n] = u.to_i32()
+            let v = fix_round64(fix_sub_sat(y, fix_round64(x.to_i64() * rc.to_i64(), 31).to_i32()).to_i64() * mult2, q.to_i64())
+            if v != v.to_i32().to_i64() { return 0 }
+            a[k - n - 1] = v.to_i32()
+        }
+        k -= 1
+    }
+}
+
+/// Frame parameters from `c.ix`.
+@overflow(wrap)
+priv fn silk_control(mut c: SilkChannel, conditional: bool) -> SilkControl {
+    let k = SilkControl { gains_q16: silk_gains(mut c, conditional) }
+    let nlsf = silk_nlsf(c.order, c.ix.nlsf)
+    k.lpc1_q12 = silk_nlsf_to_lpc(nlsf, c.order)
+    if c.first_after_reset { c.ix.nlsf_interp = 4 }
+    k.lpc0_q12 = k.lpc1_q12
+    if c.ix.nlsf_interp < 4 {
+        let mix = [0i16; 16]
+        for i in 0..c.order {
+            let p = c.prev_nlsf[i].to_i32()
+            mix[i] = (p + ((c.ix.nlsf_interp * (nlsf[i].to_i32() - p)) >> 2)).to_i16()
+        }
+        k.lpc0_q12 = silk_nlsf_to_lpc(mix, c.order)
+    }
+    c.prev_nlsf = nlsf
+    if c.lost != 0 {
+        silk_widen16(mut k.lpc0_q12, c.order, 63570)
+        silk_widen16(mut k.lpc1_q12, c.order, 63570)
+    }
+    if c.ix.signal_type != SILK_VOICED {
+        c.ix.period = 0
+        return k
+    }
+    let lo = 2 * c.fs_khz
+    let hi = 18 * c.fs_khz
+    let col = c.ix.contour.to_u64()
+    for i in 0..c.subframes {
+        let d = match (c.fs_khz == 8, c.subframes == 4) {
+            (true, true) => SILK_CB_LAGS_STAGE2[i * 11 + col]
+            (true, false) => SILK_CB_LAGS_STAGE2_10_MS[i * 3 + col]
+            (false, true) => SILK_CB_LAGS_STAGE3[i * 34 + col]
+            (false, false) => SILK_CB_LAGS_STAGE3_10_MS[i * 12 + col]
+        }
+        k.pitch[i] = fix_limit(lo + c.ix.lag + d.to_i32(), lo, hi)
+        let row = c.ix.ltp[i].to_u64() * 5
+        for j in 0..5u64 {
+            let v = match c.ix.period {
+                0 => SILK_LTP_GAIN_VQ_0[row + j]
+                1 => SILK_LTP_GAIN_VQ_1[row + j]
+                _ => SILK_LTP_GAIN_VQ_2[row + j]
+            }
+            k.ltp_q14[i * 5 + j] = v.to_i32() << 7
+        }
+    }
+    k.ltp_scale_q14 = SILK_LTPSCALES_TABLE_Q14[c.ix.ltp_scale.to_u64()].to_i32()
+    k
+}
