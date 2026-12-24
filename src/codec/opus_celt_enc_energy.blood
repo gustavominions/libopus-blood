@@ -1,0 +1,269 @@
+/// CELT band energies, resolution flags and bit allocation in the encoder. Port of `quant_bands.c` and `rate.c` from libopus 1.5.2.
+namespace opus
+
+@inline
+@overflow(wrap)
+priv fn celt_log2(x: f32) -> f32 {
+    let bits = x.to_bits()
+    let whole = (bits >> 23).to_i32() - 127
+    let f = std.f32.from_bits(bits - (whole.to_u32() << 23)) - 1.5
+    1.0 + whole.to_f32() + (-0.41445418 + f * (0.95909232 + f * (-0.33951290 + f * 0.16541097)))
+}
+
+/// Amplitude of each band and its logarithm relative to the long-term mean.
+@overflow(wrap)
+priv fn enc_band_energies(freq: [f32], mut e: [f32; 42], mut log: [f32; 42], end: u64, chans: u64, lm: u64, n: u64) {
+    for c in 0..chans {
+        for i in 0..end {
+            let a = c * n + (CELT_EBAND5MS[i].to_u64() << lm)
+            let b = c * n + (CELT_EBAND5MS[i + 1].to_u64() << lm)
+            let v = (1.0e-27 + celt_energy(freq[a..b])).sqrt()
+            e[c * CELT_BANDS + i] = v
+            log[c * CELT_BANDS + i] = celt_log2(v) - CELT_EMEANS[i]
+        }
+    }
+}
+
+/// Frame-to-frame prediction state of the energies.
+priv struct EncEnergy {
+    old: [f32; 42] = [0.0; 42]
+    /// What quantization left over; the last bits and the next frame use it.
+    error: [f32; 42] = [0.0; 42]
+}
+
+/// Settings of one coarse energy pass.
+@derive(Copy)
+priv struct EncCoarse {
+    start: u64
+    end: u64
+    chans: u64
+    lm: u64
+    budget: i32
+    /// How much quieter a band may become in one frame.
+    decay: f32
+}
+
+/// Writes coarse energies and returns how far the coded values had to move from the best ones.
+@overflow(wrap)
+priv fn enc_coarse_pass(mut r: OpusRangeEnc, log: [f32; 42], mut s: EncEnergy, p: EncCoarse, intra: bool) -> i32 {
+    let bad: i32 = 0
+    let prev = [0.0f32; 2]
+    if r.tell() + 3 <= p.budget { r.bit_logp(intra, 3) }
+    let coef: f32 = if intra { 0.0 } else { CELT_PRED_COEF[p.lm] }
+    let beta: f32 = if intra { CELT_BETA_INTRA } else { CELT_BETA_COEF[p.lm] }
+    let model = p.lm * 84 + if intra { 42 } else { 0 }
+    for i in p.start..p.end {
+        for c in 0..p.chans {
+            let at = i + c * CELT_BANDS
+            let x = log[at]
+            let old = std.f32.max(-9.0, s.old[at])
+            let f = x - coef * old - prev[c]
+            let qi = (0.5 + f).floor().to_i32()
+            let bound = std.f32.max(-28.0, s.old[at]) - p.decay
+            if qi < 0 && x < bound { qi = fix_min(0, qi + (bound - x).to_i32()) }
+            let wanted = qi
+            let left = p.budget - r.tell()
+            let spare = left - 3 * p.chans.to_i32() * (p.end - i).to_i32()
+            if i != p.start && spare < 30 {
+                if spare < 24 { qi = fix_min(1, qi) }
+                if spare < 16 { qi = fix_max(-1, qi) }
+            }
+            if left >= 15 {
+                let m = model + 2 * i
+                qi = r.laplace(qi, CELT_E_PROB_MODEL[m].to_u32() << 7, CELT_E_PROB_MODEL[m + 1].to_u32() << 6)
+            } else if left >= 2 {
+                qi = fix_max(-1, fix_min(qi, 1))
+                r.icdf((2 * qi) ^ (if qi < 0 { -1 } else { 0 }), CELT_SMALL_ENERGY_ICDF, 0, 2)
+            } else if left >= 1 {
+                qi = fix_min(0, qi)
+                r.bit_logp(qi != 0, 1)
+            } else {
+                qi = -1
+            }
+            let q = qi.to_f32()
+            s.error[at] = f - q
+            bad += (wanted - qi).abs()
+            s.old[at] = coef * old + prev[c] + q
+            prev[c] = prev[c] + q - beta * q
+        }
+    }
+    bad
+}
+
+/// Codes the energies predicted from the previous frame or on their own, whichever is cheaper.
+/// `delayed` accumulates the damage a lost packet would do; `s.old` becomes what the decoder has.
+@overflow(wrap)
+priv fn enc_coarse_energy(
+    mut r: OpusRangeEnc,
+    log: [f32; 42],
+    mut s: EncEnergy,
+    p: EncCoarse,
+    mut delayed: f32,
+    mut bytes: [u8; 1276],
+    force_intra: bool,
+    two_pass: bool,
+    loss: i32,
+    room: i32,
+) {
+    let ch = p.chans.to_i32()
+    let bands = (p.end - p.start).to_i32()
+    let twice = two_pass
+    let intra = force_intra || (!twice && delayed > (2 * ch * bands).to_f32() && room > bands * ch)
+    let bias = (p.budget.to_f32() * delayed * loss.to_f32() / (ch * 512).to_f32()).to_i32()
+    let fresh: f32 = 0.0
+    for c in 0..p.chans {
+        for i in p.start..p.end {
+            let d = log[c * CELT_BANDS + i] - s.old[c * CELT_BANDS + i]
+            fresh += d * d
+        }
+    }
+    fresh = std.f32.min(200.0, fresh)
+    if r.tell() + 3 > p.budget {
+        twice = false
+        intra = false
+    }
+    let first = r.s
+    let old = s.old
+    let bad1: i32 = 0
+    if twice || intra { bad1 = enc_coarse_pass(mut r, log, mut s, p, true) }
+    if !intra {
+        let state = r.s
+        let cost = r.tell_frac()
+        let kept = s.old
+        let error = s.error
+        for i in first.offs..state.offs { bytes[i] = r.buf[i] }
+        r.s = first
+        s.old = old
+        let bad2 = enc_coarse_pass(mut r, log, mut s, p, false)
+        if twice && (bad1 < bad2 || (bad1 == bad2 && r.tell_frac() + bias > cost)) {
+            r.s = state
+            for i in first.offs..state.offs { r.buf[i] = bytes[i] }
+            s.old = kept
+            s.error = error
+            intra = true
+        }
+    }
+    delayed = if intra { fresh } else { CELT_PRED_COEF[p.lm] * CELT_PRED_COEF[p.lm] * delayed + fresh }
+}
+
+@overflow(wrap)
+priv fn enc_fine_energy(mut r: OpusRangeEnc, mut s: EncEnergy, start: u64, end: u64, fine: [i32; 21], chans: u64) {
+    for i in start..end {
+        if fine[i] <= 0 { continue }
+        let steps = 1i32 << fine[i]
+        for c in 0..chans {
+            let at = i + c * CELT_BANDS
+            let q = fix_max(0, fix_min(steps - 1, ((s.error[at] + 0.5) * steps.to_f32()).floor().to_i32()))
+            r.bits(q.to_u32(), fine[i].to_u32())
+            let off = (q.to_f32() + 0.5) * (1i32 << (14 - fine[i])).to_f32() * (1.0 / 16384.0) - 0.5
+            s.old[at] += off
+            s.error[at] -= off
+        }
+    }
+}
+
+/// The last unspent bits go to energy refinement.
+@overflow(wrap)
+priv fn enc_final_energy(mut r: OpusRangeEnc, mut s: EncEnergy, start: u64, end: u64, a: CeltAlloc, bits: i32, chans: u64) {
+    let left = bits
+    for prio in 0..2u64 {
+        for i in start..end {
+            if left < chans.to_i32() { return }
+            if a.fine[i] >= 8 || a.late[i] != (prio == 1) { continue }
+            for c in 0..chans {
+                let at = i + c * CELT_BANDS
+                let up = s.error[at] >= 0.0
+                r.bits(if up { 1 } else { 0 }, 1)
+                let off = (if up { 0.5f32 } else { -0.5f32 }) * (1i32 << (13 - a.fine[i])).to_f32() * (1.0 / 16384.0)
+                s.old[at] += off
+                s.error[at] -= off
+                left -= 1
+            }
+        }
+    }
+}
+
+/// Writes the resolution flags; `tf` turns from flags into resolution changes.
+@overflow(wrap)
+priv fn enc_write_tf(mut r: OpusRangeEnc, start: u64, end: u64, transient: bool, mut tf: [i32; 21], lm: u64, select: bool) {
+    let budget = (r.s.storage * 8).to_i32()
+    let tell = r.tell()
+    let logp: u32 = if transient { 2 } else { 4 }
+    let reserve = lm > 0 && tell + logp.to_i32() + 1 <= budget
+    if reserve { budget -= 1 }
+    let cur: i32 = 0
+    let changed: u64 = 0
+    for i in start..end {
+        if tell + logp.to_i32() <= budget {
+            r.bit_logp(tf[i] != cur, logp)
+            tell = r.tell()
+            cur = tf[i]
+            if cur == 1 { changed = 1 }
+        } else {
+            tf[i] = cur
+        }
+        logp = if transient { 4 } else { 5 }
+    }
+    let row = lm * 8 + if transient { 4 } else { 0 }
+    if reserve && CELT_TF_SELECT_TABLE[row + changed] != CELT_TF_SELECT_TABLE[row + 2 + changed] {
+        r.bit_logp(select, 1)
+        if select { row += 2 }
+    }
+    for i in start..end { tf[i] = CELT_TF_SELECT_TABLE[row + tf[i].to_u64()].to_i32() }
+}
+
+/// Allocation as in the decoder, with the encoder's choices of the coded bands, the intensity limit and dual stereo written out.
+/// `coded0` is the number of bands of the previous frame, `width` is the last band with signal.
+@overflow(wrap)
+priv fn enc_allocate(
+    mut r: OpusRangeEnc,
+    start: u64,
+    end: u64,
+    offsets: [i32; 21],
+    cap: [i32; 21],
+    trim: i32,
+    bits: i32,
+    chans: u64,
+    lm: u64,
+    intensity0: u64,
+    dual0: bool,
+    coded0: u64,
+    width: u64,
+) -> CeltAlloc {
+    let floor = chans.to_i32() << 3
+    let p = celt_plan(start, end, offsets, cap, trim, bits, chans, lm)
+    let coded = end
+    loop {
+        let j = coded - 1
+        if j <= p.skip_start {
+            p.total += p.skip_rsv
+            break
+        }
+        let band = celt_top_band(p, start, coded)
+        if band >= fix_max(p.thresh[j], floor + 8) {
+            // Hysteresis keeps the band limit from jumping between frames.
+            let depth: i32 = if coded > 17 { if j < coded0 { 7 } else { 9 } } else { 0 }
+            let good = coded <= start + 2 || (band > (((depth * celt_width(j)) << lm.to_i32()) << 3) >> 4 && j <= width)
+            r.bit_logp(good, 1)
+            if good { break }
+        } else {
+            p.sum -= 8
+            band += 8
+        }
+        celt_skip_band(mut p, start, j, band, floor)
+        coded -= 1
+    }
+    let intensity: u64 = 0
+    if p.intensity_rsv > 0 {
+        intensity = if intensity0 < coded { intensity0 } else { coded }
+        r.uint((intensity - start).to_u32(), (coded + 1 - start).to_u32())
+    }
+    let dual = false
+    if intensity <= start {
+        p.total += p.dual_rsv
+    } else if p.dual_rsv > 0 {
+        dual = dual0
+        r.bit_logp(dual, 1)
+    }
+    celt_share(p, start, end, coded, cap, intensity, dual, chans, lm)
+}

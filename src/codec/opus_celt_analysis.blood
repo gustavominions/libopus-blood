@@ -1,0 +1,480 @@
+/// CELT encoder decisions: block switching, resolution, spreading, tilt and per-band boosts. Port of `celt_encoder.c` from libopus 1.5.2.
+namespace opus
+
+/// What the signal analysis knows about the frame; `valid` is false when it did not run.
+@derive(Copy)
+priv struct OpusInfo {
+    valid: bool = false
+    tonality: f32 = 0.0
+    slope: f32 = 0.0
+    noisiness: f32 = 0.0
+    activity: f32 = 0.0
+    music: f32 = 0.0
+    music_min: f32 = 0.0
+    music_max: f32 = 0.0
+    bandwidth: i32 = 0
+    speech: f32 = 0.0
+    pitch_ratio: f32 = 0.0
+    leak: [u8; 19] = [0; 19]
+}
+
+priv const ENC_INV_TABLE: [u8; 128] = [
+    255, 255, 156, 110, 86, 70, 59, 51, 45, 40, 37, 33, 31, 28, 26, 25, 23, 22, 21, 20, 19, 18, 17, 16, 16, 15, 15, 14, 13, 13, 12, 12,
+    12, 12, 11, 11, 11, 10, 10, 10, 9, 9, 9, 9, 9, 9, 8, 8, 8, 8, 8, 7, 7, 7, 7, 7, 7, 6, 6, 6, 6, 6, 6, 6,
+    6, 6, 6, 6, 6, 6, 6, 6, 6, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4,
+    4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 2,
+]
+
+/// Result of the attack detector.
+@derive(Copy)
+priv struct EncTransient {
+    on: bool = false
+    /// An attack too weak for short blocks.
+    weak: bool = false
+    /// From 0 to 1: how much time resolution helps.
+    estimate: f32 = 0.0
+    channel: u64 = 0
+}
+
+/// Looks for energy that rises faster than the ear masks it. `x` holds the channels [[opus.ENC_IN]] samples apart.
+@overflow(wrap)
+priv fn enc_transient(x: [f32], len: u64, chans: u64, allow_weak: bool, mut t: [f32]) -> EncTransient {
+    let out = EncTransient {}
+    let decay: f32 = if allow_weak { 0.03125 } else { 0.0625 }
+    let half = len / 2
+    let metric: i32 = 0
+    for c in 0..chans {
+        let m0: f32 = 0.0
+        let m1: f32 = 0.0
+        for i in 0..len {
+            let v = x[c * ENC_IN + i]
+            let y = m0 + v
+            let before = m0
+            m0 = m0 - v + 0.5 * m1
+            m1 = v - before
+            t[i] = y
+        }
+        for i in 0..12u64 { t[i] = 0.0 }
+        let mean: f32 = 0.0
+        m0 = 0.0
+        for i in 0..half {
+            let e = t[2 * i] * t[2 * i] + t[2 * i + 1] * t[2 * i + 1]
+            mean += e
+            m0 = e + (1.0 - decay) * m0
+            t[i] = decay * m0
+        }
+        m0 = 0.0
+        let top: f32 = 0.0
+        let i = half
+        while i > 0 {
+            i -= 1
+            m0 = t[i] + 0.875 * m0
+            t[i] = 0.125 * m0
+            top = std.f32.max(top, t[i])
+        }
+        let norm = half.to_f32() / (1.0e-15 + (mean * top * 0.5 * half.to_f32()).sqrt())
+        let unmask: i32 = 0
+        let j: u64 = 12
+        while j < half - 5 {
+            let v = (64.0 * norm * (t[j] + 1.0e-15)).floor()
+            unmask += ENC_INV_TABLE[if v < 127.0 { if v > 0.0 { v.to_u64() } else { 0 } } else { 127 }].to_i32()
+            j += 4
+        }
+        unmask = 64 * unmask * 4 / (6 * (half.to_i32() - 17))
+        if unmask > metric {
+            out.channel = c
+            metric = unmask
+        }
+    }
+    out.on = metric > 200
+    if allow_weak && out.on && metric < 600 {
+        out.on = false
+        out.weak = true
+    }
+    let v = std.f32.max(0.0, (27 * metric).to_f32().sqrt() - 42.0)
+    out.estimate = std.f32.max(0.0, 0.0069 * std.f32.min(163.0, v) - 0.139).sqrt()
+    out
+}
+
+/// Second look at the band energies: a jump against the previous frame also asks for short blocks.
+@overflow(wrap)
+priv fn enc_energy_jump(log: [f32; 42], old: [f32; 42], start: u64, end: u64, chans: u64) -> bool {
+    let spread = [0.0f32; 21]
+    for i in start..end {
+        let v = if chans == 1 { old[i] } else { std.f32.max(old[i], old[i + CELT_BANDS]) }
+        spread[i] = if i == start { v } else { std.f32.max(spread[i - 1] - 1.0, v) }
+    }
+    let i = end - 1
+    while i > start {
+        i -= 1
+        spread[i] = std.f32.max(spread[i], spread[i + 1] - 1.0)
+    }
+    let first = if start > 2 { start } else { 2 }
+    let sum: f32 = 0.0
+    for c in 0..chans {
+        for i in first..end - 1 { sum += std.f32.max(0.0, std.f32.max(0.0, log[i + c * CELT_BANDS]) - std.f32.max(0.0, spread[i])) }
+    }
+    sum / (chans * (end - 1 - first)).to_f32() > 1.0
+}
+
+@inline
+@overflow(wrap)
+priv fn enc_l1(x: [f32], bias: f32) -> f32 {
+    let sum: f32 = 0.0
+    for v in x { sum += v.abs() }
+    sum + bias * sum
+}
+
+/// Picks the time or frequency resolution of every band by the L1 norm, with a price for each change (Viterbi). Returns the flags and the table row.
+@overflow(wrap)
+priv fn enc_resolution(
+    x: [f32],
+    end: u64,
+    transient: bool,
+    price: i32,
+    lm: u64,
+    estimate: f32,
+    importance: [i32; 21],
+    mut out: [i32; 21],
+    mut t: [f32],
+    mut t1: [f32],
+) -> bool {
+    let bias = 0.04 * std.f32.max(-0.25, 0.5 - estimate)
+    let slm = lm.to_i32()
+    let metric = [0i32; 21]
+    for i in 0..end {
+        let a = CELT_EBAND5MS[i].to_u64() << lm
+        let n = (CELT_EBAND5MS[i + 1].to_u64() << lm) - a
+        let narrow = celt_width(i) == 1
+        opus_copy(mut t[..n], x[a..a + n])
+        let best_l1 = enc_l1(t[..n], if transient { slm.to_f32() * bias } else { 0.0 })
+        let best: i32 = 0
+        if transient && !narrow {
+            opus_copy(mut t1[..n], t[..n])
+            celt_haar(mut t1[..n], n >> lm, 1u64 << lm)
+            let l1 = enc_l1(t1[..n], (slm + 1).to_f32() * bias)
+            if l1 < best_l1 {
+                best_l1 = l1
+                best = -1
+            }
+        }
+        let steps = lm + if transient || narrow { 0 } else { 1 }
+        for k in 0..steps {
+            let b = if transient { slm - k.to_i32() - 1 } else { k.to_i32() + 1 }
+            celt_haar(mut t[..n], n >> k, 1u64 << k)
+            let l1 = enc_l1(t[..n], b.to_f32() * bias)
+            if l1 < best_l1 {
+                best_l1 = l1
+                best = k.to_i32() + 1
+            }
+        }
+        metric[i] = if transient { 2 * best } else { -2 * best }
+        if narrow && (metric[i] == 0 || metric[i] == -2 * slm) { metric[i] -= 1 }
+    }
+    let row = lm * 8 + if transient { 4 } else { 0 }
+    let first: i32 = if transient { 0 } else { price }
+    let select = false
+    if transient {
+        let sums = [0i32; 2]
+        for sel in 0..2u64 {
+            let want0 = 2 * CELT_TF_SELECT_TABLE[row + 2 * sel].to_i32()
+            let want1 = 2 * CELT_TF_SELECT_TABLE[row + 2 * sel + 1].to_i32()
+            let c0 = importance[0] * (metric[0] - want0).abs()
+            let c1 = importance[0] * (metric[0] - want1).abs() + first
+            for i in 1..end {
+                let a = fix_min(c0, c1 + price)
+                let b = fix_min(c0 + price, c1)
+                c0 = a + importance[i] * (metric[i] - want0).abs()
+                c1 = b + importance[i] * (metric[i] - want1).abs()
+            }
+            sums[sel] = fix_min(c0, c1)
+        }
+        select = sums[1] < sums[0]
+    }
+    let at = row + if select { 2 } else { 0 }
+    let want0 = 2 * CELT_TF_SELECT_TABLE[at].to_i32()
+    let want1 = 2 * CELT_TF_SELECT_TABLE[at + 1].to_i32()
+    let from0 = [0i32; 21]
+    let from1 = [0i32; 21]
+    let c0 = importance[0] * (metric[0] - want0).abs()
+    let c1 = importance[0] * (metric[0] - want1).abs() + first
+    for i in 1..end {
+        let a = c0
+        if c0 >= c1 + price {
+            a = c1 + price
+            from0[i] = 1
+        }
+        let b = c0 + price
+        if c0 + price >= c1 {
+            b = c1
+            from1[i] = 1
+        }
+        c0 = a + importance[i] * (metric[i] - want0).abs()
+        c1 = b + importance[i] * (metric[i] - want1).abs()
+    }
+    out[end - 1] = if c0 < c1 { 0 } else { 1 }
+    let i = end - 1
+    while i > 0 {
+        i -= 1
+        out[i] = if out[i + 1] == 1 { from1[i + 1] } else { from0[i + 1] }
+    }
+    select
+}
+
+/// Tilt of the bit allocation, from the spectrum's slope and from how alike the channels are.
+@overflow(wrap)
+priv fn enc_trim(
+    x: [f32],
+    log: [f32; 42],
+    end: u64,
+    lm: u64,
+    chans: u64,
+    n: u64,
+    info: OpusInfo,
+    mut saving: f32,
+    estimate: f32,
+    intensity: u64,
+    rate: i32,
+) -> i32 {
+    let trim: f32 = 5.0
+    if rate < 64000 { trim = 4.0 } else if rate < 80000 { trim = 4.0 + ((rate - 64000) >> 10).to_f32() / 16.0 }
+    if chans == 2 {
+        let sum: f32 = 0.0
+        let least: f32 = 0.0
+        for i in 0..if intensity > 8 { intensity } else { 8 } {
+            let a = CELT_EBAND5MS[i].to_u64() << lm
+            let b = CELT_EBAND5MS[i + 1].to_u64() << lm
+            let v = plc_dot(x[a..b], x[n + a..n + b])
+            if i < 8 {
+                sum += v
+                if i == 7 {
+                    sum = std.f32.min(1.0, (sum / 8.0).abs())
+                    least = sum
+                }
+            } else {
+                least = std.f32.min(least, v.abs())
+            }
+        }
+        let xc = celt_log2(1.001 - sum * sum)
+        let xc2 = std.f32.max(0.5 * xc, celt_log2(1.001 - least * least))
+        trim += std.f32.max(-4.0, 0.75 * xc)
+        saving = std.f32.min(saving + 0.25, -0.5 * xc2)
+    }
+    let diff: f32 = 0.0
+    for c in 0..chans { for i in 0..end - 1 { diff += log[i + c * CELT_BANDS] * (2 + 2 * i.to_i32() - end.to_i32()).to_f32() } }
+    diff /= (chans * (end - 1)).to_f32()
+    trim -= std.f32.max(-2.0, std.f32.min(2.0, (diff + 1.0) / 6.0))
+    trim -= 2.0 * estimate
+    if info.valid { trim -= std.f32.max(-2.0, std.f32.min(2.0, 2.0 * (info.slope + 0.05))) }
+    fix_max(0, fix_min(10, (0.5 + trim).floor().to_i32()))
+}
+
+/// Are left and right cheaper to code apart than as middle and side?
+@overflow(wrap)
+priv fn enc_dual_stereo(x: [f32], lm: u64, n: u64) -> bool {
+    let lr: f32 = 1.0e-15
+    let ms: f32 = 1.0e-15
+    let top = CELT_EBAND5MS[13].to_i32() << (lm.to_i32() + 1)
+    for j in 0..CELT_EBAND5MS[13].to_u64() << lm {
+        let a = x[j]
+        let b = x[n + j]
+        lr += a.abs() + b.abs()
+        ms += (a + b).abs() + (a - b).abs()
+    }
+    ms *= 0.707107
+    (top + if lm <= 1 { 5 } else { 13 }).to_f32() * ms > top.to_f32() * lr
+}
+
+@inline
+@overflow(wrap)
+priv fn enc_median5(x: [f32], at: u64) -> f32 {
+    let (a0, a1) = if x[at] > x[at + 1] { (x[at + 1], x[at]) } else { (x[at], x[at + 1]) }
+    let (a3, a4) = if x[at + 3] > x[at + 4] { (x[at + 4], x[at + 3]) } else { (x[at + 3], x[at + 4]) }
+    let t2 = x[at + 2]
+    let (t1, t3, t4) = if a0 > a3 { (a4, a0, a1) } else { (a1, a3, a4) }
+    if t2 > t1 { return if t1 < t3 { std.f32.min(t2, t3) } else { std.f32.min(t4, t1) } }
+    if t2 < t3 { std.f32.min(t1, t3) } else { std.f32.min(t2, t4) }
+}
+
+@inline
+@overflow(wrap)
+priv fn enc_median3(x: [f32], at: u64) -> f32 {
+    let (lo, hi) = if x[at] > x[at + 1] { (x[at + 1], x[at]) } else { (x[at], x[at + 1]) }
+    if hi < x[at + 2] { hi } else if lo < x[at + 2] { x[at + 2] } else { lo }
+}
+
+/// Bands that stand out of their surroundings.
+priv struct EncBoosts {
+    offsets: [i32; 21] = [0; 21]
+    importance: [i32; 21] = [0; 21]
+    spread_weight: [i32; 21] = [0; 21]
+    /// All boosts together, in eighths of a bit.
+    total: i32 = 0
+    /// How far the loudest band is above the noise floor.
+    depth: f32 = -31.9
+}
+
+/// Finds bands that need more bits than the static table gives them.
+@overflow(wrap)
+priv fn enc_boosts(
+    log: [f32; 42],
+    log2: [f32; 42],
+    old: [f32; 42],
+    start: u64,
+    end: u64,
+    chans: u64,
+    lm: u64,
+    lsb: i32,
+    transient: bool,
+    vbr: bool,
+    constrained: bool,
+    bytes: i32,
+    info: OpusInfo,
+) -> EncBoosts {
+    let out = EncBoosts {}
+    let floor = [0.0f32; 21]
+    for i in 0..end {
+        let k = (i.to_i32() + 5).to_f32()
+        floor[i] = 0.0625 * CELT_LOGN400[i].to_f32() + 0.5 + (9 - lsb).to_f32() - CELT_EMEANS[i] + 0.0062 * (k * k)
+    }
+    let mask = [0.0f32; 21]
+    for i in 0..end {
+        mask[i] = log[i] - floor[i]
+        if chans == 2 { mask[i] = std.f32.max(mask[i], log[CELT_BANDS + i] - floor[i]) }
+        out.depth = std.f32.max(out.depth, mask[i])
+    }
+    let sig = mask
+    for i in 1..end { mask[i] = std.f32.max(mask[i], mask[i - 1] - 2.0) }
+    let i = end - 1
+    while i > 0 {
+        i -= 1
+        mask[i] = std.f32.max(mask[i], mask[i + 1] - 3.0)
+    }
+    for i in 0..end {
+        let smr = sig[i] - std.f32.max(std.f32.max(0.0, out.depth - 12.0), mask[i])
+        out.spread_weight[i] = 32 >> fix_min(5, fix_max(0, -(0.5 + smr).floor().to_i32()))
+    }
+    if bytes < 30 + 5 * lm.to_i32() {
+        for i in start..end { out.importance[i] = 13 }
+        return out
+    }
+    let follow = [0.0f32; 42]
+    for c in 0..chans {
+        let b = c * CELT_BANDS
+        let e = [0.0f32; 21]
+        for i in 0..end { e[i] = if lm == 0 && i < 8 { std.f32.max(log2[b + i], old[b + i]) } else { log2[b + i] } }
+        let last: u64 = 0
+        follow[b] = e[0]
+        for i in 1..end {
+            if e[i] > e[i - 1] + 0.5 { last = i }
+            follow[b + i] = std.f32.min(follow[b + i - 1] + 1.5, e[i])
+        }
+        let i = last
+        while i > 0 {
+            i -= 1
+            follow[b + i] = std.f32.min(follow[b + i], std.f32.min(follow[b + i + 1] + 2.0, e[i]))
+        }
+        for i in 2..end - 2 { follow[b + i] = std.f32.max(follow[b + i], enc_median5(e, i - 2) - 1.0) }
+        let t = enc_median3(e, 0) - 1.0
+        follow[b] = std.f32.max(follow[b], t)
+        follow[b + 1] = std.f32.max(follow[b + 1], t)
+        t = enc_median3(e, end - 3) - 1.0
+        follow[b + end - 2] = std.f32.max(follow[b + end - 2], t)
+        follow[b + end - 1] = std.f32.max(follow[b + end - 1], t)
+        for i in 0..end { follow[b + i] = std.f32.max(follow[b + i], floor[i]) }
+    }
+    for i in start..end {
+        let v = follow[i]
+        if chans == 2 {
+            // A loud channel masks up to 24 dB below itself in the other one.
+            let w = std.f32.max(follow[CELT_BANDS + i], v - 4.0)
+            v = std.f32.max(v, w - 4.0)
+            v = 0.5 * (std.f32.max(0.0, log[i] - v) + std.f32.max(0.0, log[CELT_BANDS + i] - w))
+        } else {
+            v = std.f32.max(0.0, log[i] - v)
+        }
+        out.importance[i] = (0.5 + 13.0 * celt_exp2(std.f32.min(v, 4.0))).floor().to_i32()
+        if (!vbr || constrained) && !transient { v *= 0.5 }
+        if i < 8 { v *= 2.0 }
+        if i >= 12 { v *= 0.5 }
+        if info.valid && i < 19 { v += info.leak[i].to_f32() / 64.0 }
+        follow[i] = std.f32.min(v, 4.0)
+    }
+    for i in start..end {
+        let width = (chans.to_i32() * celt_width(i)) << lm.to_i32()
+        let v = follow[i]
+        let boost = v.to_i32()
+        let bits = (boost * width) << 3
+        if width > 48 {
+            boost = (v * 8.0).to_i32()
+            bits = ((boost * width) << 3) / 8
+        } else if width >= 6 {
+            boost = (v * width.to_f32() / 6.0).to_i32()
+            bits = (boost * 6) << 3
+        }
+        if (!vbr || (constrained && !transient)) && (out.total + bits) >> 6 > 2 * bytes / 3 {
+            let cap = (2 * bytes / 3) << 6
+            out.offsets[i] = cap - out.total
+            out.total = cap
+            break
+        }
+        out.offsets[i] = boost
+        out.total += bits
+    }
+    out
+}
+
+/// Running averages behind the spreading and prefilter shape decisions.
+@derive(Copy)
+priv struct EncSpread {
+    spread: i32 = 2
+    average: i32 = 256
+    hf: i32 = 0
+    tapset: u64 = 0
+}
+
+/// How much the pulses should be spread: tonal frames less, noisy frames more.
+@overflow(wrap)
+priv fn enc_spreading(x: [f32], mut s: EncSpread, update_hf: bool, end: u64, chans: u64, lm: u64, n: u64, weight: [i32; 21]) {
+    if (celt_width(end - 1) << lm.to_i32()) <= 8 {
+        s.spread = 0
+        return
+    }
+    let sum: i32 = 0
+    let bands: i32 = 0
+    let hf: i32 = 0
+    for c in 0..chans {
+        for i in 0..end {
+            let a = c * n + (CELT_EBAND5MS[i].to_u64() << lm)
+            let w = celt_width(i) << lm.to_i32()
+            if w <= 8 { continue }
+            let k0: i32 = 0
+            let k1: i32 = 0
+            let k2: i32 = 0
+            for j in a..a + w.to_u64() {
+                let e = x[j] * x[j] * w.to_f32()
+                if e < 0.25 { k0 += 1 }
+                if e < 0.0625 { k1 += 1 }
+                if e < 0.015625 { k2 += 1 }
+            }
+            if i > 17 { hf += celt_udiv(32 * (k1 + k0), w) }
+            let t: i32 = 0
+            if 2 * k2 >= w { t += 1 }
+            if 2 * k1 >= w { t += 1 }
+            if 2 * k0 >= w { t += 1 }
+            sum += t * weight[i]
+            bands += weight[i]
+        }
+    }
+    if update_hf {
+        if hf != 0 { hf = celt_udiv(hf, chans.to_i32() * (end.to_i32() - 17)) }
+        s.hf = (s.hf + hf) >> 1
+        hf = s.hf
+        if s.tapset == 2 { hf += 4 } else if s.tapset == 0 { hf -= 4 }
+        s.tapset = if hf > 22 { 2 } else if hf > 18 { 1 } else { 0 }
+    }
+    sum = (celt_udiv(sum << 8, bands) + s.average) >> 1
+    s.average = sum
+    sum = (3 * sum + (((3 - s.spread) << 7) + 64) + 2) >> 2
+    s.spread = if sum < 80 { 3 } else if sum < 256 { 2 } else if sum < 384 { 1 } else { 0 }
+}

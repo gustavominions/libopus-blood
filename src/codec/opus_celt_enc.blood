@@ -1,0 +1,609 @@
+/// CELT encoder, RFC 6716 §5.3. Port of the floating-point `celt_encoder.c` from libopus 1.5.2.
+namespace opus
+
+priv const ENC_PAST: u64 = 1024
+/// Samples of overlap plus one frame.
+priv const ENC_IN: u64 = 1080
+
+/// Uses all the bytes it is given.
+priv const CELT_NO_LIMIT: i32 = -1
+
+pub struct CeltEncoder {
+    chans: u64
+    /// 48000 divided by the input sample rate.
+    upsample: u64 = 1
+    bitrate: i32 = -1
+    vbr: bool = false
+    constrained: bool = true
+    complexity: i32 = 9
+    loss: i32 = 0
+    lsb: i32 = 16
+    /// 0: every frame on its own, 1: no prefilter, 2: everything.
+    prediction: i32 = 2
+    s: CeltEncState = CeltEncState {}
+    past: Vec<f32>
+}
+
+/// What a reset clears.
+priv struct CeltEncState {
+    rng: u32 = 0
+    energy: EncEnergy = EncEnergy {}
+    leftover: [f32; 42] = [0.0; 42]
+    spread: EncSpread = EncSpread {}
+    delayed: f32 = 1.0
+    coded: u64 = 0
+    comb: CeltComb = CeltComb {}
+    transients: i32 = 0
+    info: OpusInfo = OpusInfo {}
+    /// Voice type and quantization offset of the SILK part of a hybrid frame.
+    silk_voiced: bool = false
+    silk_offset: i32 = 0
+    preemph: [f32; 2] = [0.0; 2]
+    overlap: [f32; 240] = [0.0; 240]
+    overlap_max: f32 = 0.0
+    reservoir: i32 = 0
+    drift: i32 = 0
+    offset: i32 = 0
+    count: i32 = 0
+    saving: f32 = 0.0
+    intensity: u64 = 0
+    average: f32 = 0.0
+}
+
+/// Scratch space of the CELT encoder, one per thread is enough.
+pub struct CeltEncScratch {
+    shape: CeltShape = CeltShape {}
+    /// Pre-emphasized input: overlap and the frame, one channel after another.
+    x: [f32; 2160] = [0.0; 2160]
+    /// The same before the prefilter, with the past in front.
+    pre: [f32; 3968] = [0.0; 3968]
+    freq: [f32; 1920] = [0.0; 1920]
+    t: [f32; 1080] = [0.0; 1080]
+    t1: [f32; 1080] = [0.0; 1080]
+    fft: CeltFft = CeltFft {}
+}
+
+pub fn CeltEncoder.new(chans: u64) -> CeltEncoder { CeltEncoder { chans, past: Vec.filled(chans * ENC_PAST, 0.0f32) } }
+
+pub fn CeltEncScratch.new() -> CeltEncScratch { CeltEncScratch {} }
+
+pub fn CeltEncoder.reset(mut s: CeltEncoder) {
+    s.s = CeltEncState {}
+    s.past.items.fill(0.0)
+}
+
+/// Forward MDCT: `half + 120` samples of `x` to `half` coefficients written to `out` from `first` with step `stride`.
+@overflow(wrap)
+priv fn celt_mdct(mut f: CeltFft, x: [f32], half: u64, mut out: [f32], first: u64, stride: u64) {
+    let n = half / 2
+    let trig = 1920 - 2 * half
+    let t0 = CELT_MDCT_TWIDDLES960[trig..trig + n]
+    let t1 = CELT_MDCT_TWIDDLES960[trig + n..trig + 2 * n]
+    let scale = 1.0 / n.to_f32()
+    for i in 0..n {
+        let p = 60 + 2 * i
+        let q = half + 59 - 2 * i
+        let re = x[q]
+        let im = x[p]
+        if i < 30 {
+            let w1 = CELT_WINDOW120[60 + 2 * i]
+            let w2 = CELT_WINDOW120[59 - 2 * i]
+            re = w2 * x[p + half] + w1 * re
+            im = w1 * im - w2 * x[q - half]
+        } else if i >= n - 30 {
+            let k = 2 * (i + 30 - n)
+            let w1 = CELT_WINDOW120[k]
+            let w2 = CELT_WINDOW120[119 - k]
+            re = w2 * re - w1 * x[p - half]
+            im = w2 * im + w1 * x[q + half]
+        }
+        f.re[i] = scale * (re * t0[i] - im * t1[i])
+        f.im[i] = scale * (im * t0[i] + re * t1[i])
+    }
+    if fft_run(mut f, n) {
+        celt_mdct_unfold(f.re2, f.im2, t0, t1, mut out, first, stride, half)
+    } else {
+        celt_mdct_unfold(f.re, f.im, t0, t1, mut out, first, stride, half)
+    }
+}
+
+@inline
+@overflow(wrap)
+priv fn celt_mdct_unfold(re: [f32], im: [f32], t0: [f32], t1: [f32], mut out: [f32], first: u64, stride: u64, half: u64) {
+    let last = first + stride * (half - 1)
+    for i in 0..t0.len() {
+        out[first + 2 * stride * i] = im[i] * t1[i] - re[i] * t0[i]
+        out[last - 2 * stride * i] = re[i] * t1[i] + im[i] * t0[i]
+    }
+}
+
+/// Spectrum of the frame: one long block or `1 << lm` short ones interleaved.
+@overflow(wrap)
+priv fn enc_spectrum(s: CeltEncoder, mut k: CeltEncScratch, short: bool, coded: u64, lm: u64, n: u64) {
+    let blocks = if short { 1u64 << lm } else { 1 }
+    let half = n / blocks
+    for c in 0..s.chans {
+        for b in 0..blocks { celt_mdct(mut k.fft, k.x[c * ENC_IN + b * half..], half, mut k.freq, c * n + b, blocks) }
+    }
+    if s.chans == 2 && coded == 1 { for i in 0..n { k.freq[i] = 0.5 * k.freq[i] + 0.5 * k.freq[n + i] } }
+    if s.upsample == 1 { return }
+    let bound = n / s.upsample
+    for c in 0..coded {
+        celt_scale(mut k.freq[c * n..c * n + bound], s.upsample.to_f32())
+        opus_zero(mut k.freq[c * n + bound..(c + 1) * n])
+    }
+}
+
+/// Subtracts the pitch-periodic part that the decoder's postfilter will add back. Returns the parameters and the coded gain.
+@overflow(wrap)
+priv fn enc_prefilter(mut s: CeltEncoder, mut k: CeltEncScratch, n: u64, on: bool, bytes: i32) -> (CeltComb, u32) {
+    let span = ENC_PAST + n
+    for c in 0..s.chans {
+        opus_copy(mut k.pre[c * span..c * span + ENC_PAST], s.past[c * ENC_PAST..(c + 1) * ENC_PAST])
+        opus_copy(mut k.pre[c * span + ENC_PAST..(c + 1) * span], k.x[c * ENC_IN + 120..c * ENC_IN + 120 + n])
+    }
+    let old = s.s.comb
+    let new = CeltComb { period: 15, gain: 0.0, tapset: s.s.spread.tapset }
+    if on {
+        let half = span / 2
+        let right = if s.chans == 2 { k.pre[span..2 * span] } else { k.pre[..0] }
+        pitch_halve(k.pre[..span], right, mut k.t[..half])
+        let lag = ENC_PAST - pitch_search(k.t[512..half], k.t[..half], n, 979, mut k.t1)
+        let (period, gain) = pitch_undouble(k.t[..half], 512, n / 2, lag, old.period, old.gain, mut k.t1)
+        new.period = if period > 1022 { 1022 } else { period }
+        new.gain = 0.7 * gain
+        if s.loss > 2 { new.gain *= 0.5 }
+        if s.loss > 4 { new.gain *= 0.5 }
+        if s.loss > 8 { new.gain = 0.0 }
+    }
+    if s.s.info.valid { new.gain *= s.s.info.pitch_ratio }
+    let limit: f32 = 0.2
+    let jump = (new.period.to_i32() - old.period.to_i32()).abs()
+    if jump * 10 > new.period.to_i32() { limit += 0.2 }
+    if bytes < 25 { limit += 0.1 }
+    if bytes < 35 { limit += 0.1 }
+    if old.gain > 0.4 { limit -= 0.1 }
+    if old.gain > 0.55 { limit -= 0.1 }
+    let code: u32 = 0
+    if new.gain < std.f32.max(limit, 0.2) {
+        new.gain = 0.0
+    } else {
+        if (new.gain - old.gain).abs() < 0.1 { new.gain = old.gain }
+        let q = fix_max(0, fix_min(7, (0.5 + new.gain * 32.0 / 3.0).floor().to_i32() - 1))
+        new.gain = 0.09375 * (q + 1).to_f32()
+        code = q.to_u32() + 1
+    }
+    for c in 0..s.chans {
+        let at = c * ENC_IN
+        opus_copy(mut k.x[at..at + 120], s.s.overlap[c * 120..c * 120 + 120])
+        enc_comb(mut k.x[at + 120..at + 120 + n], k.pre[c * span..(c + 1) * span], old, new)
+        opus_copy(mut s.s.overlap[c * 120..c * 120 + 120], k.x[at + n..at + n + 120])
+        opus_copy(mut s.past[c * ENC_PAST..(c + 1) * ENC_PAST], k.pre[c * span + n..(c + 1) * span])
+    }
+    (new, code)
+}
+
+/// The comb filter with the sign turned: `x` starts [[opus.ENC_PAST]] samples before `y`, the first 120 samples fade from `a` to `b`.
+@overflow(wrap)
+priv fn enc_comb(mut y: [f32], x: [f32], a: CeltComb, b: CeltComb) {
+    let n = y.len()
+    if a.gain == 0.0 && b.gain == 0.0 {
+        opus_copy(mut y, x[ENC_PAST..ENC_PAST + n])
+        return
+    }
+    let ta = if a.period < 15 { 15 } else { a.period }
+    let tb = if b.period < 15 { 15 } else { b.period }
+    let g0 = -b.gain * CELT_COMB_GAINS[b.tapset * 3]
+    let g1 = -b.gain * CELT_COMB_GAINS[b.tapset * 3 + 1]
+    let g2 = -b.gain * CELT_COMB_GAINS[b.tapset * 3 + 2]
+    let i: u64 = 0
+    if a.gain != b.gain || ta != tb || a.tapset != b.tapset {
+        let h0 = -a.gain * CELT_COMB_GAINS[a.tapset * 3]
+        let h1 = -a.gain * CELT_COMB_GAINS[a.tapset * 3 + 1]
+        let h2 = -a.gain * CELT_COMB_GAINS[a.tapset * 3 + 2]
+        let one = std.simd.f32x8.splat(1.0)
+        while i < 120 {
+            let w = std.simd.f32x8.load_slice(CELT_WINDOW120, i)
+            let f = w * w
+            let from = ENC_PAST + i
+            let v = std.simd.f32x8.load_slice(x, from) + (one - f) * celt_taps(x, from - ta, h0, h1, h2) + f * celt_taps(x, from - tb, g0, g1, g2)
+            std.simd.f32x8.store_slice(v, mut y, i)
+            i += 8
+        }
+    }
+    if b.gain == 0.0 {
+        opus_copy(mut y[i..], x[ENC_PAST + i..ENC_PAST + n])
+        return
+    }
+    while i < n {
+        let from = ENC_PAST + i
+        std.simd.f32x8.store_slice(std.simd.f32x8.load_slice(x, from) + celt_taps(x, from - tb, g0, g1, g2), mut y, i)
+        i += 8
+    }
+}
+
+priv const ENC_INTENSITY: [f32; 21] = [1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0, 16.0, 24.0, 36.0, 44.0, 50.0, 56.0, 62.0, 67.0, 72.0, 79.0, 88.0, 106.0, 134.0]
+priv const ENC_INTENSITY_SLACK: [f32; 21] = [1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 2.0, 2.0, 2.0, 2.0, 2.0, 2.0, 2.0, 3.0, 3.0, 4.0, 5.0, 6.0, 8.0, 8.0]
+
+/// Index of the first threshold above `v`, which leaves `old` only when `v` is past the threshold by the slack.
+@overflow(wrap)
+priv fn enc_hysteresis(v: f32, limits: [f32], slack: [f32], old: u64) -> u64 {
+    let i: u64 = 0
+    while i < limits.len() && v >= limits[i] { i += 1 }
+    if i > old && v < limits[old] + slack[old] { return old }
+    if i < old && v > limits[old - 1] - slack[old - 1] { return old }
+    i
+}
+
+/// Size of a variable-bitrate frame in eighths of a bit, before the reservoir.
+@overflow(wrap)
+priv fn enc_vbr_target(
+    s: CeltEncoder,
+    base: i32,
+    lm: u64,
+    rate: i32,
+    chans: u64,
+    boost: i32,
+    estimate: f32,
+    pitch_change: bool,
+    depth: f32,
+    temporal: f32,
+) -> i32 {
+    let info = s.s.info
+    let bands = if s.s.coded != 0 { s.s.coded } else { CELT_BANDS }
+    let bins = CELT_EBAND5MS[bands].to_i32() << lm.to_i32()
+    let stereo = if s.s.intensity < bands { s.s.intensity } else { bands }
+    if chans == 2 { bins += CELT_EBAND5MS[stereo].to_i32() << lm.to_i32() }
+    let target = base
+    if info.valid && info.activity < 0.4 { target -= ((bins << 3).to_f32() * (0.4 - info.activity)).to_i32() }
+    if chans == 2 {
+        let dof = (CELT_EBAND5MS[stereo].to_i32() << lm.to_i32()) - stereo.to_i32()
+        let most = 0.8 * dof.to_f32() / bins.to_f32()
+        let saving = std.f32.min(s.s.saving, 1.0)
+        target -= std.f32.min(most * target.to_f32(), (saving - 0.1) * (dof << 3).to_f32()).to_i32()
+    }
+    target += boost - (19 << lm.to_i32())
+    target += ((estimate - 0.044) * target.to_f32()).to_i32()
+    if info.valid {
+        let tonal = std.f32.max(0.0, info.tonality - 0.15) - 0.12
+        let more = target + ((bins << 3).to_f32() * 1.2 * tonal).to_i32()
+        if pitch_change { more += ((bins << 3).to_f32() * 0.8).to_i32() }
+        target = more
+    }
+    let low = ((((chans.to_i32() * CELT_EBAND5MS[19].to_i32()) << lm.to_i32()) << 3).to_f32() * depth).to_i32()
+    target = fix_min(target, fix_max(low, target >> 2))
+    if s.constrained { target = base + (0.67 * (target - base).to_f32()).to_i32() }
+    if estimate < 0.2 {
+        let amount = 0.0000031 * fix_max(0, fix_min(32000, 96000 - rate)).to_f32()
+        target += (temporal * amount * target.to_f32()).to_i32()
+    }
+    fix_min(2 * base, target)
+}
+
+/// Encodes a frame of `n` samples at 48 kHz (`n / upsample` samples per channel in `pcm`, interleaved, full scale 1.0) after what is already in `r`.
+/// `limit` is the frame size in bytes; `chans` channels of the input are coded, bands `start..end`. Returns the size in bytes.
+@overflow(wrap)
+pub fn CeltEncoder.frame(
+    mut s: CeltEncoder,
+    mut k: CeltEncScratch,
+    mut r: OpusRangeEnc,
+    pcm: [f32],
+    n: u64,
+    limit: u64,
+    chans: u64,
+    start: u64,
+    end: u64,
+) -> u64 {
+    let lm: u64 = match n { 120 => 0, 240 => 1, 480 => 2, _ => 3 }
+    let slm = lm.to_i32()
+    let ch = chans.to_i32()
+    let hybrid = start != 0
+    let tell0 = r.tell()
+    let tell0_frac = if tell0 == 1 { 1 } else { r.tell_frac() }
+    let filled = (tell0 + 4) >> 3
+    let bytes = fix_min(limit.to_i32(), 1275)
+    let rate: i32 = 0
+    let effective: i32 = 0
+    if s.vbr && s.bitrate != CELT_NO_LIMIT {
+        rate = (s.bitrate * n.to_i32() + 3000) / 6000
+        effective = rate >> 6
+    } else {
+        if s.bitrate != CELT_NO_LIMIT {
+            let bits = s.bitrate * n.to_i32() + if tell0 > 1 { tell0 * 48000 } else { 0 }
+            bytes = fix_max(2, fix_min(bytes, (bits + 192000) / 384000))
+            r.shrink(bytes.to_u64())
+        }
+        effective = bytes - filled
+    }
+    let avail = bytes - filled
+    let overhead = (40 * ch + 20) * ((400 >> slm) - 50)
+    let equiv = ((bytes * 400) << (3 - slm)) - overhead
+    if s.bitrate != CELT_NO_LIMIT { equiv = fix_min(equiv, s.bitrate - overhead) }
+    if rate > 0 && s.constrained {
+        let most = fix_min(fix_max(if tell0 == 1 { 2 } else { 0 }, (2 * rate - s.s.reservoir) >> 6), avail)
+        if most < avail {
+            bytes = filled + most
+            avail = most
+            r.shrink(bytes.to_u64())
+        }
+    }
+    let total = bytes * 8
+
+    let count = n / s.upsample
+    let peak = s.s.overlap_max
+    let tail = chans * (n - 120) / s.upsample
+    for i in 0..tail { peak = std.f32.max(peak, pcm[i].abs()) }
+    s.s.overlap_max = 0.0
+    for i in tail..chans * count { s.s.overlap_max = std.f32.max(s.s.overlap_max, pcm[i].abs()) }
+    peak = std.f32.max(peak, s.s.overlap_max)
+    let silence = tell0 == 1 && peak <= 1.0 / (1i32 << s.lsb).to_f32()
+    if tell0 == 1 { r.bit_logp(silence, 15) }
+    let tell = r.tell()
+    if silence {
+        if rate > 0 {
+            bytes = fix_min(bytes, filled + 2)
+            effective = bytes
+            total = bytes * 8
+            avail = 2
+            r.shrink(bytes.to_u64())
+        }
+        tell = bytes * 8
+        r.s.total_bits += (tell - r.tell()).to_u32()
+    }
+
+    for c in 0..s.chans {
+        let m = s.s.preemph[c]
+        let at = c * ENC_IN + 120
+        if s.upsample != 1 { opus_zero(mut k.x[at..at + n]) }
+        for i in 0..count { k.x[at + i * s.upsample] = 32768.0 * pcm[c + i * s.chans] }
+        if peak > 65536.0 { for i in at..at + n { k.x[i] = std.f32.max(-65536.0, std.f32.min(65536.0, k.x[i])) } }
+        for i in at..at + n {
+            let v = k.x[i]
+            k.x[i] = v - m
+            m = 0.85000610 * v
+        }
+        s.s.preemph[c] = m
+    }
+
+    let old = s.s.comb
+    let on = avail > 12 * ch && !hybrid && !silence && s.prediction == 2 && s.complexity >= 5
+    let (comb, code) = enc_prefilter(mut s, mut k, n, on, avail)
+    let ratio = comb.period.to_f64()
+    let pitch_change = (comb.gain > 0.4 || old.gain > 0.4)
+        && (!s.s.info.valid || s.s.info.tonality > 0.3)
+        && (ratio > 1.26 * old.period.to_f64() || ratio < 0.79 * old.period.to_f64())
+    if code == 0 {
+        if !hybrid && tell + 16 <= total { r.bit_logp(false, 1) }
+    } else {
+        r.bit_logp(true, 1)
+        let period = (comb.period + 1).to_u32()
+        let octave = 32 - period.leading_zeros() - 5
+        r.uint(octave, 6)
+        r.bits(period - (16u32 << octave), 4 + octave)
+        r.bits(code - 1, 3)
+        r.icdf(comb.tapset.to_i32(), CELT_TAPSET_ICDF, 0, 2)
+    }
+
+    let attack = EncTransient {}
+    if s.complexity >= 1 {
+        attack = enc_transient(k.x, n + 120, s.chans, hybrid && effective < 15 && !s.s.silk_voiced, mut k.t)
+    }
+    let short = lm > 0 && r.tell() + 3 <= total && attack.on
+    let disabled = !(lm > 0 && r.tell() + 3 <= total)
+    let estimate = attack.estimate
+    let log2 = [0.0f32; 42]
+    let second = short && s.complexity >= 8
+    if second {
+        enc_spectrum(s, mut k, false, chans, lm, n)
+        enc_band_energies(k.freq, mut k.shape.energy, mut log2, end, chans, lm, n)
+        for i in 0..42u64 { log2[i] += 0.5 * lm.to_f32() }
+    }
+    enc_spectrum(s, mut k, short, chans, lm, n)
+    if s.chans == 2 && chans == 1 { attack.channel = 0 }
+    let log = [0.0f32; 42]
+    enc_band_energies(k.freq, mut k.shape.energy, mut log, end, chans, lm, n)
+
+    // Loudness against its running average moves bits between frames.
+    let follow: f32 = -10.0
+    let mean: f32 = 0.0
+    let shift: f32 = if short { 0.5 * lm.to_f32() } else { 0.0 }
+    for i in start..end {
+        follow = std.f32.max(follow - 1.0, log[i] - shift)
+        if chans == 2 { follow = std.f32.max(follow, log[i + CELT_BANDS] - shift) }
+        mean += follow
+    }
+    mean /= (end - start).to_f32()
+    let temporal = std.f32.min(3.0, std.f32.max(-1.5, mean - s.s.average))
+    s.s.average += 0.02 * temporal
+    if !second { log2 = log }
+
+    if lm > 0 && r.tell() + 3 <= total && !short && s.complexity >= 5 && !hybrid
+        && enc_energy_jump(log, s.s.energy.old, start, end, chans) {
+        short = true
+        enc_spectrum(s, mut k, true, chans, lm, n)
+        enc_band_energies(k.freq, mut k.shape.energy, mut log, end, chans, lm, n)
+        for i in 0..42u64 { log2[i] += 0.5 * lm.to_f32() }
+        estimate = 0.2
+    }
+    if lm > 0 && r.tell() + 3 <= total { r.bit_logp(short, 3) }
+
+    for c in 0..chans {
+        for i in 0..end {
+            let a = CELT_EBAND5MS[i].to_u64() << lm
+            let b = CELT_EBAND5MS[i + 1].to_u64() << lm
+            opus_copy(mut k.shape.w[c * CELT_RIGHT + a..c * CELT_RIGHT + b], k.freq[c * n + a..c * n + b])
+            celt_scale(mut k.shape.w[c * CELT_RIGHT + a..c * CELT_RIGHT + b], 1.0 / (1.0e-27 + k.shape.energy[i + c * CELT_BANDS]))
+        }
+    }
+    let boosts = enc_boosts(log, log2, s.s.energy.old, start, end, chans, lm, s.lsb, short, s.vbr, s.constrained, effective, s.s.info)
+    let tf = [0i32; 21]
+    let select = false
+    if effective >= 15 * ch && !hybrid && s.complexity >= 2 {
+        let price = fix_max(80, 20480 / effective + 2)
+        let from = attack.channel * CELT_RIGHT
+        select = enc_resolution(k.shape.w[from..from + 960], end, short, price, lm, estimate, boosts.importance, mut tf, mut k.t, mut k.t1)
+    } else if hybrid && attack.weak {
+        tf = [1; 21]
+    } else if hybrid && effective < 15 && !s.s.silk_voiced {
+        select = short
+    } else if short {
+        tf = [1; 21]
+    }
+
+    for c in 0..chans {
+        for i in start..end {
+            let at = c * CELT_BANDS + i
+            if (log[at] - s.s.energy.old[at]).abs() < 2.0 { log[at] -= 0.25 * s.s.leftover[at] }
+        }
+    }
+    let coarse = EncCoarse { start, end, chans, lm, budget: total, decay: if end - start > 10 { std.f32.min(16.0, 0.125 * avail.to_f32()) } else { 16.0 } }
+    enc_coarse_energy(
+        mut r,
+        log,
+        mut s.s.energy,
+        coarse,
+        mut s.s.delayed,
+        mut k.shape.bytes,
+        s.prediction == 0,
+        s.complexity >= 4,
+        s.loss,
+        avail,
+    )
+    enc_write_tf(mut r, start, end, short, mut tf, lm, select)
+
+    if r.tell() + 4 <= total {
+        if hybrid {
+            s.s.spread.spread = if s.complexity == 0 { 0 } else if short { 2 } else { 3 }
+        } else if short || s.complexity < 3 || avail < 10 * ch {
+            s.s.spread.spread = if s.complexity == 0 { 0 } else { 2 }
+        } else {
+            enc_spreading(k.shape.w, mut s.s.spread, code != 0, end, chans, lm, CELT_RIGHT, boosts.spread_weight)
+        }
+        r.icdf(s.s.spread.spread, CELT_SPREAD_ICDF, 0, 5)
+    }
+
+    let cap = celt_caps(lm, chans)
+    let logp: u32 = 6
+    let boosted: i32 = 0
+    tell = r.tell_frac()
+    for i in start..end {
+        let width = (ch * celt_width(i)) << slm
+        let quanta = fix_min(width << 3, fix_max(48, width))
+        let now = logp
+        let boost: i32 = 0
+        let j: i32 = 0
+        while tell + (now << 3).to_i32() < (total << 3) - boosted && boost < cap[i] {
+            let more = j < boosts.offsets[i]
+            r.bit_logp(more, now)
+            tell = r.tell_frac()
+            if !more { break }
+            boost += quanta
+            boosted += quanta
+            now = 1
+            j += 1
+        }
+        if j > 0 && logp > 2 { logp -= 1 }
+        boosts.offsets[i] = boost
+    }
+    let dual = false
+    if chans == 2 {
+        if lm != 0 { dual = enc_dual_stereo(k.shape.w, lm, CELT_RIGHT) }
+        let v = enc_hysteresis((equiv / 1000).to_f32(), ENC_INTENSITY, ENC_INTENSITY_SLACK, s.s.intensity)
+        s.s.intensity = if v < start { start } else if v > end { end } else { v }
+    }
+    let trim: i32 = 5
+    if tell + 48 <= (total << 3) - boosted {
+        if hybrid {
+            s.s.saving = 0.0
+        } else {
+            trim = enc_trim(k.shape.w, log, end, lm, chans, CELT_RIGHT, s.s.info, mut s.s.saving, estimate, s.s.intensity, equiv)
+        }
+        r.icdf(trim, CELT_TRIM_ICDF, 0, 7)
+        tell = r.tell_frac()
+    }
+
+    if rate > 0 {
+        bytes = fix_min(bytes, 1275 >> (3 - slm))
+        let base = if hybrid { fix_max(0, rate - ((9 * ch + 4) << 3)) } else { rate - ((40 * ch + 20) << 3) }
+        if s.constrained { base += s.s.offset >> (3 - slm) }
+        let target = base
+        if hybrid {
+            if s.s.silk_offset < 100 { target += (12 << 3) >> (3 - slm) }
+            if s.s.silk_offset > 100 { target -= (18 << 3) >> (3 - slm) }
+            target += ((estimate - 0.25) * 400.0).to_i32()
+            if estimate > 0.7 { target = fix_max(target, 400) }
+        } else {
+            target = enc_vbr_target(s, base, lm, equiv, chans, boosts.total, estimate, pitch_change, boosts.depth, temporal)
+        }
+        target += tell
+        let least = ((tell + boosted + 63) >> 6) + 2
+        if hybrid { least = fix_max(least, (tell0_frac + 296 + boosted + 63) >> 6) }
+        avail = fix_min(bytes, fix_max(least, (target + 32) >> 6))
+        let delta = target - rate
+        target = avail << 6
+        if silence {
+            avail = 2
+            target = 128
+            delta = 0
+        }
+        let alpha: f32 = 0.001
+        if s.s.count < 970 {
+            s.s.count += 1
+            alpha = 1.0 / (s.s.count + 20).to_f32()
+        }
+        if s.constrained {
+            s.s.reservoir += target - rate
+            s.s.drift += (alpha * ((delta * (1i32 << (3 - slm))) - s.s.offset - s.s.drift).to_f32()).to_i32()
+            s.s.offset = -s.s.drift
+            if s.s.reservoir < 0 {
+                if !silence { avail += -s.s.reservoir / 64 }
+                s.s.reservoir = 0
+            }
+        }
+        bytes = fix_min(bytes, avail)
+        r.shrink(bytes.to_u64())
+    }
+
+    let bits = ((bytes * 8) << 3) - r.tell_frac() - 1
+    let anti: i32 = if short && lm >= 2 && bits >= (slm + 2) << 3 { 8 } else { 0 }
+    bits -= anti
+    let width = end - 1
+    if s.s.info.valid {
+        let least: i32 = if equiv < 32000 * ch { 13 } else if equiv < 48000 * ch { 16 } else if equiv < 60000 * ch { 18 } else if equiv < 80000 * ch { 19 } else { 20 }
+        width = fix_max(s.s.info.bandwidth, least).to_u64()
+    }
+    let a = enc_allocate(mut r, start, end, boosts.offsets, cap, trim, bits, chans, lm, s.s.intensity, dual, s.s.coded, width)
+    // `clt_compute_allocation` also stores the limit it coded.
+    s.s.intensity = a.intensity
+    if s.s.coded != 0 {
+        let least = if s.s.coded - 1 > a.coded { s.s.coded - 1 } else { a.coded }
+        s.s.coded = if s.s.coded + 1 < least { s.s.coded + 1 } else { least }
+    } else {
+        s.s.coded = a.coded
+    }
+    enc_fine_energy(mut r, mut s.s.energy, start, end, a.fine, chans)
+    k.shape.band = CeltBand { intensity: a.intensity, spread: s.s.spread.spread, seed: s.s.rng, no_inversion: false }
+    shape_all_bands(mut k.shape, mut r, start, end, chans, a, tf, short, ((bytes * 8) << 3) - anti, lm, s.complexity)
+    if anti > 0 { r.bits(if s.s.transients < 2 { 1 } else { 0 }, 1) }
+    enc_final_energy(mut r, mut s.s.energy, start, end, a, bytes * 8 - r.tell(), chans)
+
+    s.s.leftover = [0.0; 42]
+    for c in 0..chans {
+        for i in start..end {
+            let at = c * CELT_BANDS + i
+            s.s.leftover[at] = std.f32.max(-0.5, std.f32.min(0.5, s.s.energy.error[at]))
+        }
+    }
+    if silence { for i in 0..chans * CELT_BANDS { s.s.energy.old[i] = -28.0 } }
+    s.s.comb = comb
+    if s.chans == 2 && chans == 1 { for i in 0..CELT_BANDS { s.s.energy.old[CELT_BANDS + i] = s.s.energy.old[i] } }
+    s.s.transients = if short || disabled { s.s.transients + 1 } else { 0 }
+    for i in 0..CELT_BANDS {
+        if i >= start && i < end { continue }
+        s.s.energy.old[i] = 0.0
+        s.s.energy.old[CELT_BANDS + i] = 0.0
+    }
+    s.s.rng = r.s.rng
+    r.finish()
+    bytes.to_u64()
+}

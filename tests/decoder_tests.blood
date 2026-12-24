@@ -59,3 +59,20 @@ test "opus decoder writes float pcm" {
     assert nonzero
     assert decoder.conceal_float(mut scratch, 960, mut pcm) == 960
 }
+
+test "celt encoder frame round trips through decoder" {
+    let encoder = CeltEncoder.new(1)
+    let enc_scratch = CeltEncScratch.new()
+    let range = OpusRangeEnc.new(120)
+    let input = [0.0f32; 960]
+    for i in 0..input.len() { input[i] = 0.35 * (2.0 * 3.14159265 * 440.0 * i.to_f32() / 48000.0).sin() }
+    let bytes = encoder.frame(mut enc_scratch, mut range, input, 960, 120, 1, 0, 21)
+    assert bytes > 0
+    let payload = range.output()
+    let packet: Vec<u8> = [0xf8u8]
+    for byte in payload { packet.push(byte) }
+    let decoder = OpusDecoder.new(1)
+    let dec_scratch = OpusScratch.new()
+    let pcm = [0i16; 960]
+    assert decoder.decode(mut dec_scratch, packet, mut pcm) is .Some(960)
+}

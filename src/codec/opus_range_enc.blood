@@ -246,6 +246,12 @@ pub fn OpusRangeEnc.tell_frac(r: OpusRangeEnc) -> i32 {
 @overflow(wrap)
 pub fn OpusRangeEnc.done_bytes(r: OpusRangeEnc) -> u64 { r.s.offs }
 
+pub fn OpusRangeEnc.output(r: OpusRangeEnc) -> Vec<u8> {
+    let out: Vec<u8> = []
+    for i in 0..r.s.storage { out.push(r.buf[i]) }
+    out
+}
+
 /// Finishes the frame: the shortest tail that decodes to the same symbols, zeros in between, raw bits at the end.
 @overflow(wrap)
 pub fn OpusRangeEnc.finish(mut r: OpusRangeEnc) {
