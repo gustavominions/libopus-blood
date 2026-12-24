@@ -1,6 +1,6 @@
 namespace opus
 
-/// One Opus encoder per stream, with the mapping from input channels to coded channels.
+/// one encoder per stream, with input to coded channel mapping.
 pub struct OpusMultiEncoder {
     rate: u64
     channels: u64
@@ -55,7 +55,7 @@ pub fn OpusMultiDecoder.new(channels: u64, streams: u64, coupled: u64, mapping: 
     .Some(OpusMultiDecoder { channels, streams, coupled, mapping: mapping.to_vec(), decoders, scratch })
 }
 
-/// Encodes a packet with one frame in each stream. Longer Opus packets are rejected for now.
+/// encodes a packet for each stream.
 @overflow(wrap)
 pub fn OpusMultiEncoder.encode(mut e: OpusMultiEncoder, pcm: [i16]) -> Option<Vec<u8>> {
     if pcm.len() == 0 || pcm.len() % e.channels != 0 { return .None }
@@ -81,12 +81,16 @@ pub fn OpusMultiEncoder.encode(mut e: OpusMultiEncoder, pcm: [i16]) -> Option<Ve
             .None => return .None
             .Some(value) => value
         }
-        if parsed.count != 1 { return .None }
         if stream + 1 < e.streams {
-            let frame_size = parsed.size[0].to_u64()
-            out.push(packet[0] & 0xfc)
-            write_self_delimited_size(mut out, frame_size)
-            for byte in packet[parsed.offset..parsed.offset + frame_size] { out.push(byte) }
+            out.push((packet[0] & 0xfc) | 3)
+            out.push((0x80 | parsed.count).to_u8())
+            for i in 0..parsed.count { write_self_delimited_size(mut out, parsed.size[i].to_u64()) }
+            let frame_at = parsed.offset
+            for i in 0..parsed.count {
+                let frame_size = parsed.size[i].to_u64()
+                for byte in packet[frame_at..frame_at + frame_size] { out.push(byte) }
+                frame_at += frame_size
+            }
         } else {
             for byte in packet[..size] { out.push(byte) }
         }
@@ -94,7 +98,7 @@ pub fn OpusMultiEncoder.encode(mut e: OpusMultiEncoder, pcm: [i16]) -> Option<Ve
     .Some(out)
 }
 
-/// Decodes a one-frame-per-stream self-delimited packet and writes interleaved mapped PCM.
+/// decodes self-delimited streams into interleaved pcm.
 @overflow(wrap)
 pub fn OpusMultiDecoder.decode(mut d: OpusMultiDecoder, packet: [u8], mut pcm: [i16]) -> Option<u64> {
     if packet.len() == 0 { return .None }
@@ -104,21 +108,34 @@ pub fn OpusMultiDecoder.decode(mut d: OpusMultiDecoder, packet: [u8], mut pcm: [
     for stream in 0..d.streams {
         if at >= packet.len() { return .None }
         let toc = packet[at]
-        if toc & 3 != 0 { return .None }
-        let frame: [u8] = []
+        let raw = Vec.new<u8>()
         let next: u64 = 0
         if stream + 1 < d.streams {
-            let (size, header) = read_self_delimited_size(packet, at + 1)?
-            if size > 1275 || at + 1 + header + size > packet.len() { return .None }
-            frame = packet[at + 1 + header..at + 1 + header + size]
-            next = at + 1 + header + size
+            if toc & 3 != 3 || at + 1 >= packet.len() { return .None }
+            let control = packet[at + 1]
+            let count = (control & 63).to_u64()
+            if count == 0 || control & 0xc0 != 0x80 { return .None }
+            let sizes = Vec.new<u64>()
+            let pos = at + 2
+            for _ in 0..count {
+                let (size, header) = read_self_delimited_size(packet, pos)?
+                if size > 1275 { return .None }
+                sizes.push(size)
+                pos += header
+            }
+            let total: u64 = 0
+            for size in sizes { total += size }
+            if total > packet.len() - pos { return .None }
+            raw.push(toc)
+            raw.push((0x80 | count).to_u8())
+            for size in sizes[..count - 1] { write_opus_size(mut raw, size) }
+            for i in 0..total { raw.push(packet[pos + i]) }
+            next = pos + total
         } else {
-            frame = packet[at + 1..]
+            if at + 1 >= packet.len() { return .None }
+            for byte in packet[at..] { raw.push(byte) }
             next = packet.len()
         }
-        let raw = Vec.new<u8>()
-        raw.push(toc)
-        for byte in frame { raw.push(byte) }
         let count = 1u64
         let pcm_stream = [0i16; 11520]
         count = match d.decoders[stream].decode(mut d.scratch[stream], raw, mut pcm_stream) {
@@ -146,6 +163,16 @@ pub fn OpusMultiDecoder.decode(mut d: OpusMultiDecoder, packet: [u8], mut pcm: [
 
 @overflow(wrap)
 fn write_self_delimited_size(mut out: Vec<u8>, size: u64) {
+    if size < 252 {
+        out.push(size.to_u8())
+    } else {
+        out.push((252 + (size & 3)).to_u8())
+        out.push(((size - 252) / 4).to_u8())
+    }
+}
+
+@overflow(wrap)
+fn write_opus_size(mut out: Vec<u8>, size: u64) {
     if size < 252 {
         out.push(size.to_u8())
     } else {

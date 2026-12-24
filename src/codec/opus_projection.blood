@@ -324,4 +324,3 @@ fn projection_matrix(channels: u64) -> Option<Vec<i16>> {
     }
     .Some(out)
 }
-

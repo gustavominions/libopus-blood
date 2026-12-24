@@ -1,6 +1,6 @@
 namespace opus
 
-/// Nonstandard CELT mode at 48 kHz, with frame sizes from 2.5 to 20 ms.
+/// celt mode at 48 khz, with frame sizes from 2.5 to 20 ms.
 @derive(Copy)
 pub struct OpusCustomMode {
     frame_size: u64

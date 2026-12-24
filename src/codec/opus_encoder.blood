@@ -212,7 +212,7 @@ pub fn OpusEncoder.encode(mut e: OpusEncoder, mut k: OpusEncScratch, pcm: [i16],
     enc_packet(mut e, mut k, n, mut out)
 }
 
-/// Encodes interleaved float PCM; input is clipped to the normalized i16 range.
+/// encodes interleaved float pcm after clipping to the i16 range.
 @overflow(wrap)
 pub fn OpusEncoder.encode_float(mut e: OpusEncoder, mut k: OpusEncScratch, pcm: [f32], mut out: [u8]) -> Option<u64> {
     if pcm.len() > k.pcm16.len() { return .None }
