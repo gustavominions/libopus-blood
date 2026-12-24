@@ -12,6 +12,10 @@ test "opus multistream maps two mono streams" {
     assert multistream_roundtrip()
 }
 
+test "opus custom celt mode encodes raw frames" {
+    assert custom_roundtrip()
+}
+
 test "opus silk encoder interoperates with decoder" {
     assert roundtrip(16000, 1, .Voip, 320, 150.0)
 }
@@ -138,4 +142,28 @@ priv fn multistream_roundtrip() -> bool {
         if output[2 * i + 1] != 0 { right = true }
     }
     left && right
+}
+
+priv fn custom_roundtrip() -> bool {
+    let mode = match OpusCustomMode.new(960, 1) {
+        .None => return false
+        .Some(value) => value
+    }
+    let encoder = OpusCustomEncoder.new(mode)
+    let decoder = OpusCustomDecoder.new(mode)
+    let input = [0.0f32; 960]
+    for i in 0..input.len() { input[i] = 0.6 * (2.0 * 3.14159265 * 440.0 * i.to_f32() / 48000.0).sin() }
+    let packet = [0u8; 120]
+    let size = match encoder.encode(input, mut packet) {
+        .None => return false
+        .Some(value) => value
+    }
+    let output = [0.0f32; 960]
+    match decoder.decode(packet[..size], mut output) {
+        .None => return false
+        .Some(count) => if count != 960 { return false }
+    }
+    let nonzero = false
+    for sample in output { if sample != 0.0 { nonzero = true } }
+    nonzero
 }

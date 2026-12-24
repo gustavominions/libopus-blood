@@ -1,0 +1,62 @@
+namespace opus
+
+/// Nonstandard CELT mode at 48 kHz, with frame sizes from 2.5 to 20 ms.
+@derive(Copy)
+pub struct OpusCustomMode {
+    frame_size: u64
+    channels: u64
+}
+
+pub struct OpusCustomEncoder {
+    mode: OpusCustomMode
+    codec: CeltEncoder
+    scratch: CeltEncScratch
+}
+
+pub struct OpusCustomDecoder {
+    mode: OpusCustomMode
+    codec: CeltDecoder
+    scratch: CeltScratch
+}
+
+pub fn OpusCustomMode.new(frame_size: u64, channels: u64) -> Option<OpusCustomMode> {
+    if channels != 1 && channels != 2 { return .None }
+    match frame_size {
+        120 | 240 | 480 | 960 => .Some(OpusCustomMode { frame_size, channels })
+        _ => .None
+    }
+}
+
+pub fn OpusCustomEncoder.new(mode: OpusCustomMode) -> OpusCustomEncoder {
+    OpusCustomEncoder { mode, codec: CeltEncoder.new(mode.channels), scratch: CeltEncScratch.new() }
+}
+
+pub fn OpusCustomDecoder.new(mode: OpusCustomMode) -> OpusCustomDecoder {
+    OpusCustomDecoder { mode, codec: CeltDecoder.new(mode.channels), scratch: CeltScratch {} }
+}
+
+@overflow(wrap)
+pub fn OpusCustomEncoder.encode(mut e: OpusCustomEncoder, pcm: [f32], mut output: [u8]) -> Option<u64> {
+    if pcm.len() != e.mode.frame_size * e.mode.channels || output.len() == 0 { return .None }
+    let limit = if output.len() < 1275 { output.len() } else { 1275 }
+    let range = OpusRangeEnc.new(limit)
+    let bytes = e.codec.frame(mut e.scratch, mut range, pcm, e.mode.frame_size, limit, e.mode.channels, 0, 21)
+    let encoded = range.output()
+    for i in 0..bytes { output[i] = encoded[i] }
+    .Some(bytes)
+}
+
+@overflow(wrap)
+pub fn OpusCustomDecoder.decode(mut d: OpusCustomDecoder, packet: [u8], mut pcm: [f32]) -> Option<u64> {
+    let n = d.mode.frame_size
+    if packet.len() == 0 || pcm.len() < n * d.mode.channels { return .None }
+    let range = OpusRange.new(packet)
+    let left = [0.0f32; 960]
+    let right = [0.0f32; 960]
+    if !d.codec.frame(mut d.scratch, mut range, packet.len(), mut left[..n], mut right[..n], n, d.mode.channels, 0, 21) { return .None }
+    for i in 0..n {
+        pcm[i * d.mode.channels] = left[i]
+        if d.mode.channels == 2 { pcm[2 * i + 1] = right[i] }
+    }
+    .Some(n)
+}
