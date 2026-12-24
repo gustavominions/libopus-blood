@@ -1,0 +1,1010 @@
+/// Opus encoder: i16 in, packet out. RFC 6716, port of the floating-point `opus_encoder.c` from libopus 1.5.2.
+namespace opus
+
+/// What the stream is for; it moves the choice between SILK and CELT.
+@derive(Copy, Eq)
+pub enum OpusApplication {
+    /// Speech first: calls and conferences.
+    Voip
+    /// Faithful sound: music and mixed content.
+    Audio
+    /// CELT only, no look-ahead for SILK: 5 ms of delay instead of 6.5 ms.
+    LowDelay
+}
+
+/// A hint about the content; `Auto` lets the encoder decide for every frame.
+@derive(Copy, Eq)
+pub enum OpusSignal {
+    Auto
+    Voice
+    Music
+}
+
+@derive(Copy, Eq)
+pub enum OpusBandwidth {
+    Auto
+    /// Up to 4 kHz.
+    Narrow
+    /// Up to 6 kHz.
+    Medium
+    /// Up to 8 kHz.
+    Wide
+    /// Up to 12 kHz.
+    SuperWide
+    /// Up to 20 kHz.
+    Full
+}
+
+/// Bits per second picked by the encoder from the sample rate, frame size and channels.
+pub const OPUS_BITRATE_AUTO: i32 = 0
+/// As many as fit into the output slice.
+pub const OPUS_BITRATE_MAX: i32 = -1
+
+/// Settings; they may be changed between packets and take effect with the next one. Values out of range are clamped.
+@derive(Copy)
+pub struct OpusConfig {
+    /// Bits per second, 500 to 300000 per channel, or one of the `OPUS_BITRATE_` constants.
+    bitrate: i32 = 0
+    /// `false`: every packet has the same size.
+    vbr: bool = true
+    /// Keeps the average over a few frames close to the bitrate.
+    constrained: bool = true
+    /// 0 is the cheapest, 10 the best.
+    complexity: i32 = 9
+    signal: OpusSignal = .Auto
+    /// Forces the bandwidth.
+    bandwidth: OpusBandwidth = .Auto
+    max_bandwidth: OpusBandwidth = .Full
+    /// 1 or 2 forces the number of coded channels, 0 leaves it to the encoder.
+    channels: u64 = 0
+    /// Silence costs one byte per frame.
+    dtx: bool = false
+    /// Copies of important speech frames go into the next packet; needs `loss` above zero.
+    fec: bool = false
+    /// Expected packet loss, percent.
+    loss: i32 = 0
+}
+
+/// State of one stream.
+pub struct OpusEncoder {
+    config: OpusConfig = OpusConfig {}
+    application: OpusApplication
+    /// Input sample rate: 8000, 12000, 16000, 24000 or 48000.
+    rate: u64
+    /// Input channels, 1 or 2.
+    channels: u64
+    control: SilkEncControl = SilkEncControl {}
+    silk: SilkEncoder
+    celt: CeltEncoder
+    analysis: InfoState = InfoState {}
+    s: OpusEncState
+}
+
+priv struct OpusEncState {
+    stream_channels: u64
+    stereo_width: i32 = 16384
+    hp_smooth: i32 = 193536
+    hb_gain: f32 = 1.0
+    hp: [f32; 4] = [0.0; 4]
+    mode: OpusMode = .Hybrid
+    prev_mode: OpusMode = .None
+    prev_channels: u64 = 0
+    /// 0 narrow to 4 full.
+    bandwidth: i32 = 4
+    auto_bandwidth: i32 = 0
+    /// From the analysis; -1 when it knows nothing.
+    detected: i32 = -1
+    bandwidth_switch: bool = false
+    first: bool = true
+    width: OpusWidth = OpusWidth {}
+    /// The last 10 ms of input after the high-pass filter.
+    delay: [f32; 960] = [0.0; 960]
+    /// More frames of the same packet follow.
+    more: bool = false
+    /// Without activity, in half milliseconds.
+    idle: i32 = 0
+    peak_energy: f32 = 0.0
+    bitrate: i32 = 0
+    /// Probability of speech in percent; -1 when unknown.
+    voice: i32 = -1
+    range: u32 = 0
+}
+
+@derive(Copy)
+priv struct OpusWidth {
+    xx: f32 = 0.0
+    xy: f32 = 0.0
+    yy: f32 = 0.0
+    smooth: f32 = 0.0
+    top: f32 = 0.0
+}
+
+/// Scratch memory, one per thread of execution: nothing is kept in it between calls.
+pub struct OpusEncScratch {
+    input: [f32; 11520] = [0.0; 11520]
+    pcm: [f32; 6144] = [0.0; 6144]
+    /// Input of the 2.5 ms frame that warms up CELT.
+    warm: [f32; 240] = [0.0; 240]
+    pcm16: [i16; 5760] = [0; 5760]
+    range: OpusRangeEnc = OpusRangeEnc.new(1275)
+    redundant: OpusRangeEnc = OpusRangeEnc.new(257)
+    /// Frames of the packet, one after another.
+    frames: [u8; 7680] = [0; 7680]
+    sizes: [u64; 6] = [0; 6]
+    celt: CeltEncScratch = CeltEncScratch {}
+    silk: SilkEncScratch = SilkEncScratch {}
+    analysis: InfoScratch = InfoScratch {}
+}
+
+/// Everything one frame needs to know from the packet.
+@derive(Copy)
+priv struct OpusEncJob {
+    limit: i32
+    redundancy: bool
+    celt_to_silk: bool
+    prefill: i32
+    equiv: i32
+    to_celt: bool
+    silent: bool
+}
+
+pub fn OpusEncScratch.new() -> OpusEncScratch { OpusEncScratch {} }
+
+/// New encoder; `None` means the rate is not 8000, 12000, 16000, 24000 or 48000 Hz or `channels` is not 1 or 2.
+pub fn OpusEncoder.new(rate: u64, channels: u64, application: OpusApplication) -> Option<OpusEncoder> {
+    if channels != 1 && channels != 2 { return .None }
+    match rate {
+        8000 | 12000 | 16000 | 24000 | 48000 => {}
+        _ => return .None
+    }
+    let e = OpusEncoder {
+        application
+        rate
+        channels
+        silk: SilkEncoder.new()
+        celt: CeltEncoder.new(channels)
+        s: OpusEncState { stream_channels: channels }
+    }
+    e.celt.upsample = 48000 / rate
+    .Some(e)
+}
+
+/// Range encoder state after the last packet; a decoder must end up with the same value.
+pub fn OpusEncoder.final_range(e: OpusEncoder) -> u32 { e.s.range }
+
+/// Input samples per channel at the encoder's rate by which the decoded sound lags behind.
+pub fn OpusEncoder.lookahead(e: OpusEncoder) -> u64 { e.rate / 400 + if e.application == .LowDelay { 0 } else { e.rate / 250 } }
+
+/// Encodes one packet. `pcm` is interleaved and its length sets the packet duration: 2.5, 5, 10, 20, 40, 60, 80, 100 or 120 ms.
+/// Returns the size of the packet written to `out`; one byte is a silent frame that need not be sent. `None`: the duration is wrong or `out` is too short.
+/// 1276 bytes are enough for a packet of up to 20 ms, `OPUS_MAX_PACKET` for any.
+@overflow(wrap)
+pub fn OpusEncoder.encode(mut e: OpusEncoder, mut k: OpusEncScratch, pcm: [i16], mut out: [u8]) -> Option<u64> {
+    let n = pcm.len() / e.channels
+    if n * e.channels != pcm.len() || out.len() == 0 { return .None }
+    let units = n * 400 / e.rate
+    if units * e.rate != n * 400 { return .None }
+    match units {
+        1 | 2 | 4 | 8 | 16 | 24 | 32 | 40 | 48 => {}
+        _ => return .None
+    }
+    for i in 0..pcm.len() { k.input[i] = pcm[i].to_f32() * (1.0 / 32768.0) }
+    enc_packet(mut e, mut k, n, mut out)
+}
+
+/// The largest packet the encoder writes.
+pub const OPUS_MAX_PACKET: u64 = 7664
+
+priv fn enc_bandwidth(b: OpusBandwidth, auto: i32) -> i32 {
+    match b {
+        .Auto => auto
+        .Narrow => 0
+        .Medium => 1
+        .Wide => 2
+        .SuperWide => 3
+        .Full => 4
+    }
+}
+
+/// First byte of a packet, RFC 6716 §3.1. `units` is the frame duration in 2.5 ms.
+@overflow(wrap)
+priv fn enc_toc(mode: OpusMode, units: u64, bandwidth: i32, channels: u64) -> u8 {
+    let period: i32 = match units { 1 => 0, 2 => 1, 4 => 2, 8 => 3, 16 => 4, _ => 5 }
+    let toc = match mode {
+        .Celt => 0x80 | (fix_max(0, bandwidth - 1) << 5) | (period << 3)
+        .Hybrid => 0x60 | ((bandwidth - 3) << 4) | ((period - 2) << 3)
+        _ => (bandwidth << 5) | ((period - 2) << 3)
+    }
+    (if channels == 2 { toc | 4 } else { toc }).to_u8()
+}
+
+/// Writes frames into a packet. With `pad` the packet takes exactly `limit` bytes.
+@overflow(wrap)
+priv fn enc_pack(toc: u8, frames: [u8], sizes: [u64], limit: u64, pad: bool, mut out: [u8]) -> Option<u64> {
+    let count = sizes.len()
+    let body: u64 = 0
+    let same = true
+    for s in sizes {
+        body += s
+        if s != sizes[0] { same = false }
+    }
+    let at: u64 = 1
+    let total = body + 1
+    if count == 2 && !same { total += if sizes[0] >= 252 { 2 } else { 1 } }
+    if count <= 2 && (!pad || total >= limit) {
+        if total > limit { return .None }
+        out[0] = toc | if count == 1 { 0 } else if same { 1 } else { 2 }
+        if count == 2 && !same { enc_write_size(sizes[0], mut out, mut at) }
+        opus_copy_bytes(mut out[at..], frames[..body])
+        return .Some(total)
+    }
+    total = body + 2
+    if !same { for s in sizes[..count - 1] { total += if s >= 252 { 2 } else { 1 } } }
+    if total > limit { return .None }
+    let spare = if pad { limit - total } else { 0 }
+    out[0] = toc | 3
+    out[1] = count.to_u8() | if same { 0 } else { 0x80 } | if spare > 0 { 0x40 } else { 0 }
+    at = 2
+    if spare > 0 {
+        for _ in 0..(spare - 1) / 255 {
+            out[at] = 255
+            at += 1
+        }
+        out[at] = ((spare - 1) % 255).to_u8()
+        at += 1
+    }
+    if !same { for s in sizes[..count - 1] { enc_write_size(s, mut out, mut at) } }
+    opus_copy_bytes(mut out[at..], frames[..body])
+    at += body
+    for i in at..total + spare { out[i] = 0 }
+    .Some(total + spare)
+}
+
+@overflow(wrap)
+priv fn enc_write_size(n: u64, mut out: [u8], mut at: u64) {
+    if n < 252 {
+        out[at] = n.to_u8()
+        at += 1
+        return
+    }
+    out[at] = (252 + (n & 3)).to_u8()
+    out[at + 1] = ((n - 252 - (n & 3)) >> 2).to_u8()
+    at += 2
+}
+
+priv fn opus_copy_bytes(mut out: [u8], x: [u8]) { for i in 0..x.len() { out[i] = x[i] } }
+
+/// High-pass filter for speech with the cutoff that follows the pitch.
+@overflow(wrap)
+priv fn enc_high_pass(x: [f32], mut y: [f32], cutoff: i32, mut mem: [f32; 4], chans: u64, rate: u64) {
+    let scale: f32 = 1.0 / 268435456.0
+    let fc = fix_mulbb(2471, cutoff) / (rate / 1000).to_i32()
+    let r = 268435456 - 471 * fc
+    let r22 = r >> 6
+    let a0 = fix_mulww(r22, fix_mulww(fc, fc) - 8388608).to_f32() * scale
+    let a1 = fix_mulww(r22, r22).to_f32() * scale
+    let b0 = r.to_f32() * scale
+    let b1 = (-r * 2).to_f32() * scale
+    for c in 0..chans {
+        let s0 = mem[2 * c]
+        let s1 = mem[2 * c + 1]
+        let i = c
+        while i < x.len() {
+            let v = x[i]
+            let o = s0 + b0 * v
+            s0 = s1 - o * a0 + b1 * v
+            s1 = b0 * v - o * a1 + 1.0e-30
+            y[i] = o
+            i += chans
+        }
+        mem[2 * c] = s0
+        mem[2 * c + 1] = s1
+    }
+}
+
+/// Removes the constant component: everything below 3 Hz.
+@overflow(wrap)
+priv fn enc_no_dc(x: [f32], mut y: [f32], mut mem: [f32; 4], chans: u64, rate: u64) {
+    let a: f32 = 18.9 / rate.to_f32()
+    let b = 1.0 - a
+    for c in 0..chans {
+        let m = mem[2 * c]
+        let i = c
+        while i < x.len() {
+            let v = x[i]
+            y[i] = v - m
+            m = a * v + 1.0e-30 + b * m
+            i += chans
+        }
+        mem[2 * c] = m
+    }
+}
+
+/// Weight of the new gain at sample `i` of a 2.5 ms crossfade.
+@inline(always)
+@overflow(wrap)
+priv fn enc_fade(i: u64, step: u64) -> f32 { CELT_WINDOW120[i * step] * CELT_WINDOW120[i * step] }
+
+@overflow(wrap)
+priv fn enc_gain_fade(mut x: [f32], g1: f32, g2: f32, chans: u64, rate: u64) {
+    let step = 48000 / rate
+    let overlap = 120 / step
+    for i in 0..x.len() / chans {
+        let w = if i < overlap { enc_fade(i, step) } else { 1.0 }
+        let g = w * g2 + (1.0 - w) * g1
+        for c in i * chans..(i + 1) * chans { x[c] *= g }
+    }
+}
+
+/// Narrows the stereo image: 0 is mono.
+@overflow(wrap)
+priv fn enc_stereo_fade(mut x: [f32], g1: f32, g2: f32, rate: u64) {
+    let step = 48000 / rate
+    let overlap = 120 / step
+    for i in 0..x.len() / 2 {
+        let w = if i < overlap { enc_fade(i, step) } else { 1.0 }
+        let g = w * (1.0 - g2) + (1.0 - w) * (1.0 - g1)
+        let diff = g * 0.5 * (x[2 * i] - x[2 * i + 1])
+        x[2 * i] -= diff
+        x[2 * i + 1] += diff
+    }
+}
+
+/// How far the signal is from mono, 0 to 1.
+@overflow(wrap)
+priv fn enc_stereo_width(mut w: OpusWidth, x: [f32], frames: u64) -> f32 {
+    let alpha = 1.0 - 25.0 / (if frames > 50 { frames } else { 50 }).to_f32()
+    let xx: f32 = 0.0
+    let xy: f32 = 0.0
+    let yy: f32 = 0.0
+    let n = x.len() / 8 * 8
+    let i: u64 = 0
+    while i < n {
+        let a: f32 = 0.0
+        let b: f32 = 0.0
+        let c: f32 = 0.0
+        for j in 0..4u64 {
+            let l = x[i + 2 * j]
+            let r = x[i + 2 * j + 1]
+            a += l * l
+            b += l * r
+            c += r * r
+        }
+        xx += a
+        xy += b
+        yy += c
+        i += 8
+    }
+    w.xx = std.f32.max(0.0, w.xx + alpha * (xx - w.xx))
+    w.xy = std.f32.max(0.0, w.xy + alpha * (xy - w.xy))
+    w.yy = std.f32.max(0.0, w.yy + alpha * (yy - w.yy))
+    if std.f32.max(w.xx, w.yy) > 8.0e-4 {
+        let l = w.xx.sqrt()
+        let r = w.yy.sqrt()
+        let l4 = l.sqrt()
+        let r4 = r.sqrt()
+        w.xy = std.f32.min(w.xy, l * r)
+        let corr = w.xy / (1.0e-15 + l * r)
+        let diff = (l4 - r4).abs() / (1.0e-15 + l4 + r4)
+        let width = std.f32.max(0.0, 1.0 - corr * corr).sqrt() * diff
+        w.smooth += (width - w.smooth) / frames.to_f32()
+        w.top = std.f32.max(w.top - 0.02 / frames.to_f32(), w.smooth)
+    }
+    std.f32.min(1.0, 20.0 * w.top)
+}
+
+/// The bitrate that a 20 ms variable-bitrate stream at full complexity would need for the same quality.
+@overflow(wrap)
+priv fn enc_equiv_rate(rate: i32, chans: u64, frames: i32, c: OpusConfig, mode: OpusMode) -> i32 {
+    let v = rate
+    if frames > 50 { v -= (40 * chans.to_i32() + 20) * (frames - 50) }
+    if !c.vbr { v -= v / 12 }
+    v = v * (90 + c.complexity) / 100
+    match mode {
+        .Silk | .Hybrid => {
+            if c.complexity < 2 { v = v * 4 / 5 }
+            v -= v * c.loss / (6 * c.loss + 10)
+        }
+        .Celt => if c.complexity < 5 { v = v * 9 / 10 }
+        .None => v -= v * c.loss / (12 * c.loss + 20)
+    }
+    v
+}
+
+priv const ENC_FEC_RATE: [i32; 5] = [12000, 14000, 16000, 20000, 22000]
+
+/// Whether the packet carries copies of the previous frames; may lower the bandwidth to make room.
+@overflow(wrap)
+priv fn enc_decide_fec(c: OpusConfig, last: bool, mode: OpusMode, mut bandwidth: i32, rate: i32) -> bool {
+    if !c.fec || c.loss == 0 || mode == .Celt { return false }
+    let b = bandwidth
+    loop {
+        let least = ENC_FEC_RATE[b.to_u64()] + if last { -1000 } else { 1000 }
+        least = fix_mulwb(least * (125 - fix_min(c.loss, 25)), 655)
+        if rate > least {
+            bandwidth = b
+            return true
+        }
+        if c.loss <= 5 { return false }
+        if b == 0 { return false }
+        b -= 1
+    }
+}
+
+priv const ENC_HYBRID_RATE: [i32; 35] = [
+    0, 0, 0, 0, 0, 12000, 10000, 10000, 11000, 11000, 16000, 13500, 13500, 15000, 15000, 20000, 16000, 16000, 18000, 18000,
+    24000, 18000, 18000, 21000, 21000, 32000, 22000, 22000, 28000, 28000, 64000, 38000, 38000, 50000, 50000,
+]
+
+/// The share of SILK in a hybrid frame.
+@overflow(wrap)
+priv fn enc_hybrid_rate(total: i32, bandwidth: i32, long: bool, vbr: bool, fec: bool, chans: u64) -> i32 {
+    let rate = total / chans.to_i32()
+    let column: u64 = 1 + if long { 1 } else { 0 } + if fec { 2 } else { 0 }
+    let i: u64 = 1
+    while i < 7 && ENC_HYBRID_RATE[5 * i] <= rate { i += 1 }
+    let x0 = ENC_HYBRID_RATE[5 * i - 5]
+    let lo = ENC_HYBRID_RATE[5 * i - 5 + column]
+    let out = lo + (rate - x0) / 2
+    if i < 7 {
+        let x1 = ENC_HYBRID_RATE[5 * i]
+        out = (lo * (x1 - rate) + ENC_HYBRID_RATE[5 * i + column] * (rate - x0)) / (x1 - x0)
+    }
+    if !vbr { out += 100 }
+    if bandwidth == 3 { out += 300 }
+    out *= chans.to_i32()
+    if chans == 2 && rate >= 12000 { out -= 1000 }
+    out
+}
+
+/// Bytes for the 5 ms CELT frame that hides a mode switch; 0 when there is no room.
+@overflow(wrap)
+priv fn enc_redundancy_bytes(limit: i32, bitrate: i32, frames: i32, chans: u64) -> i32 {
+    let base = 40 * chans.to_i32() + 20
+    let rate = 3 * (bitrate + base * (200 - frames)) / 2
+    let room = ((limit * 8 - 2 * base) * 240 / (240 + 48000 / frames) + base) / 8
+    let bytes = fix_min(rate / 1600, room)
+    if bytes > 4 + 8 * chans.to_i32() { fix_min(257, bytes) } else { 0 }
+}
+
+/// Whether a frame without activity is dropped: from 200 ms of silence, with an update every 400 ms.
+@overflow(wrap)
+priv fn enc_dtx(active: bool, mut idle: i32, half_ms: i32) -> bool {
+    if active {
+        idle = 0
+        return false
+    }
+    idle += half_ms
+    if idle > 400 {
+        if idle <= 1200 { return true }
+        idle = 400
+    }
+    false
+}
+
+@overflow(wrap)
+priv fn enc_mean_energy(x: [f32]) -> f32 {
+    let sum: f32 = 0.0
+    for v in x { sum += v * v }
+    sum / x.len().to_f32()
+}
+
+@overflow(wrap)
+priv fn enc_packet(mut e: OpusEncoder, mut k: OpusEncScratch, n: u64, mut out: [u8]) -> Option<u64> {
+    let c = e.config
+    c.complexity = fix_limit(c.complexity, 0, 10)
+    c.loss = fix_limit(c.loss, 0, 100)
+    if c.bitrate > 0 { c.bitrate = fix_limit(c.bitrate, 500, 300000 * e.channels.to_i32()) }
+    if c.channels > e.channels { c.channels = 0 }
+    e.config = c
+    let chans = e.channels
+    let rate = e.rate.to_i32()
+    let size = n.to_i32()
+    let limit: i32 = if out.len() < 1276 { out.len().to_i32() } else { 1276 }
+    e.s.range = 0
+    if limit == 1 && rate == size * 10 { return .None }
+    let frames = rate / size
+
+    let info = OpusInfo {}
+    let silent = false
+    let read_pos = e.analysis.read_pos
+    let read_part = e.analysis.read_part
+    let analysed = c.complexity >= 7 && rate >= 16000
+    if analysed {
+        silent = enc_silent(k.input[..n * chans])
+        info_run(mut e.analysis, mut k.analysis, k.input[..n * chans], chans, e.rate)
+        info = info_get(mut e.analysis, n, e.rate)
+        if !silent && info.speech > 0.1 {
+            e.s.peak_energy = std.f32.max(0.999 * e.s.peak_energy, enc_mean_energy(k.input[..n * chans]))
+        }
+    } else if e.analysis.started {
+        e.analysis = InfoState {}
+    }
+    if !silent { e.s.voice = -1 }
+    e.s.detected = -1
+    if info.valid {
+        if c.signal == .Auto {
+            let p = match e.s.prev_mode { .None => info.music, .Celt => info.music_max, _ => info.music_min }
+            e.s.voice = (0.5 + 100.0 * (1.0 - p)).floor().to_i32()
+        }
+        e.s.detected = if info.bandwidth <= 12 { 0 } else if info.bandwidth <= 14 { 1 } else if info.bandwidth <= 16 { 2 } else if info.bandwidth <= 18 { 3 } else { 4 }
+    }
+    let width: f32 = 0.0
+    if chans == 2 && c.channels != 1 { width = enc_stereo_width(mut e.s.width, k.input[..2 * n], frames.to_u64()) }
+
+    e.s.bitrate = match c.bitrate {
+        0 => 60 * rate / size + rate * chans.to_i32()
+        -1 => (limit.to_i64() * 8 * rate.to_i64() / size.to_i64()).to_i32()
+        _ => if c.bitrate < 0 { 60 * rate / size + rate * chans.to_i32() } else { c.bitrate }
+    }
+    let cbr: i32 = -1
+    if !c.vbr {
+        let twelfth = 12 * rate / size
+        cbr = fix_min((12 * e.s.bitrate / 8 + twelfth / 2) / twelfth, limit)
+        e.s.bitrate = cbr * twelfth * 8 / 12
+        limit = fix_max(1, cbr)
+    }
+    if limit < 3 || e.s.bitrate < 3 * frames * 8 || (frames < 50 && (limit * frames < 300 || e.s.bitrate < 2400)) {
+        return enc_empty(e, frames, limit, mut out)
+    }
+
+    let equiv = enc_equiv_rate(e.s.bitrate, chans, frames, c, .None)
+    let voice = match c.signal {
+        .Voice => 127
+        .Music => 0
+        .Auto => if e.s.voice >= 0 {
+            let v = (e.s.voice * 327) >> 8
+            if e.application == .Audio { fix_min(v, 115) } else { v }
+        } else if e.application == .Voip { 115 } else { 48 }
+    }
+    if c.channels != 0 && chans == 2 {
+        e.s.stream_channels = c.channels
+    } else if chans == 2 {
+        let threshold = 17000 + ((voice * voice * 2000) >> 14) + if e.s.stream_channels == 2 { -1000 } else { 1000 }
+        e.s.stream_channels = if equiv > threshold { 2 } else { 1 }
+    } else {
+        e.s.stream_channels = 1
+    }
+    equiv = enc_equiv_rate(e.s.bitrate, e.s.stream_channels, frames, c, .None)
+    e.control.dtx = c.dtx && !(info.valid || silent)
+
+    e.s.mode = enc_choose_mode(e, voice, width, equiv, frames, limit, size)
+    let redundancy = false
+    let celt_to_silk = false
+    let to_celt = false
+    if e.s.prev_mode != .None && (e.s.mode == .Celt) != (e.s.prev_mode == .Celt) {
+        redundancy = true
+        celt_to_silk = e.s.mode != .Celt
+        if !celt_to_silk {
+            if size >= rate / 100 {
+                // The last frame of the old mode carries the first one of CELT.
+                e.s.mode = e.s.prev_mode
+                to_celt = true
+            } else {
+                redundancy = false
+            }
+        }
+    }
+    if e.s.stream_channels == 1 && e.s.prev_channels == 2 && !e.control.to_mono && e.s.mode != .Celt && e.s.prev_mode != .Celt {
+        e.control.to_mono = true
+        e.s.stream_channels = 2
+    } else {
+        e.control.to_mono = false
+    }
+    equiv = enc_equiv_rate(e.s.bitrate, e.s.stream_channels, frames, c, e.s.mode)
+    let prefill: i32 = 0
+    if e.s.mode != .Celt && e.s.prev_mode == .Celt {
+        e.silk = SilkEncoder.new()
+        prefill = 1
+    }
+    enc_choose_bandwidth(mut e, voice, equiv, frames * limit * 8)
+    e.control.lbrr = enc_decide_fec(c, e.control.lbrr, e.s.mode, mut e.s.bandwidth, equiv)
+    if e.s.mode == .Celt && e.s.bandwidth == 1 { e.s.bandwidth = 2 }
+    if e.s.mode == .Silk && e.s.bandwidth > 2 { e.s.mode = .Hybrid }
+    if e.s.mode == .Hybrid && e.s.bandwidth <= 2 { e.s.mode = .Silk }
+
+    let job = OpusEncJob { limit, redundancy, celt_to_silk, prefill, equiv, to_celt, silent }
+    let fiftieth = rate / 50
+    if !((size > fiftieth && e.s.mode != .Silk) || size > 3 * fiftieth) {
+        let toc: u8 = 0
+        let used = enc_frame(mut e, mut k, 0, n, job, info, mut toc, 0)
+        k.sizes[0] = used
+        if used == 0 {
+            out[0] = toc
+            return .Some(1)
+        }
+        return enc_pack(toc, k.frames, k.sizes[..1], limit.to_u64(), !c.vbr, mut out)
+    }
+
+    let part = fiftieth
+    if e.s.mode == .Silk {
+        if size == 4 * fiftieth { part = 2 * fiftieth }
+        if size == 6 * fiftieth { part = 3 * fiftieth }
+    }
+    let count = size / part
+    if analysed {
+        e.analysis.read_pos = read_pos
+        e.analysis.read_part = read_part
+    }
+    let header: i32 = if count == 2 { 3 } else { 2 + (count - 1) * 2 }
+    let room = if out.len() < 7664 { out.len().to_i32() } else { 7664 }
+    if !c.vbr && c.bitrate != OPUS_BITRATE_MAX { room = fix_min(cbr, room) }
+    let sum = count + room - header
+    let to_mono = e.control.to_mono
+    let forced = e.config.channels
+    if to_mono { forced = 1 } else { e.s.prev_channels = e.s.stream_channels }
+    let at: u64 = 0
+    let quiet: i32 = 0
+    let toc: u8 = 0
+    for i in 0..count {
+        e.control.to_mono = false
+        e.s.more = i < count - 1
+        let j = job
+        j.to_celt = to_celt && i == count - 1
+        j.redundancy = redundancy && (j.to_celt || (!to_celt && i == 0))
+        j.limit = fix_min(3 * e.s.bitrate / (24 * rate / part), sum / count)
+        j.limit = fix_min(sum - at.to_i32() - i, j.limit)
+        if analysed { info = info_get(mut e.analysis, part.to_u64(), e.rate) }
+        let used = enc_frame(mut e, mut k, i.to_u64() * part.to_u64() * chans, part.to_u64(), j, info, mut toc, at)
+        k.sizes[i.to_u64()] = used
+        if used == 0 { quiet += 1 }
+        at += used
+    }
+    e.s.more = false
+    e.config.channels = forced
+    e.control.to_mono = to_mono
+    enc_pack(toc, k.frames, k.sizes[..count.to_u64()], room.to_u64(), !c.vbr && quiet != count, mut out)
+}
+
+@overflow(wrap)
+priv fn enc_silent(x: [f32]) -> bool {
+    for v in x { if v.abs() > 1.0 / 65536.0 { return false } }
+    true
+}
+
+/// A packet without audio for bitrates that leave no room for it.
+@overflow(wrap)
+priv fn enc_empty(e: OpusEncoder, frames: i32, limit: i32, mut out: [u8]) -> Option<u64> {
+    let mode = e.s.mode
+    if frames > 100 { mode = .Celt }
+    let units = (400 / frames).to_u64()
+    let count: u64 = 1
+    if units == 16 && mode != .Silk {
+        units = 8
+        count = 2
+    }
+    if frames <= 16 {
+        if out.len() == 1 || (mode == .Silk && frames != 10) {
+            mode = .Silk
+            count = if frames <= 12 { 2 } else { 1 }
+            units = if frames == 12 { 16 } else { 24 }
+        } else {
+            count = (50 / frames).to_u64()
+            units = 8
+        }
+    }
+    let b = e.s.bandwidth
+    if mode == .Silk { b = fix_min(b, 2) }
+    if mode == .Celt && b == 1 { b = 0 }
+    if mode == .Hybrid { b = fix_max(b, 3) }
+    let none: [u8] = []
+    let sizes = [0u64; 6]
+    let toc = enc_toc(mode, units, b, e.s.stream_channels)
+    let room = fix_max(limit, if count <= 2 { 1 } else { 2 }).to_u64()
+    if room > out.len() { return .None }
+    enc_pack(toc, none, sizes[..count], room, !e.config.vbr, mut out)
+}
+
+@overflow(wrap)
+priv fn enc_choose_mode(e: OpusEncoder, voice: i32, width: f32, equiv: i32, frames: i32, limit: i32, size: i32) -> OpusMode {
+    if e.application == .LowDelay || size < e.rate.to_i32() / 100 { return .Celt }
+    let speech = ((1.0 - width) * 64000.0 + width * 44000.0).to_i32()
+    let threshold = 10000 + ((voice * voice * (speech - 10000)) >> 14)
+    if e.application == .Voip { threshold += 8000 }
+    if e.s.prev_mode == .Celt { threshold -= 4000 } else if e.s.prev_mode != .None { threshold += 4000 }
+    let mode: OpusMode = if equiv >= threshold { .Celt } else { .Silk }
+    if e.config.fec && e.config.loss > (128 - voice) >> 4 { mode = .Silk }
+    if e.control.dtx && voice > 100 { mode = .Silk }
+    if limit < (if frames > 50 { 9000 } else { 6000 }) * size / (e.rate.to_i32() * 8) { mode = .Celt }
+    mode
+}
+
+priv const ENC_BANDWIDTH_VOICE: [i32; 4] = [9000, 9000, 13500, 14000]
+priv const ENC_BANDWIDTH_MUSIC: [i32; 4] = [9000, 9000, 11000, 12000]
+priv const ENC_BANDWIDTH_SLACK: [i32; 4] = [700, 700, 1000, 2000]
+
+@overflow(wrap)
+priv fn enc_choose_bandwidth(mut e: OpusEncoder, voice: i32, equiv: i32, most: i32) {
+    let c = e.config
+    if e.s.mode == .Celt || e.s.first || e.control.allow_switch {
+        let b: i32 = 4
+        while b > 0 {
+            let i = (b - 1).to_u64()
+            let least = ENC_BANDWIDTH_MUSIC[i] + ((voice * voice * (ENC_BANDWIDTH_VOICE[i] - ENC_BANDWIDTH_MUSIC[i])) >> 14)
+            if !e.s.first { least += if e.s.auto_bandwidth >= b { -ENC_BANDWIDTH_SLACK[i] } else { ENC_BANDWIDTH_SLACK[i] } }
+            if equiv >= least { break }
+            b -= 1
+        }
+        if b == 1 { b = 2 }
+        e.s.bandwidth = b
+        e.s.auto_bandwidth = b
+        // SILK gets to wideband first and only then adds CELT on top.
+        if !e.s.first && e.s.mode != .Celt && !e.control.wide_without_filter && b > 2 { e.s.bandwidth = 2 }
+    }
+    let b = enc_bandwidth(c.bandwidth, fix_min(e.s.bandwidth, enc_bandwidth(c.max_bandwidth, 4)))
+    if e.s.mode != .Celt && most < 15000 { b = fix_min(b, 2) }
+    b = fix_min(b, match e.rate { 8000 => 0, 12000 => 1, 16000 => 2, 24000 => 3, _ => 4 })
+    if e.s.detected >= 0 && c.bandwidth == .Auto {
+        let ch = e.s.stream_channels.to_i32()
+        let celt = e.s.mode == .Celt
+        let least = if equiv <= 18000 * ch && celt { 0 } else if equiv <= 24000 * ch && celt { 1 } else if equiv <= 30000 * ch { 2 } else if equiv <= 44000 * ch { 3 } else { 4 }
+        b = fix_min(b, fix_max(e.s.detected, least))
+    }
+    e.s.bandwidth = b
+}
+
+/// Encodes one frame of `n` samples from `k.input[from..]` and appends it to `k.frames` at `to`. Returns its size without the header; 0 is a silent frame.
+@overflow(wrap)
+priv fn enc_frame(
+    mut e: OpusEncoder,
+    mut k: OpusEncScratch,
+    from: u64,
+    n: u64,
+    j: OpusEncJob,
+    info: OpusInfo,
+    mut toc: u8,
+    to: u64,
+) -> u64 {
+    let chans = e.channels
+    let rate = e.rate
+    let size = n.to_i32()
+    let frames = rate.to_i32() / size
+    let units = n * 400 / rate
+    let vbr = e.config.vbr
+    let bandwidth = e.s.bandwidth
+    let ahead = if e.application == .LowDelay { 0 } else { rate / 250 }
+    let kept = rate / 100
+    let quarter = rate / 400
+    e.s.range = 0
+
+    let active: i32 = -1
+    if j.silent {
+        active = 0
+    } else if info.valid {
+        active = if info.speech >= 0.1 { 1 } else { 0 }
+        if active == 0 && e.s.peak_energy < 316.23 * enc_mean_energy(k.input[from..from + n * chans]) { active = 1 }
+    }
+    let redundancy = j.redundancy
+    let celt_to_silk = j.celt_to_silk
+    let prefill = j.prefill
+    if e.s.bandwidth_switch {
+        redundancy = true
+        celt_to_silk = true
+        e.s.bandwidth_switch = false
+        prefill = 2
+    }
+    if e.s.mode == .Celt { redundancy = false }
+    let extra: i32 = 0
+    if redundancy {
+        extra = enc_redundancy_bytes(j.limit, e.s.bitrate, frames, e.s.stream_channels)
+        redundancy = extra != 0
+    }
+    let target = fix_min(j.limit - extra, (e.s.bitrate.to_i64() * size.to_i64() / (rate.to_i64() * 8)).to_i32()) - 1
+    let room = j.limit - 1
+    k.range.start(room.to_u64())
+
+    opus_copy(mut k.pcm[..ahead * chans], e.s.delay[(kept - ahead) * chans..kept * chans])
+    let smooth = if e.s.mode == .Celt { 193536 } else { e.silk.cutoff() }
+    e.s.hp_smooth = fix_mlawb(e.s.hp_smooth, smooth - e.s.hp_smooth, 983)
+    let new = ahead * chans
+    let end = new + n * chans
+    if e.application == .Voip {
+        enc_high_pass(k.input[from..from + n * chans], mut k.pcm[new..end], fix_log2lin(e.s.hp_smooth >> 8), mut e.s.hp, chans, rate)
+    } else {
+        enc_no_dc(k.input[from..from + n * chans], mut k.pcm[new..end], mut e.s.hp, chans, rate)
+    }
+
+    let gain: f32 = 1.0
+    if e.s.mode != .Celt {
+        gain = enc_silk_control(mut e, 8 * target * frames, j.limit, size, redundancy, extra)
+        if prefill != 0 {
+            // SILK starts from the last 10 ms, faded in.
+            let lead = (kept - rate / 250 - quarter) * chans
+            enc_gain_fade(mut e.s.delay[lead..lead + quarter * chans], 0.0, 1.0, chans, rate)
+            opus_zero(mut e.s.delay[..lead])
+            for i in 0..kept * chans { k.pcm16[i] = opus_to_i16(e.s.delay[i]).to_i16() }
+            e.silk.encode(mut e.control, mut k.silk, k.pcm16[..kept * chans], mut k.redundant, prefill, active)
+            e.control.can_switch = false
+        }
+        for i in 0..n * chans { k.pcm16[i] = opus_to_i16(k.pcm[new + i]).to_i16() }
+        let used = e.silk.encode(mut e.control, mut k.silk, k.pcm16[..n * chans], mut k.range, 0, active)
+        if e.s.mode == .Silk { bandwidth = match e.control.khz { 8 => 0, 12 => 1, _ => 2 } }
+        e.control.can_switch = e.control.switch_ready && !e.s.more
+        toc = enc_toc(e.s.mode, units, bandwidth, e.s.stream_channels)
+        if used == 0 { return 0 }
+        if e.control.can_switch {
+            extra = enc_redundancy_bytes(j.limit, e.s.bitrate, frames, e.s.stream_channels)
+            redundancy = extra != 0
+            celt_to_silk = false
+            e.s.bandwidth_switch = true
+        }
+    }
+    toc = enc_toc(e.s.mode, units, bandwidth, e.s.stream_channels)
+    let bands: u64 = match bandwidth { 0 => 13, 1 | 2 => 17, 3 => 19, _ => 21 }
+    e.celt.complexity = e.config.complexity
+    e.celt.loss = e.config.loss
+    e.celt.bitrate = CELT_NO_LIMIT
+    e.celt.prediction = 2
+    let start: u64 = if e.s.mode == .Celt { 0 } else { 17 }
+
+    let changed = e.s.mode != .Silk && e.s.mode != e.s.prev_mode && e.s.prev_mode != .None
+    if changed {
+        let first = (kept - ahead - quarter) * chans
+        opus_copy(mut k.warm[..quarter * chans], e.s.delay[first..first + quarter * chans])
+    }
+    let filled = (n + ahead) * chans
+    if kept * chans > filled {
+        let keep = kept * chans - filled
+        for i in 0..keep { e.s.delay[i] = e.s.delay[i + n * chans] }
+        opus_copy(mut e.s.delay[keep..kept * chans], k.pcm[..filled])
+    } else {
+        opus_copy(mut e.s.delay[..kept * chans], k.pcm[filled - kept * chans..filled])
+    }
+    if e.s.hb_gain < 1.0 || gain < 1.0 { enc_gain_fade(mut k.pcm[..n * chans], e.s.hb_gain, gain, chans, rate) }
+    e.s.hb_gain = gain
+    if e.s.mode != .Hybrid || e.s.stream_channels == 1 {
+        e.control.width = if j.equiv > 32000 { 16384 } else if j.equiv < 16000 { 0 } else { 16384 - 2048 * (32000 - j.equiv) / (j.equiv - 14000) }
+    }
+    if chans == 2 && (e.s.stereo_width < 16384 || e.control.width < 16384) {
+        enc_stereo_fade(mut k.pcm[..n * 2], e.s.stereo_width.to_f32() / 16384.0, e.control.width.to_f32() / 16384.0, rate)
+        e.s.stereo_width = e.control.width
+    }
+
+    let hybrid = e.s.mode == .Hybrid
+    if e.s.mode != .Celt && k.range.tell() + (if hybrid { 37 } else { 17 }) <= 8 * room {
+        if hybrid { k.range.bit_logp(redundancy, 12) }
+        if redundancy {
+            k.range.bit_logp(celt_to_silk, 1)
+            let most = room - ((k.range.tell() + if hybrid { 18 } else { 7 }) >> 3)
+            extra = fix_min(257, fix_max(2, fix_min(most, extra)))
+            if hybrid { k.range.uint((extra - 2).to_u32(), 256) }
+        }
+    } else {
+        redundancy = false
+    }
+    if !redundancy {
+        e.s.bandwidth_switch = false
+        extra = 0
+    }
+
+    let used = room - extra
+    if e.s.mode == .Silk {
+        used = (k.range.tell() + 7) >> 3
+        k.range.finish()
+    } else {
+        k.range.shrink(used.to_u64())
+    }
+    if redundancy || e.s.mode != .Silk { e.celt.s.info = info }
+    if hybrid {
+        e.celt.s.silk_voiced = e.control.voiced
+        e.celt.s.silk_offset = e.control.offset
+    }
+    let extra_range: u32 = 0
+    let fifth = rate / 200
+    if redundancy && celt_to_silk {
+        e.celt.vbr = false
+        k.redundant.start(extra.to_u64())
+        e.celt.frame(mut k.celt, mut k.redundant, k.pcm[..fifth * chans], 240, extra.to_u64(), e.s.stream_channels, 0, bands)
+        extra_range = e.celt.s.rng
+        e.celt.reset()
+    }
+    if e.s.mode != .Silk {
+        e.celt.vbr = vbr
+        if vbr {
+            e.celt.bitrate = if hybrid { e.s.bitrate - e.control.bitrate } else { e.s.bitrate }
+            e.celt.constrained = !hybrid && e.config.constrained
+        }
+        if changed {
+            e.celt.reset()
+            let r = OpusRangeEnc.new(2)
+            e.celt.frame(mut k.celt, mut r, k.warm[..quarter * chans], 120, 2, e.s.stream_channels, start, bands)
+            e.celt.prediction = 0
+        }
+        if k.range.tell() <= 8 * used {
+            used = e.celt.frame(mut k.celt, mut k.range, k.pcm[..n * chans], units * 120, used.to_u64(), e.s.stream_channels, start, bands).to_i32()
+        } else {
+            k.range.finish()
+        }
+    }
+    if redundancy && !celt_to_silk {
+        e.celt.reset()
+        e.celt.prediction = 0
+        e.celt.vbr = false
+        e.celt.bitrate = CELT_NO_LIMIT
+        let last = n * chans
+        let r = OpusRangeEnc.new(2)
+        e.celt.frame(mut k.celt, mut r, k.pcm[last - (fifth + quarter) * chans..last - fifth * chans], 120, 2, e.s.stream_channels, 0, bands)
+        k.redundant.start(extra.to_u64())
+        e.celt.frame(mut k.celt, mut k.redundant, k.pcm[last - fifth * chans..last], 240, extra.to_u64(), e.s.stream_channels, 0, bands)
+        extra_range = e.celt.s.rng
+    }
+
+    e.s.range = k.range.s.rng ^ extra_range
+    e.s.prev_mode = if j.to_celt { .Celt } else { e.s.mode }
+    e.s.prev_channels = e.s.stream_channels
+    e.s.first = false
+    if e.config.dtx && (info.valid || j.silent) {
+        if enc_dtx(active != 0, mut e.s.idle, 2000 * size / rate.to_i32()) {
+            e.s.range = 0
+            return 0
+        }
+    } else {
+        e.s.idle = 0
+    }
+    if k.range.tell() > room * 8 {
+        // The frame did not fit; a zero byte is the closest thing to silence.
+        e.s.range = 0
+        k.frames[to] = 0
+        return 1
+    }
+    if e.s.mode == .Silk && !redundancy { while used > 2 && k.range.buf[(used - 1).to_u64()] == 0 { used -= 1 } }
+    let body = used.to_u64()
+    opus_copy_bytes(mut k.frames[to..], k.range.buf[..body])
+    opus_copy_bytes(mut k.frames[to + body..], k.redundant.buf[..extra.to_u64()])
+    body + extra.to_u64()
+}
+
+/// Sets up SILK for a frame and returns the gain of the CELT layer above it.
+@overflow(wrap)
+priv fn enc_silk_control(mut e: OpusEncoder, total: i32, limit: i32, size: i32, redundancy: bool, extra: i32) -> f32 {
+    let hybrid = e.s.mode == .Hybrid
+    let rate = e.rate.to_i32()
+    let long = rate == 50 * size
+    let stream = e.s.stream_channels
+    let gain: f32 = 1.0
+    e.control.bitrate = total
+    if hybrid {
+        e.control.bitrate = enc_hybrid_rate(total, e.s.bandwidth, long, e.config.vbr, e.control.lbrr, stream)
+        gain = 1.0 - celt_exp2((e.control.bitrate - total).to_f32() * (1.0 / 1024.0))
+    }
+    e.control.ms = 1000 * size / rate
+    e.control.api_channels = e.channels
+    e.control.channels = stream
+    e.control.api_rate = rate
+    e.control.complexity = e.config.complexity
+    e.control.loss = e.config.loss
+    e.control.fec = e.config.fec
+    e.control.want_khz = match e.s.bandwidth { 0 => 8, 1 => 12, _ => 16 }
+    e.control.min_khz = if hybrid { 16 } else { 8 }
+    e.control.max_khz = 16
+    if !hybrid {
+        let most = rate / size * limit * 8
+        if rate / size > 50 { most = most * 2 / 3 }
+        if most < 8000 {
+            e.control.max_khz = 12
+            e.control.want_khz = fix_min(12, e.control.want_khz)
+        }
+        if most < 7000 {
+            e.control.max_khz = 8
+            e.control.want_khz = 8
+        }
+    }
+    e.control.cbr = !e.config.vbr
+    let most = (limit - 1) * 8
+    if redundancy && extra >= 2 {
+        most -= extra * 8 + 1
+        if hybrid { most -= 20 }
+    }
+    if hybrid {
+        if e.control.cbr {
+            let other = fix_max(0, most - e.control.bitrate * size / rate)
+            most = fix_max(0, most - other * 3 / 4)
+            e.control.cbr = false
+        } else {
+            let top = enc_hybrid_rate((most.to_i64() * rate.to_i64() / size.to_i64()).to_i32(), e.s.bandwidth, long, true, e.control.lbrr, stream)
+            most = (top.to_i64() * size.to_i64() / rate.to_i64()).to_i32()
+        }
+    }
+    e.control.max_bits = most
+    gain
+}

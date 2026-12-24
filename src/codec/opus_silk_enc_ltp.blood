@@ -1,0 +1,189 @@
+/// SILK encoder: long-term prediction and subframe gains.
+/// Port of `find_LTP_FLP.c`, `quant_LTP_gains.c`, `VQ_WMat_EC.c`, `gain_quant.c` and `find_pred_coefs_FLP.c` from libopus 1.5.2.
+namespace opus
+
+/// Correlations of one subframe for the five taps around `lag`, normalized and in Q17.
+/// `at` is where the subframe starts in the pitch residual `r`.
+@overflow(wrap)
+priv fn ltp_correlate(mut xx: [i32; 25], mut xy: [i32; 5], r: [f32], at: u64, lag: u64, len: u64) {
+    let base = at - lag + 2
+    let t = r[at..at + len]
+    let m = [0.0f32; 25]
+    let v = [0.0f32; 5]
+    for a in 0..5u64 {
+        let p = r[base - a..base - a + len]
+        v[a] = plc_dot(p, t)
+        for b in a..5u64 {
+            let e = plc_dot(p, r[base - b..base - b + len])
+            m[a * 5 + b] = e
+            m[b * 5 + a] = e
+        }
+    }
+    let own = plc_dot(r[at..at + len + 5], r[at..at + len + 5])
+    let scale = 1.0 / std.f32.max(own, 0.03 * 0.5 * (m[0] + m[24]) + 1.0)
+    for i in 0..25u64 { xx[i] = fix_nearest(m[i] * scale * 131072.0) }
+    for i in 0..5u64 { xy[i] = fix_nearest(v[i] * scale * 131072.0) }
+}
+
+/// Best vector of one codebook: index, residual energy (Q15), cost (Q8) and gain (Q7).
+@derive(Copy)
+priv struct LtpChoice {
+    index: i32 = 0
+    residual: i32 = 0x7fff_ffff
+    cost: i32 = 0x7fff_ffff
+    gain: i32 = 0
+}
+
+@overflow(wrap)
+priv fn ltp_search(xx: [i32; 25], xy: [i32; 5], book: [i8], gains: [u8], bits: [u8], len: i32, max_gain: i32) -> LtpChoice {
+    let best = LtpChoice {}
+    for k in 0..gains.len() {
+        let b = [0i32; 5]
+        for i in 0..5u64 { b[i] = book[k * 5 + i].to_i32() }
+        let gain = gains[k].to_i32()
+        let penalty = fix_max(gain - max_gain, 0) << 11
+        let sum: i32 = 32801
+        for i in 0..5u64 {
+            let s = -(xy[i] << 7)
+            for j in i + 1..5 { s += xx[i * 5 + j] * b[j] }
+            s = (s << 1) + xx[i * 5 + i] * b[i]
+            sum = fix_mlawb(sum, s, b[i])
+        }
+        if sum < 0 { continue }
+        let cost = fix_mulbb(len, fix_lin2log(sum + penalty) - 1920) + (bits[k].to_i32() << 2)
+        if cost <= best.cost { best = LtpChoice { index: k.to_i32(), residual: sum + penalty, cost, gain } }
+    }
+    best
+}
+
+/// Picks one of three codebooks and a vector per subframe. Fills the indices and `f.ltp`; returns the prediction gain in dB.
+@overflow(wrap)
+priv fn ltp_quantize(mut c: SilkEncChannel, mut f: SilkEncFrame, xx: [[i32; 25]; 4], xy: [[i32; 5]; 4]) -> f32 {
+    let len = c.subfr_len.to_i32()
+    let least: i32 = 0x7fff_ffff
+    let sum_log: i32 = 0
+    let kept: i32 = 0
+    for k in 0..3i32 {
+        let ix = [0i32; 4]
+        let residual: i32 = 0
+        let cost: i32 = 0
+        let log = c.sum_log_gain
+        for j in 0..c.subframes {
+            let max_gain = fix_log2lin(5333 - log + 896) - 51
+            let pick = match k {
+                0 => ltp_search(xx[j], xy[j], SILK_LTP_GAIN_VQ_0, SILK_LTP_GAIN_VQ_0_GAIN, SILK_LTP_GAIN_BITS_Q5_0, len, max_gain)
+                1 => ltp_search(xx[j], xy[j], SILK_LTP_GAIN_VQ_1, SILK_LTP_GAIN_VQ_1_GAIN, SILK_LTP_GAIN_BITS_Q5_1, len, max_gain)
+                _ => ltp_search(xx[j], xy[j], SILK_LTP_GAIN_VQ_2, SILK_LTP_GAIN_VQ_2_GAIN, SILK_LTP_GAIN_BITS_Q5_2, len, max_gain)
+            }
+            ix[j] = pick.index
+            residual = fix_add_pos_sat(residual, pick.residual)
+            cost = fix_add_pos_sat(cost, pick.cost)
+            log = fix_max(0, log + fix_lin2log(51 + pick.gain) - 896)
+        }
+        if cost <= least {
+            least = cost
+            c.ix.period = k
+            c.ix.ltp = ix
+            sum_log = log
+            kept = residual
+        }
+    }
+    for j in 0..c.subframes {
+        for i in 0..5u64 {
+            let at = c.ix.ltp[j].to_u64() * 5 + i
+            let tap = match c.ix.period { 0 => SILK_LTP_GAIN_VQ_0[at], 1 => SILK_LTP_GAIN_VQ_1[at], _ => SILK_LTP_GAIN_VQ_2[at] }
+            f.ltp[j * 5 + i] = tap.to_f32() / 128.0
+        }
+    }
+    kept = if c.subframes == 2 { kept >> 1 } else { kept >> 2 }
+    c.sum_log_gain = sum_log
+    fix_mulbb(-3, fix_lin2log(kept) - 1920).to_f32() / 128.0
+}
+
+/// Long-term and short-term prediction of the frame. `x` is where the frame starts in `c.x`.
+@overflow(wrap)
+priv fn senc_find_prediction(mut c: SilkEncChannel, mut f: SilkEncFrame, mut k: SilkEncScratch, coding: SilkCoding) {
+    let order = c.order
+    let len = c.subfr_len
+    let x = c.ltp_mem - order
+    let row = len + order
+    if c.ix.signal_type == SILK_VOICED {
+        let xx = [[0i32; 25]; 4]
+        let xy = [[0i32; 5]; 4]
+        for j in 0..c.subframes { ltp_correlate(mut xx[j], mut xy[j], k.pitch_res, c.ltp_mem + j * len, f.pitch[j].to_u64(), len) }
+        f.ltp_gain = ltp_quantize(mut c, mut f, xx, xy)
+        c.ix.ltp_scale = 0
+        if coding is .Independent {
+            // The first frame of a packet predicts less when packets get lost.
+            let loss = c.loss * c.frames_per_packet.to_i32()
+            if c.lbrr_flag { loss = 2 + fix_mulbb(loss, loss) / 100 }
+            let risk = fix_mulbb(f.ltp_gain.to_i32(), loss)
+            if risk > fix_log2lin(2900 - c.snr_q7) { c.ix.ltp_scale += 1 }
+            if risk > fix_log2lin(3900 - c.snr_q7) { c.ix.ltp_scale += 1 }
+        }
+        for j in 0..c.subframes {
+            let inv = 1.0 / f.gains[j]
+            let at = x + j * len
+            let lag = at - f.pitch[j].to_u64()
+            for i in 0..row {
+                let v = c.x[at + i]
+                for t in 0..5u64 { v -= f.ltp[j * 5 + t] * c.x[lag + i + 2 - t] }
+                k.lpc_in[j * row + i] = v * inv
+            }
+        }
+    } else {
+        for j in 0..c.subframes {
+            let inv = 1.0 / f.gains[j]
+            for i in 0..row { k.lpc_in[j * row + i] = inv * c.x[x + j * len + i] }
+        }
+        f.ltp = [0.0; 20]
+        f.ltp_gain = 0.0
+        c.sum_log_gain = 0
+    }
+    let min_inverse: f32 = 0.01
+    if !c.first { min_inverse = (f.ltp_gain / 3.0).exp2() / 10000.0 / (0.25 + 0.75 * f.coding_quality) }
+    senc_find_lpc(mut c, mut f, mut k, min_inverse)
+}
+
+/// Quantizes gains (Q16) in place, returns the indices; `prev` is the last level of the previous frame.
+@overflow(wrap)
+priv fn senc_quantize_gains(mut gains: [i32; 4], mut prev: i32, conditional: bool, n: u64) -> [i32; 4] {
+    let ix = [0i32; 4]
+    for k in 0..n {
+        let v = fix_mulwb(2251, fix_lin2log(gains[k]) - 2090)
+        if v < prev { v += 1 }
+        v = fix_limit(v, 0, 63)
+        if k == 0 && !conditional {
+            v = fix_limit(v, prev - 4, 63)
+            prev = v
+        } else {
+            v -= prev
+            // Steps above the threshold count twice, so that the whole range stays within reach.
+            let fold = 8 + prev
+            if v > fold { v = fold + ((v - fold + 1) >> 1) }
+            v = fix_limit(v, -4, 36)
+            prev = if v > fold { fix_min(prev + (v << 1) - fold, 63) } else { prev + v }
+            v += 4
+        }
+        ix[k] = v
+        gains[k] = fix_log2lin(fix_min(fix_mulwb(1907825, prev) + 2090, 3967))
+    }
+    ix
+}
+
+@overflow(wrap)
+priv fn senc_dequantize_gains(ix: [i32; 4], mut prev: i32, conditional: bool, n: u64) -> [i32; 4] {
+    let out = [0i32; 4]
+    for k in 0..n {
+        if k == 0 && !conditional {
+            prev = fix_max(ix[k], prev - 16)
+        } else {
+            let v = ix[k] - 4
+            let fold = 8 + prev
+            prev = if v > fold { prev + (v << 1) - fold } else { prev + v }
+        }
+        prev = fix_limit(prev, 0, 63)
+        out[k] = fix_log2lin(fix_min(fix_mulwb(1907825, prev) + 2090, 3967))
+    }
+    out
+}

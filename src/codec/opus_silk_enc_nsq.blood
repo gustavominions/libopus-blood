@@ -1,0 +1,378 @@
+/// SILK encoder: noise shaping quantizer with delayed decision. Port of `NSQ_del_dec.c` from libopus 1.5.2.
+/// The single-state quantizer of `NSQ.c` is not ported: one path of this one does the same job.
+namespace opus
+
+/// What the quantizer keeps between frames.
+priv struct NsqState {
+    /// Decoded signal: 20 ms of history and the frame.
+    xq: [i16; 640] = [0; 640]
+    shape: [i32; 640] = [0; 640]
+    lpc: [i32; 16] = [0; 16]
+    ar: [i32; 24] = [0; 24]
+    lf: i32 = 0
+    diff: i32 = 0
+    lag: i32 = 100
+    gain: i32 = 65536
+}
+
+/// One of the competing quantizations. Histories of 40 samples are circular and run backwards.
+priv struct NsqPath {
+    lpc: [i32; 96] = [0; 96]
+    rand: [i32; 40] = [0; 40]
+    q: [i32; 40] = [0; 40]
+    xq: [i32; 40] = [0; 40]
+    pred: [i32; 40] = [0; 40]
+    shape: [i32; 40] = [0; 40]
+    ar: [i32; 24] = [0; 24]
+    lf: i32 = 0
+    diff: i32 = 0
+    seed: i32 = 0
+    first_seed: i32 = 0
+    cost: i32 = 0
+}
+
+/// Outcome of one sample on one path.
+@derive(Copy)
+priv struct NsqSample {
+    q: i32 = 0
+    cost: i32 = 0
+    xq: i32 = 0
+    lf: i32 = 0
+    diff: i32 = 0
+    shape: i32 = 0
+    exc: i32 = 0
+}
+
+/// Filters of a subframe in fixed point.
+priv struct NsqFilters {
+    lpc: [i32; 16] = [0; 16]
+    ltp: [i32; 5] = [0; 5]
+    ar: [i32; 24] = [0; 24]
+    lag: u64 = 0
+    harm: i32 = 0
+    tilt: i32 = 0
+    lf_ma: i32 = 0
+    lf_ar: i32 = 0
+    gain: i32 = 0
+    lambda: i32 = 0
+    offset: i32 = 0
+    order: u64 = 0
+    shape_order: u64 = 0
+    warping: i32 = 0
+    paths: u64 = 0
+    delay: u64 = 0
+    voiced: bool = false
+}
+
+@overflow(wrap)
+priv fn nsq_cheapest(k: SilkEncScratch, n: u64) -> u64 {
+    let best: u64 = 0
+    for i in 1..n { if k.paths[i].cost < k.paths[best].cost { best = i } }
+    best
+}
+
+/// Writes out the last `delay` samples of path `p`, which end before sample `at` of the frame.
+@overflow(wrap)
+priv fn nsq_flush(mut s: NsqState, mut k: SilkEncScratch, p: u64, at: u64, slot: u64, delay: u64, mem: u64, gain: i32) {
+    let i = slot + delay
+    for j in 0..delay {
+        i -= 1
+        let c = i % 40
+        k.pulses[at - delay + j] = fix_round(k.paths[p].q[c], 10).to_i8()
+        s.xq[mem + at - delay + j] = fix_sat16(fix_round(fix_mulww(k.paths[p].xq[c], gain), 8))
+        s.shape[mem + at - delay + j] = k.paths[p].shape[c]
+    }
+}
+
+/// Quantizes the frame `k.x16` into `k.pulses` and picks the seed in `ix`.
+@overflow(wrap)
+priv fn nsq_run(mut s: NsqState, c: SilkEncChannel, f: SilkEncFrame, mut ix: SilkIndices, mut k: SilkEncScratch) {
+    let mem = c.ltp_mem
+    let len = c.subfr_len
+    let voiced = ix.signal_type == SILK_VOICED
+    let t = NsqFilters {
+        order: c.order, shape_order: c.shape_order, warping: c.warping, paths: c.states.to_u64(), voiced,
+        lambda: fix_nearest(f.lambda * 1024.0),
+        offset: SILK_QUANTIZATION_OFFSETS_Q10[((ix.signal_type >> 1) * 2 + ix.quant_offset).to_u64()].to_i32(),
+    }
+    let ltp_scale = if voiced { SILK_LTPSCALES_TABLE_Q14[ix.ltp_scale.to_u64()].to_i32() } else { 0 }
+    let lag = s.lag
+    let delay = fix_min(40, len.to_i32())
+    if voiced {
+        for i in 0..c.subframes { delay = fix_min(delay, f.pitch[i] - 3) }
+    } else if lag > 0 {
+        delay = fix_min(delay, lag - 3)
+    }
+    t.delay = delay.to_u64()
+    for p in 0..t.paths {
+        k.paths[p] = NsqPath {}
+        let seed = (p.to_i32() + ix.seed) & 3
+        k.paths[p].seed = seed
+        k.paths[p].first_seed = seed
+        k.paths[p].lf = s.lf
+        k.paths[p].diff = s.diff
+        k.paths[p].shape[0] = s.shape[mem - 1]
+        for i in 0..16u64 { k.paths[p].lpc[i] = s.lpc[i] }
+        k.paths[p].ar = s.ar
+    }
+    let split = ix.nlsf_interp != 4
+    let slot: u64 = 0
+    let base: u64 = 0
+    // Subframes since the paths were last merged.
+    let since: u64 = 0
+    for n in 0..c.subframes {
+        let at = n * len
+        let lpc = if split && n < 2 { f.lpc0 } else { f.lpc1 }
+        let a16 = [0i16; 16]
+        for i in 0..t.order {
+            t.lpc[i] = fix_nearest(lpc[i] * 4096.0).to_i16().to_i32()
+            a16[i] = t.lpc[i].to_i16()
+        }
+        for i in 0..5u64 { t.ltp[i] = fix_nearest(f.ltp[n * 5 + i] * 16384.0) }
+        for i in 0..t.shape_order { t.ar[i] = fix_nearest(f.ar[n][i] * 8192.0) }
+        t.harm = fix_nearest(f.harm[n] * 16384.0)
+        t.tilt = fix_nearest(f.tilt[n] * 16384.0)
+        t.lf_ar = fix_nearest(f.lf_ar[n] * 16384.0)
+        t.lf_ma = fix_nearest(f.lf_ma[n] * 16384.0)
+        t.gain = f.gains_q16[n]
+        let rewhite = false
+        if voiced {
+            lag = f.pitch[n]
+            if n == 0 || (n == 2 && split) {
+                if n == 2 {
+                    let w = nsq_cheapest(k, t.paths)
+                    for i in 0..t.paths { if i != w { k.paths[i].cost += 0x07ff_ffff } }
+                    nsq_flush(mut s, mut k, w, at, slot, t.delay, mem, f.gains_q16[1] >> 6)
+                    since = 0
+                }
+                let start = mem - lag.to_u64() - t.order - 2
+                silk_whiten(mut k.ltp16[start..mem], s.xq[start + at..mem + at], a16, t.order)
+                base = at
+                rewhite = true
+            }
+        }
+        t.lag = lag.to_u64()
+
+        // Scale the histories to the gain of this subframe.
+        let inv = fix_inverse(fix_max(t.gain, 1), 47)
+        let inv26 = fix_round(inv, 5)
+        for i in 0..len { k.x10[i] = fix_mulww(k.x16[at + i].to_i32(), inv26) }
+        let now = mem + at - base
+        if rewhite {
+            if n == 0 { inv = fix_mulwb(inv, ltp_scale) << 2 }
+            for i in now - t.lag - 2..now { k.ltp15[i] = fix_mulwb(inv, k.ltp16[i].to_i32()) }
+        }
+        if t.gain != s.gain {
+            let adj = fix_div(s.gain, t.gain, 16)
+            for i in at..at + mem { s.shape[i] = fix_mulww(adj, s.shape[i]) }
+            if voiced && !rewhite { for i in now - t.lag - 2..now - t.delay { k.ltp15[i] = fix_mulww(adj, k.ltp15[i]) } }
+            for p in 0..t.paths {
+                k.paths[p].lf = fix_mulww(adj, k.paths[p].lf)
+                k.paths[p].diff = fix_mulww(adj, k.paths[p].diff)
+                for i in 0..16u64 { k.paths[p].lpc[i] = fix_mulww(adj, k.paths[p].lpc[i]) }
+                for i in 0..24u64 { k.paths[p].ar[i] = fix_mulww(adj, k.paths[p].ar[i]) }
+                for i in 0..40u64 {
+                    k.paths[p].pred[i] = fix_mulww(adj, k.paths[p].pred[i])
+                    k.paths[p].shape[i] = fix_mulww(adj, k.paths[p].shape[i])
+                }
+            }
+            s.gain = t.gain
+        }
+        slot = nsq_subframe(mut s, mut k, t, at, len, mem, now, slot, since > 0)
+        since += 1
+    }
+    let w = nsq_cheapest(k, t.paths)
+    ix.seed = k.paths[w].first_seed
+    nsq_flush(mut s, mut k, w, c.frame_len, slot, t.delay, mem, t.gain >> 6)
+    // `nsq_subframe` leaves the last sixteen samples at the start.
+    for i in 0..16u64 { s.lpc[i] = k.paths[w].lpc[i] }
+    s.ar = k.paths[w].ar
+    s.lf = k.paths[w].lf
+    s.diff = k.paths[w].diff
+    s.lag = f.pitch[c.subframes - 1]
+    for i in 0..mem {
+        s.xq[i] = s.xq[c.frame_len + i]
+        s.shape[i] = s.shape[c.frame_len + i]
+    }
+}
+
+/// Both quantization candidates of a residual in Q10, the cheaper first: `(q, cost, q, cost)`.
+@inline(always)
+@overflow(wrap)
+priv fn nsq_candidates(r: i32, offset: i32, lambda: i32) -> (i32, i32, i32, i32) {
+    let d = r - offset
+    let q = d >> 10
+    if lambda > 2048 {
+        // Strong rate weight: widen the zero zone.
+        let zone = lambda / 2 - 512
+        q = if d > zone { (d - zone) >> 10 } else if d < -zone { (d + zone) >> 10 } else if d < 0 { -1 } else { 0 }
+    }
+    let a: i32 = 0
+    let b: i32 = 0
+    if q > 0 {
+        a = (q << 10) - 80 + offset
+        b = a + 1024
+    } else if q == 0 {
+        a = offset
+        b = a + 944
+    } else if q == -1 {
+        b = offset
+        a = b - 944
+    } else {
+        a = (q << 10) + 80 + offset
+        b = a + 1024
+    }
+    let da = r - a
+    let db = r - b
+    let ca = (fix_mulbb(fix_abs(a), lambda) + fix_mulbb(da, da)) >> 10
+    let cb = (fix_mulbb(fix_abs(b), lambda) + fix_mulbb(db, db)) >> 10
+    if ca < cb { (a, ca, b, cb) } else { (b, cb, a, ca) }
+}
+
+@overflow(wrap)
+priv fn nsq_subframe(
+    mut s: NsqState, mut k: SilkEncScratch, t: NsqFilters, at: u64, len: u64, mem: u64, now0: u64, slot0: u64, deep: bool
+) -> u64 {
+    let slot = slot0
+    let gain10 = t.gain >> 6
+    let harm_side = t.harm >> 2
+    let harm_mid = t.harm >> 1
+    let first = [NsqSample {}; 4]
+    let second = [NsqSample {}; 4]
+    for i in 0..len {
+        let now = now0 + i
+        let here = mem + at + i
+        let ltp: i32 = 0
+        if t.voiced {
+            let p = now - t.lag + 2
+            ltp = 2
+            for j in 0..5u64 { ltp = fix_mlawb(ltp, k.ltp15[p - j], t.ltp[j]) }
+            ltp = ltp << 1
+        }
+        let long: i32 = 0
+        if t.lag > 0 {
+            let p = here - t.lag
+            let h = fix_mulwb(fix_add_sat(s.shape[p + 1], s.shape[p - 1]), harm_side)
+            h = fix_mlawb(h, s.shape[p], harm_mid)
+            long = ltp - (h << 2)
+        }
+        let x = k.x10[i]
+        for n in 0..t.paths {
+            nsq_path(mut k.paths[n], mut first[n], mut second[n], t, i, slot, x, ltp, long)
+        }
+
+        slot = if slot == 0 { 39 } else { slot - 1 }
+        let last = (slot + t.delay) % 40
+        let win: u64 = 0
+        for n in 1..t.paths { if first[n].cost < first[win].cost { win = n } }
+        // Paths that disagree with the winner about the sample being output are out.
+        let rand = k.paths[win].rand[last]
+        for n in 0..t.paths {
+            if k.paths[n].rand[last] != rand {
+                first[n].cost += 0x07ff_ffff
+                second[n].cost += 0x07ff_ffff
+            }
+        }
+        let worst: u64 = 0
+        let best: u64 = 0
+        for n in 1..t.paths {
+            if first[n].cost > first[worst].cost { worst = n }
+            if second[n].cost < second[best].cost { best = n }
+        }
+        if second[best].cost < first[worst].cost {
+            if worst != best { nsq_copy(mut k, worst, best, i) }
+            first[worst] = second[best]
+        }
+        if deep || i >= t.delay {
+            k.pulses[at + i - t.delay] = fix_round(k.paths[win].q[last], 10).to_i8()
+            s.xq[here - t.delay] = fix_sat16(fix_round(fix_mulww(k.paths[win].xq[last], k.delayed_gain[last]), 8))
+            s.shape[here - t.delay] = k.paths[win].shape[last]
+            k.ltp15[now - t.delay] = k.paths[win].pred[last]
+        }
+        for n in 0..t.paths {
+            let o = first[n]
+            k.paths[n].lf = o.lf
+            k.paths[n].diff = o.diff
+            k.paths[n].lpc[16 + i] = o.xq
+            k.paths[n].xq[slot] = o.xq
+            k.paths[n].q[slot] = o.q
+            k.paths[n].pred[slot] = o.exc << 1
+            k.paths[n].shape[slot] = o.shape
+            k.paths[n].seed += fix_round(o.q, 10)
+            k.paths[n].rand[slot] = k.paths[n].seed
+            k.paths[n].cost = o.cost
+        }
+        k.delayed_gain[slot] = gain10
+    }
+    for n in 0..t.paths { for i in 0..16u64 { k.paths[n].lpc[i] = k.paths[n].lpc[len + i] } }
+    slot
+}
+
+/// Path `to` continues from path `from`. The first `i` samples of the prediction history are no longer needed.
+@overflow(wrap)
+priv fn nsq_copy(mut k: SilkEncScratch, to: u64, from: u64, i: u64) {
+    for j in i..i + 16 { k.paths[to].lpc[j] = k.paths[from].lpc[j] }
+    k.paths[to].rand = k.paths[from].rand
+    k.paths[to].q = k.paths[from].q
+    k.paths[to].xq = k.paths[from].xq
+    k.paths[to].pred = k.paths[from].pred
+    k.paths[to].shape = k.paths[from].shape
+    k.paths[to].ar = k.paths[from].ar
+    k.paths[to].lf = k.paths[from].lf
+    k.paths[to].diff = k.paths[from].diff
+    k.paths[to].seed = k.paths[from].seed
+    k.paths[to].first_seed = k.paths[from].first_seed
+    k.paths[to].cost = k.paths[from].cost
+}
+
+/// Extends one path by a sample in the two best ways.
+@inline(always)
+@overflow(wrap)
+priv fn nsq_path(
+    mut p: NsqPath, mut a: NsqSample, mut b: NsqSample, t: NsqFilters, i: u64, slot: u64, x: i32, ltp: i32, long: i32
+) {
+    p.seed = fix_rand(p.seed)
+    let lpc = (t.order >> 1).to_i32()
+    for j in 0..t.order { lpc = fix_mlawb(lpc, p.lpc[15 + i - j], t.lpc[j]) }
+    lpc = lpc << 4
+
+    // Warped noise feedback.
+    let n = t.shape_order
+    let w = t.warping
+    let u = fix_mlawb(p.diff, p.ar[0], w)
+    let v = fix_mlawb(p.ar[0], p.ar[1] - u, w)
+    p.ar[0] = u
+    let ar = fix_mlawb((n >> 1).to_i32(), u, t.ar[0])
+    let j: u64 = 2
+    while j < n {
+        u = fix_mlawb(p.ar[j - 1], p.ar[j] - v, w)
+        p.ar[j - 1] = v
+        ar = fix_mlawb(ar, v, t.ar[j - 1])
+        v = fix_mlawb(p.ar[j], p.ar[j + 1] - u, w)
+        p.ar[j] = u
+        ar = fix_mlawb(ar, u, t.ar[j])
+        j += 2
+    }
+    p.ar[n - 1] = v
+    ar = fix_mlawb(ar, v, t.ar[n - 1])
+    ar = fix_mlawb(ar << 1, p.lf, t.tilt) << 2
+    let lf = fix_mlawb(fix_mulwb(p.shape[slot], t.lf_ma), p.lf, t.lf_ar) << 2
+
+    let r = x - fix_round(fix_sub_sat(long + lpc, fix_add_sat(ar, lf)), 4)
+    if p.seed < 0 { r = -r }
+    r = fix_limit(r, -(31 << 10), 30 << 10)
+    let (qa, ca, qb, cb) = nsq_candidates(r, t.offset, t.lambda)
+    let flip = p.seed < 0
+    a = nsq_sample(qa, p.cost + ca, flip, ltp, lpc, x, ar, lf)
+    b = nsq_sample(qb, p.cost + cb, flip, ltp, lpc, x, ar, lf)
+}
+
+@inline(always)
+@overflow(wrap)
+priv fn nsq_sample(q: i32, cost: i32, flip: bool, ltp: i32, lpc: i32, x: i32, ar: i32, lf: i32) -> NsqSample {
+    let exc = (if flip { -(q << 4) } else { q << 4 }) + ltp
+    let xq = exc + lpc
+    let diff = xq - (x << 4)
+    let low = diff - ar
+    NsqSample { q, cost, xq, lf: low, diff, shape: fix_sub_sat(low, lf), exc }
+}

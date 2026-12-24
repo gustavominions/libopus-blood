@@ -1,0 +1,568 @@
+/// Signal analysis: tonality, bandwidth, and a small recurrent network that tells speech from music.
+/// Port of `analysis.c` and `mlp.c` from libopus 1.5.2.
+namespace opus
+
+/// Ring of recent results; the encoder reads them with a delay.
+priv const INFO_RING: u64 = 100
+priv const INFO_BANDS: u64 = 18
+/// Samples at 24 kHz that one analysis step looks at.
+priv const INFO_SPAN: u64 = 720
+
+priv struct InfoState {
+    started: bool = false
+    angle: [f32; 240] = [0.0; 240]
+    d_angle: [f32; 240] = [0.0; 240]
+    d2_angle: [f32; 240] = [0.0; 240]
+    input: [f32; 720] = [0.0; 720]
+    fill: u64 = 240
+    prev_band_tonality: [f32; 18] = [0.0; 18]
+    prev_tonality: f32 = 0.0
+    prev_bandwidth: i32 = 0
+    energy: [f32; 144] = [0.0; 144]
+    log_energy: [f32; 144] = [0.0; 144]
+    low: [f32; 18] = [0.0; 18]
+    high: [f32; 18] = [0.0; 18]
+    mean: [f32; 19] = [0.0; 19]
+    mem: [f32; 32] = [0.0; 32]
+    cmean: [f32; 8] = [0.0; 8]
+    std_dev: [f32; 9] = [0.0; 9]
+    tracker: f32 = 0.0
+    low_count: f32 = 0.0
+    energy_at: u64 = 0
+    count: i32 = 0
+    write_pos: u64 = 0
+    read_pos: u64 = 0
+    read_part: u64 = 0
+    high_pass: f32 = 0.0
+    rnn: [f32; 24] = [0.0; 24]
+    down: [f32; 3] = [0.0; 3]
+    ring: [OpusInfo; 100] = [OpusInfo {}; 100]
+}
+
+priv struct InfoScratch {
+    fft: CeltFft = CeltFft {}
+    mono: [f32; 960] = [0.0; 960]
+    power: [f32; 240] = [0.0; 240]
+    tonality: [f32; 240] = [0.0; 240]
+    tonality2: [f32; 240] = [0.0; 240]
+    noisiness: [f32; 240] = [0.0; 240]
+    wave: [f32; 960] = [0.0; 960]
+}
+
+/// Halves the sample rate; returns the energy of the removed upper half.
+@overflow(wrap)
+priv fn info_down2(mut s: [f32; 3], mut out: [f32], input: [f32], n: u64) -> f32 {
+    let sum: f32 = 0.0
+    for k in 0..n / 2 {
+        let a = input[2 * k]
+        let x = 0.6074371 * (a - s[0])
+        let low = s[0] + x
+        s[0] = a + x
+        let high = low
+        let b = input[2 * k + 1]
+        x = 0.15063 * (b - s[1])
+        low = low + s[1] + x
+        s[1] = b + x
+        x = 0.15063 * (-b - s[2])
+        high = high + s[2] + x
+        s[2] = -b + x
+        sum += high * high
+        out[k] = 0.5 * low
+    }
+    sum
+}
+
+/// `count` samples at 24 kHz from interleaved input at `rate`, starting at sample `at` (also at 24 kHz).
+@overflow(wrap)
+priv fn info_resample(mut s: InfoState, mut k: InfoScratch, pcm: [f32], chans: u64, rate: u64, at: u64, count: u64, to: u64) -> f32 {
+    if count == 0 { return 0.0 }
+    let from = at * rate / 24000
+    let n = count * rate / 24000
+    if chans == 2 {
+        for i in 0..n { k.mono[i] = 0.5 * (pcm[2 * (from + i)] + pcm[2 * (from + i) + 1]) }
+    } else {
+        for i in 0..n { k.mono[i] = pcm[from + i] }
+    }
+    match rate {
+        48000 => info_down2(mut s.down, mut s.input[to..to + count], k.mono, n)
+        24000 => {
+            for i in 0..count { s.input[to + i] = k.mono[i] }
+            0.0
+        }
+        _ => {
+            for i in 0..2 * count { k.wave[i] = k.mono[i / 3] }
+            let _ = info_down2(mut s.down, mut s.input[to..to + count], k.wave, 2 * count)
+            0.0
+        }
+    }
+}
+
+/// Analyses one frame of interleaved samples (full scale is 1.0) at 16, 24 or 48 kHz.
+@overflow(wrap)
+priv fn info_run(mut s: InfoState, mut k: InfoScratch, pcm: [f32], chans: u64, rate: u64) {
+    s.started = true
+    let left = pcm.len() / chans * 24000 / rate
+    let at: u64 = 0
+    while left > 0 {
+        let n = if left < 480 { left } else { 480 }
+        info_step(mut s, mut k, pcm, chans, rate, at, n)
+        at += n
+        left -= n
+    }
+}
+
+@overflow(wrap)
+priv fn info_step(mut s: InfoState, mut k: InfoScratch, pcm: [f32], chans: u64, rate: u64, at: u64, n: u64) {
+    let room = INFO_SPAN - s.fill
+    let head = if n < room { n } else { room }
+    let fill = s.fill
+    s.high_pass += info_resample(mut s, mut k, pcm, chans, rate, at, head, fill)
+    if s.fill + n < INFO_SPAN {
+        s.fill += n
+        return
+    }
+    let hp = s.high_pass
+    let slot = s.write_pos
+    s.write_pos = (s.write_pos + 1) % INFO_RING
+    let silent = true
+    for x in s.input { if x.abs() > 1.0 / 65536.0 { silent = false } }
+    for i in 0..240u64 {
+        let w = INFO_WINDOW[i]
+        k.fft.re[i] = w * s.input[i]
+        k.fft.im[i] = w * s.input[240 + i]
+        k.fft.re[479 - i] = w * s.input[479 - i]
+        k.fft.im[479 - i] = w * s.input[719 - i]
+    }
+    for i in 0..240u64 { s.input[i] = s.input[480 + i] }
+    let rest = n - head
+    s.high_pass = info_resample(mut s, mut k, pcm, chans, rate, at + head, rest, 240)
+    s.fill = 240 + rest
+    if silent {
+        s.ring[slot] = s.ring[(slot + INFO_RING - 1) % INFO_RING]
+        return
+    }
+    let _ = fft_run(mut k.fft, 480)
+    for i in 0..480u64 {
+        k.fft.re2[i] = k.fft.re2[i] * (1.0 / 480.0)
+        k.fft.im2[i] = k.fft.im2[i] * (1.0 / 480.0)
+    }
+    s.ring[slot] = info_measure(mut s, mut k, hp, rate)
+}
+
+/// Phase tracking: how predictable the angle of each bin is.
+@overflow(wrap)
+priv fn info_phases(mut s: InfoState, mut k: InfoScratch) {
+    let turn: f32 = 0.5 / 3.14159265
+    let scale: f32 = 640.0 * 97.40909
+    for i in 1..240u64 {
+        let ar = k.fft.re2[i]
+        let ai = k.fft.im2[i]
+        let br = k.fft.re2[480 - i]
+        let bi = k.fft.im2[480 - i]
+        k.power[i] = ar * ar + br * br + ai * ai + bi * bi
+        let a1 = turn * shape_atan2(ai - bi, ar + br)
+        let d1 = a1 - s.angle[i]
+        let dd1 = d1 - s.d_angle[i]
+        let a2 = turn * shape_atan2(br - ar, ai + bi)
+        let d2 = a2 - a1
+        let dd2 = d2 - d1
+        let m1 = dd1 - (dd1 + 0.5).floor()
+        let m2 = dd2 - (dd2 + 0.5).floor()
+        k.noisiness[i] = m1.abs() + m2.abs()
+        m1 = m1 * m1
+        m1 = m1 * m1
+        m2 = m2 * m2
+        m2 = m2 * m2
+        let mean = 0.25 * (s.d2_angle[i] + m1 + 2.0 * m2)
+        k.tonality[i] = 1.0 / (1.0 + scale * mean) - 0.015
+        k.tonality2[i] = 1.0 / (1.0 + scale * m2) - 0.015
+        s.angle[i] = a2
+        s.d_angle[i] = d2
+        s.d2_angle[i] = m2
+    }
+    for i in 2..239u64 {
+        let t = std.f32.min(k.tonality2[i], std.f32.max(k.tonality2[i - 1], k.tonality2[i + 1]))
+        k.tonality[i] = 0.9 * std.f32.max(k.tonality[i], t - 0.1)
+    }
+}
+
+/// Energy that leaks between bands and would be heard: the encoder gives those bands more bits.
+@overflow(wrap)
+priv fn info_leak(level: [f32; 19]) -> [u8; 19] {
+    let from = [0.0f32; 19]
+    let to = [0.0f32; 19]
+    from[0] = level[0]
+    to[0] = level[0] - 2.5
+    for b in 1..19u64 {
+        let slope = 2.0 * (INFO_TBANDS[b] - INFO_TBANDS[b - 1]).to_f32() / 4.0
+        from[b] = std.f32.min(from[b - 1] + slope, level[b])
+        to[b] = std.f32.max(to[b - 1] - slope, level[b] - 2.5)
+    }
+    let b: u64 = 17
+    while b > 0 {
+        b -= 1
+        let slope = 2.0 * (INFO_TBANDS[b + 1] - INFO_TBANDS[b]).to_f32() / 4.0
+        from[b] = std.f32.min(from[b + 1] + slope, from[b])
+        to[b] = std.f32.max(to[b + 1] - slope, to[b])
+    }
+    let out = [0u8; 19]
+    for i in 0..19u64 {
+        let boost = std.f32.max(0.0, to[i] - level[i]) + std.f32.max(0.0, level[i] - (from[i] + 2.5))
+        out[i] = fix_min(255, (0.5 + 64.0 * boost).floor().to_i32()).to_u8()
+    }
+    out
+}
+
+@overflow(wrap)
+priv fn info_measure(mut s: InfoState, mut k: InfoScratch, hp: f32, rate: u64) -> OpusInfo {
+    let info = OpusInfo {}
+    let probe = k.fft.re2[0]
+    if probe != probe { return info }
+    let alpha = 1.0 / fix_min(10, 1 + s.count).to_f32()
+    let alpha_e = 1.0 / fix_min(25, 1 + s.count).to_f32()
+    let alpha_e2 = if s.count <= 1 { 1.0f32 } else { 1.0 / fix_min(100, 1 + s.count).to_f32() }
+    info_phases(mut s, mut k)
+    if s.count == 0 {
+        s.low = [1.0e10; 18]
+        s.high = [-1.0e10; 18]
+    }
+    let level = [0.0f32; 19]
+    let edge = 4.0 * (k.fft.re2[0] * k.fft.re2[0] + k.fft.im2[0] * k.fft.im2[0]) + k.power[1] + k.power[2] + k.power[3]
+    level[0] = 0.5 * 1.442695 * (edge + 1.0e-10).ln()
+
+    let tonality: f32 = 0.0
+    let max_tonality: f32 = 0.0
+    let noisiness: f32 = 0.0
+    let stationarity: f32 = 0.0
+    let relative: f32 = 0.0
+    let loudness: f32 = 0.0
+    let slope: f32 = 0.0
+    let band_tonality = [0.0f32; 18]
+    let energy = [0.0f32; 18]
+    let loge = [0.0f32; 18]
+    for b in 0..INFO_BANDS {
+        let e: f32 = 0.0
+        let te: f32 = 0.0
+        let ne: f32 = 0.0
+        for i in INFO_TBANDS[b].to_u64()..INFO_TBANDS[b + 1].to_u64() {
+            let p = k.power[i]
+            e += p
+            te += p * std.f32.max(0.0, k.tonality[i])
+            ne += p * 2.0 * (0.5 - k.noisiness[i])
+        }
+        // Also catches a NaN.
+        if !(e < 1.0e9) { return info }
+        energy[b] = e
+        s.energy[s.energy_at * 18 + b] = e
+        noisiness += ne / (1.0e-15 + e)
+        loudness += (e + 1.0e-10).sqrt()
+        let l = (e + 1.0e-10).ln()
+        loge[b] = l
+        level[b + 1] = 0.5 * 1.442695 * l
+        s.log_energy[s.energy_at * 18 + b] = l
+        if s.count == 0 {
+            s.high[b] = l
+            s.low[b] = l
+        }
+        if s.high[b] > s.low[b] + 7.5 {
+            if s.high[b] - l > l - s.low[b] { s.high[b] = s.high[b] - 0.01 } else { s.low[b] = s.low[b] + 0.01 }
+        }
+        if l > s.high[b] {
+            s.high[b] = l
+            s.low[b] = std.f32.max(l - 15.0, s.low[b])
+        } else if l < s.low[b] {
+            s.low[b] = l
+            s.high[b] = std.f32.min(l + 15.0, s.high[b])
+        }
+        relative += (l - s.low[b]) / (1.0e-5 + (s.high[b] - s.low[b]))
+        let l1: f32 = 0.0
+        let l2: f32 = 0.0
+        for i in 0..8u64 {
+            l1 += s.energy[i * 18 + b].sqrt()
+            l2 += s.energy[i * 18 + b]
+        }
+        let steady = std.f32.min(0.99, l1 / (1.0e-15 + 8.0 * l2).sqrt())
+        steady = steady * steady
+        steady = steady * steady
+        stationarity += steady
+        band_tonality[b] = std.f32.max(te / (1.0e-15 + e), steady * s.prev_band_tonality[b])
+        tonality += band_tonality[b]
+        if b >= 9 { tonality -= band_tonality[b - 9] }
+        max_tonality = std.f32.max(max_tonality, (1.0 + 0.03 * (b.to_f32() - 18.0)) * tonality)
+        slope += band_tonality[b] * (b.to_f32() - 8.0)
+        s.prev_band_tonality[b] = band_tonality[b]
+    }
+    info.leak = info_leak(level)
+    let variability = info_variability(s)
+
+    // Bandwidth: the highest band that is above the noise floor and not masked by the one below.
+    let mask: f32 = 0.0
+    let top: f32 = 0.0
+    let floor: f32 = 5.7e-4 / 256.0
+    floor = floor * floor
+    let below: f32 = 0.0
+    let above: f32 = 0.0
+    let bandwidth: i32 = 0
+    let masked = [false; 19]
+    for b in 0..INFO_BANDS {
+        let e = energy[b]
+        let width = (INFO_TBANDS[b + 1] - INFO_TBANDS[b]).to_f32()
+        top = std.f32.max(top, e)
+        if INFO_TBANDS[b] < 64 { below += e } else { above += e }
+        s.mean[b] = std.f32.max((1.0 - alpha_e2) * s.mean[b], e)
+        let em = std.f32.max(e, s.mean[b])
+        if e * 1.0e9 > top && (em > 3.0 * floor * width || e > floor * width) { bandwidth = b.to_i32() + 1 }
+        masked[b] = e < (if s.prev_bandwidth >= b.to_i32() + 1 { 0.01f32 } else { 0.05 }) * mask
+        mask = std.f32.max(0.05 * mask, e)
+    }
+    if rate == 48000 {
+        let e = hp * (1.0 / 3600.0)
+        let ratio: f32 = if s.prev_bandwidth == 20 { 10.0 } else { 30.0 }
+        above += e
+        s.mean[18] = std.f32.max((1.0 - alpha_e2) * s.mean[18], e)
+        let em = std.f32.max(e, s.mean[18])
+        if em > 3.0 * ratio * floor * 160.0 || e > ratio * floor * 160.0 { bandwidth = 20 }
+        masked[18] = e < (if s.prev_bandwidth == 20 { 0.01f32 } else { 0.05 }) * mask
+    }
+    info.pitch_ratio = if above > below { below / above } else { 1.0 }
+    if bandwidth == 20 && masked[18] {
+        bandwidth -= 2
+    } else if bandwidth > 0 && bandwidth <= 18 && masked[(bandwidth - 1).to_u64()] {
+        bandwidth -= 1
+    }
+    if s.count <= 2 { bandwidth = 20 }
+
+    loudness = 20.0 * loudness.log10()
+    s.tracker = std.f32.max(s.tracker - 0.003, loudness)
+    s.low_count = s.low_count * (1.0 - alpha_e)
+    if loudness < s.tracker - 30.0 { s.low_count = s.low_count + alpha_e }
+
+    stationarity = stationarity / 18.0
+    relative = if s.count < 10 { 0.5f32 } else { relative / 18.0 }
+    noisiness = noisiness / 18.0
+    info.activity = noisiness + (1.0 - noisiness) * relative
+    info.tonality = std.f32.max(max_tonality / 9.0, s.prev_tonality * 0.8)
+    s.prev_tonality = info.tonality
+    info.slope = slope / 64.0
+    s.energy_at = (s.energy_at + 1) % 8
+    s.count = fix_min(s.count + 1, 10000)
+
+    let x = info_features(mut s, loge, alpha)
+    x[18] = variability - 0.78
+    x[20] = info.tonality - 0.154723
+    x[21] = info.activity - 0.724643
+    x[22] = stationarity - 0.743717
+    x[23] = info.slope + 0.069216
+    x[24] = s.low_count - 0.067930
+    let probs = info_network(mut s.rnn, x)
+    info.music = probs[0]
+    info.speech = probs[1]
+    info.bandwidth = bandwidth
+    s.prev_bandwidth = bandwidth
+    info.noisiness = noisiness
+    info.valid = true
+    info
+}
+
+/// How different the spectra of the last eight frames are.
+@overflow(wrap)
+priv fn info_variability(s: InfoState) -> f32 {
+    let near = [1.0e15f32; 8]
+    for i in 0..8u64 {
+        for j in 0..i {
+            let dist: f32 = 0.0
+            for b in 0..INFO_BANDS {
+                let d = s.log_energy[i * 18 + b] - s.log_energy[j * 18 + b]
+                dist += d * d
+            }
+            near[i] = std.f32.min(near[i], dist)
+            near[j] = std.f32.min(near[j], dist)
+        }
+    }
+    let sum: f32 = 0.0
+    for v in near { sum += v }
+    (sum / 8.0 / 18.0).sqrt()
+}
+
+/// Cepstrum of the bands and its changes over time.
+@overflow(wrap)
+priv fn info_features(mut s: InfoState, loge: [f32; 18], alpha: f32) -> [f32; 25] {
+    let bfcc = [0.0f32; 8]
+    let mid = [0.0f32; 8]
+    for i in 0..8u64 {
+        let sum: f32 = 0.0
+        let half: f32 = 0.0
+        for b in 0..16u64 {
+            sum += INFO_DCT_TABLE[i * 16 + b] * loge[b]
+            half += INFO_DCT_TABLE[i * 16 + b] * 0.5 * (s.high[b] + s.low[b])
+        }
+        bfcc[i] = sum
+        mid[i] = half
+    }
+    let x = [0.0f32; 25]
+    let m = s.mem
+    for i in 0..4u64 {
+        x[i] = -0.12299 * (bfcc[i] + m[i + 24]) + 0.49195 * (m[i] + m[i + 16]) + 0.69693 * m[i + 8] - 1.4349 * s.cmean[i]
+        s.cmean[i] = (1.0 - alpha) * s.cmean[i] + alpha * bfcc[i]
+        x[4 + i] = 0.63246 * (bfcc[i] - m[i + 24]) + 0.31623 * (m[i] - m[i + 16])
+    }
+    for i in 0..3u64 { x[8 + i] = 0.53452 * (bfcc[i] + m[i + 24]) - 0.26726 * (m[i] + m[i + 16]) - 0.53452 * m[i + 8] }
+    if s.count > 5 {
+        for i in 0..9u64 { s.std_dev[i] = (1.0 - alpha) * s.std_dev[i] + alpha * x[i] * x[i] }
+    }
+    for i in 0..4u64 { x[i] = bfcc[i] - mid[i] }
+    for i in 0..8u64 {
+        s.mem[i + 24] = m[i + 16]
+        s.mem[i + 16] = m[i + 8]
+        s.mem[i + 8] = m[i]
+        s.mem[i] = bfcc[i]
+    }
+    for i in 0..9u64 { x[11 + i] = s.std_dev[i].sqrt() - INFO_STD_FEATURE_BIAS[i] }
+    x
+}
+
+@inline(always)
+priv fn info_tanh(x: f32) -> f32 {
+    let q = x * x
+    let num = (0.60863042 * q + 96.39235687) * q + 952.52801514
+    let den = (11.88600922 * q + 413.36801147) * q + 952.72399902
+    std.f32.max(-1.0, std.f32.min(1.0, num * x / den))
+}
+
+@inline(always)
+priv fn info_sigmoid(x: f32) -> f32 { 0.5 + 0.5 * info_tanh(0.5 * x) }
+
+/// Adds the product of a matrix stored by columns and `x` to `out`.
+@overflow(wrap)
+priv fn info_matrix(mut out: [f32], weights: [i8], at: u64, stride: u64, x: [f32]) {
+    let n = out.len()
+    for j in 0..x.len() {
+        let v = x[j]
+        let col = weights[at + j * stride..at + j * stride + n]
+        for i in 0..n { out[i] += col[i].to_f32() * v }
+    }
+}
+
+/// One gate of the recurrent layer before its activation.
+priv fn info_gate(gate: u64, input: [f32; 32], state: [f32; 24]) -> [f32; 24] {
+    let out = [0.0f32; 24]
+    for i in 0..24u64 { out[i] = INFO_LAYER1_BIAS[gate * 24 + i].to_f32() }
+    info_matrix(mut out, INFO_LAYER1_WEIGHTS, gate * 24, 72, input)
+    info_matrix(mut out, INFO_LAYER1_RECUR_WEIGHTS, gate * 24, 72, state)
+    for i in 0..24u64 { out[i] = out[i] / 128.0 }
+    out
+}
+
+/// Probabilities of music and of activity.
+priv fn info_network(mut state: [f32; 24], x: [f32; 25]) -> [f32; 2] {
+    let a = [0.0f32; 32]
+    for i in 0..32u64 { a[i] = INFO_LAYER0_BIAS[i].to_f32() }
+    info_matrix(mut a, INFO_LAYER0_WEIGHTS, 0, 32, x)
+    for i in 0..32u64 { a[i] = info_tanh(a[i] / 128.0) }
+
+    let z = info_gate(0, a, state)
+    let r = info_gate(1, a, state)
+    let kept = [0.0f32; 24]
+    for i in 0..24u64 { kept[i] = state[i] * info_sigmoid(r[i]) }
+    let h = info_gate(2, a, kept)
+    for i in 0..24u64 {
+        let g = info_sigmoid(z[i])
+        state[i] = g * state[i] + (1.0 - g) * info_tanh(h[i])
+    }
+
+    let out = [INFO_LAYER2_BIAS[0].to_f32(), INFO_LAYER2_BIAS[1].to_f32()]
+    info_matrix(mut out, INFO_LAYER2_WEIGHTS, 0, 2, state)
+    [info_sigmoid(out[0] / 128.0), info_sigmoid(out[1] / 128.0)]
+}
+
+@inline(always)
+@overflow(wrap)
+priv fn info_next(p: u64) -> u64 { if p + 1 == INFO_RING { 0 } else { p + 1 } }
+
+@inline(always)
+priv fn info_back(p: u64) -> u64 { if p == 0 { INFO_RING - 1 } else { p - 1 } }
+
+/// The result for the next `n` samples, smoothed with what is already known about the following ones.
+@overflow(wrap)
+priv fn info_get(mut s: InfoState, n: u64, rate: u64) -> OpusInfo {
+    let end = s.write_pos
+    let pos = s.read_pos
+    let ahead = (end + INFO_RING - pos) % INFO_RING
+    s.read_part += n / (rate / 400)
+    while s.read_part >= 8 {
+        s.read_part -= 8
+        s.read_pos += 1
+    }
+    if s.read_pos >= INFO_RING { s.read_pos -= INFO_RING }
+    if n > rate / 50 && pos != end { pos = info_next(pos) }
+    if pos == end { pos = info_back(pos) }
+    let start = pos
+    let info = s.ring[pos]
+    if !info.valid { return info }
+
+    let top = info.tonality
+    let sum = info.tonality
+    let count: f32 = 1.0
+    let span: u64 = 6
+    for _ in 0..3u64 {
+        pos = info_next(pos)
+        if pos == end { break }
+        top = std.f32.max(top, s.ring[pos].tonality)
+        sum += s.ring[pos].tonality
+        count += 1.0
+        info.bandwidth = fix_max(info.bandwidth, s.ring[pos].bandwidth)
+        span -= 1
+    }
+    pos = start
+    for _ in 0..span {
+        pos = info_back(pos)
+        if pos == end { break }
+        info.bandwidth = fix_max(info.bandwidth, s.ring[pos].bandwidth)
+    }
+    info.tonality = std.f32.max(sum / count, top - 0.2)
+
+    let mpos = start
+    let vpos = start
+    if ahead > 15 {
+        mpos = (mpos + 5) % INFO_RING
+        vpos = info_next(vpos)
+    }
+    let low: f32 = 1.0
+    let high: f32 = 0.0
+    let vad = s.ring[vpos].speech
+    let weight = std.f32.max(0.1, vad)
+    let mean = weight * s.ring[mpos].music
+    loop {
+        mpos = info_next(mpos)
+        if mpos == end { break }
+        vpos = info_next(vpos)
+        if vpos == end { break }
+        let v = s.ring[vpos].speech
+        // Switching costs less where the signal pauses.
+        low = std.f32.min((mean - 10.0 * (vad - v)) / weight, low)
+        high = std.f32.max((mean + 10.0 * (vad - v)) / weight, high)
+        weight += std.f32.max(0.1, v)
+        mean += std.f32.max(0.1, v) * s.ring[mpos].music
+    }
+    info.music = mean / weight
+    low = std.f32.max(std.f32.min(info.music, low), 0.0)
+    high = std.f32.min(std.f32.max(info.music, high), 1.0)
+    if ahead < 10 {
+        let pmin = low
+        let pmax = high
+        pos = start
+        for _ in 0..fix_max(0, fix_min(s.count - 1, 15)) {
+            pos = info_back(pos)
+            pmin = std.f32.min(pmin, s.ring[pos].music)
+            pmax = std.f32.max(pmax, s.ring[pos].music)
+        }
+        pmin = std.f32.max(0.0, pmin - 0.1 * vad)
+        pmax = std.f32.min(1.0, pmax + 0.1 * vad)
+        let w = 1.0 - 0.1 * ahead.to_f32()
+        low += w * (pmin - low)
+        high += w * (pmax - high)
+    }
+    info.music_min = low
+    info.music_max = high
+    info
+}

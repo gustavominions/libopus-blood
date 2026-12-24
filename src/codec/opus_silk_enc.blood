@@ -1,0 +1,710 @@
+/// SILK encoder: channel state, setup, the frame loop with rate control, and the packet.
+/// Port of `enc_API.c`, `encode_frame_FLP.c`, `control_codec.c`, `control_audio_bandwidth.c` and `control_SNR.c`, libopus 1.5.2.
+namespace opus
+
+/// What the caller asks for, and what the encoder reports back.
+priv struct SilkEncControl {
+    api_channels: u64 = 1
+    channels: u64 = 1
+    api_rate: i32 = 48000
+    ms: i32 = 20
+    bitrate: i32 = 0
+    loss: i32 = 0
+    complexity: i32 = 9
+    fec: bool = false
+    dtx: bool = false
+    cbr: bool = false
+    max_bits: i32 = 0
+    to_mono: bool = false
+    /// The wrapper can hide a change of the internal rate behind a CELT frame.
+    can_switch: bool = false
+    lbrr: bool = false
+    want_khz: i32 = 16
+    min_khz: i32 = 8
+    max_khz: i32 = 16
+    khz: i32 = 0
+    allow_switch: bool = false
+    wide_without_filter: bool = false
+    width: i32 = 0
+    switch_ready: bool = false
+    voiced: bool = false
+    offset: i32 = 0
+}
+
+priv struct SilkEncChannel {
+    fs_khz: i32 = 0
+    api_khz: i32 = 0
+    ms: i32 = 0
+    subframes: u64 = 0
+    subfr_len: u64 = 0
+    frame_len: u64 = 0
+    ltp_mem: u64 = 0
+    order: u64 = 0
+    frames_per_packet: u64 = 0
+    first: bool = true
+    prefill: bool = false
+    prev_lag: i32 = 0
+    prev_signal: i32 = 0
+    ec_prev_lag: i32 = 0
+    ec_prev_signal: i32 = 0
+    /// Frames done, for the dither seed.
+    count: i32 = 0
+    ix: SilkIndices = SilkIndices {}
+    prev_nlsf: [i16; 16] = [0; 16]
+    /// 20 ms of history, the frame and 5 ms of look-ahead.
+    x: [f32; 720] = [0.0; 720]
+    /// Two samples of history, then the frame.
+    input: [i16; 322] = [0; 322]
+    rs: SencResampler = SencResampler {}
+    nsq: NsqState = NsqState {}
+    vad: SencVad = SencVad {}
+    slide: SencSlide = SencSlide {}
+    saved_khz: i32 = 0
+
+    pitch_complexity: u64 = 0
+    pitch_threshold: f32 = 0.0
+    pitch_order: u64 = 0
+    shape_order: u64 = 0
+    la_shape: u64 = 0
+    shape_win: u64 = 0
+    states: i32 = 0
+    interpolate: bool = false
+    survivors: u64 = 0
+    warping: i32 = 0
+    cbr: bool = false
+    loss: i32 = 0
+    snr_q7: i32 = 0
+
+    activity: i32 = 0
+    tilt_q15: i32 = 0
+    quality: [i32; 4] = [0; 4]
+    cutoff: i32 = 193536
+    quiet: i32 = 0
+    in_dtx: bool = false
+    active: [bool; 3] = [false; 3]
+
+    harm_smooth: f32 = 0.0
+    tilt_smooth: f32 = 0.0
+    last_gain: i32 = 0
+    ltp_corr: f32 = 0.0
+    sum_log_gain: i32 = 0
+
+    lbrr_on: bool = false
+    lbrr_flag: bool = false
+    lbrr_raise: i32 = 0
+    lbrr_last_gain: i32 = 0
+    lbrr: [bool; 3] = [false; 3]
+    lbrr_ix: [SilkIndices; 3] = [SilkIndices {}, SilkIndices {}, SilkIndices {}]
+    lbrr_pulses: [[i8; 320]; 3] = [[0; 320]; 3]
+}
+
+/// Parameters of the frame being encoded.
+priv struct SilkEncFrame {
+    pitch: [i32; 4] = [0; 4]
+    gains: [f32; 4] = [0.0; 4]
+    gains_q16: [i32; 4] = [0; 4]
+    /// Gains before quantization, Q16.
+    wanted: [i32; 4] = [0; 4]
+    residual: [f32; 4] = [0.0; 4]
+    ltp: [f32; 20] = [0.0; 20]
+    ltp_gain: f32 = 0.0
+    lpc0: [f32; 16] = [0.0; 16]
+    lpc1: [f32; 16] = [0.0; 16]
+    ar: [[f32; 24]; 4] = [[0.0; 24]; 4]
+    harm: [f32; 4] = [0.0; 4]
+    tilt: [f32; 4] = [0.0; 4]
+    lf_ma: [f32; 4] = [0.0; 4]
+    lf_ar: [f32; 4] = [0.0; 4]
+    lambda: f32 = 0.0
+    input_quality: f32 = 0.0
+    coding_quality: f32 = 0.0
+    pred_gain: f32 = 0.0
+    last_gain: i32 = 0
+}
+
+/// Work memory; nothing in it outlives a frame.
+priv struct SilkEncScratch {
+    window: [f32; 384] = [0.0; 384]
+    pitch_res: [f32; 672] = [0.0; 672]
+    lpc_in: [f32; 384] = [0.0; 384]
+    lpc_res: [f32; 192] = [0.0; 192]
+    f8: [f32; 320] = [0.0; 320]
+    f4: [f32; 160] = [0.0; 160]
+    corr: [f32; 596] = [0.0; 596]
+    pulses: [i8; 320] = [0; 320]
+    x16: [i16; 320] = [0; 320]
+    x10: [i32; 80] = [0; 80]
+    ltp16: [i16; 640] = [0; 640]
+    ltp15: [i32; 640] = [0; 640]
+    delayed_gain: [i32; 40] = [0; 40]
+    paths: [NsqPath; 4] = [NsqPath {}, NsqPath {}, NsqPath {}, NsqPath {}]
+    api: [i16; 960] = [0; 960]
+    /// Bytes of the best attempt that fits.
+    kept: [u8; 1276] = [0; 1276]
+}
+
+struct SilkEncoder {
+    ch: [SilkEncChannel; 2] = [SilkEncChannel {}, SilkEncChannel {}]
+    stereo: SencStereo = SencStereo {}
+    api_channels: u64 = 0
+    channels: u64 = 0
+    prev_channels: u64 = 0
+    allow_switch: bool = false
+    since_switch: i32 = 0
+    lbrr_bits: i32 = 0
+    excess: i32 = 0
+    prev_mid_only: bool = false
+}
+
+pub fn SilkEncoder.new() -> SilkEncoder { SilkEncoder {} }
+
+/// Smoothed cutoff of the input high-pass filter, log2 in Q15.
+pub fn SilkEncoder.cutoff(s: SilkEncoder) -> i32 { s.ch[0].cutoff }
+
+/// Internal rate for this packet, moving towards the wanted one when it can be hidden.
+@overflow(wrap)
+priv fn senc_pick_rate(mut c: SilkEncChannel, mut q: SilkEncControl, allow: bool) -> i32 {
+    let had = if c.fs_khz == 0 { c.saved_khz } else { c.fs_khz }
+    let api = q.api_rate / 1000
+    if had == 0 { return fix_min(q.want_khz, api) }
+    if had > api || had > q.max_khz || had < q.min_khz { return fix_max(fix_min(api, q.max_khz), q.min_khz) }
+    if c.slide.frame >= 256 { c.slide.mode = 0 }
+    if !allow && !q.can_switch { return had }
+    if had > q.want_khz {
+        if c.slide.mode == 0 { c.slide = SencSlide { frame: 256 } }
+        if q.can_switch {
+            c.slide.mode = 0
+            return if had == 16 { 12 } else { 8 }
+        }
+        if c.slide.frame <= 0 {
+            q.switch_ready = true
+            q.max_bits -= q.max_bits * 5 / (q.ms + 5)
+        } else {
+            c.slide.mode = -2
+        }
+    } else if had < q.want_khz {
+        if q.can_switch {
+            c.slide = SencSlide { mode: 1 }
+            return if had == 8 { 12 } else { 16 }
+        }
+        if c.slide.mode == 0 {
+            q.switch_ready = true
+            q.max_bits -= q.max_bits * 5 / (q.ms + 5)
+        } else {
+            c.slide.mode = 1
+        }
+    } else if c.slide.mode < 0 {
+        c.slide.mode = 1
+    }
+    had
+}
+
+/// Puts the predictors back to the start of a stream.
+priv fn senc_forget(mut c: SilkEncChannel) {
+    c.harm_smooth = 0.0
+    c.tilt_smooth = 0.0
+    c.nsq = NsqState {}
+    c.prev_nlsf = [0; 16]
+    c.slide.state = [0; 2]
+    c.prev_lag = 100
+    c.last_gain = 10
+    c.prev_signal = 0
+    c.first = true
+}
+
+@overflow(wrap)
+priv fn senc_setup(mut c: SilkEncChannel, mut q: SilkEncControl, allow: bool, force_khz: i32) {
+    c.cbr = q.cbr
+    let khz = senc_pick_rate(mut c, mut q, allow)
+    if force_khz != 0 { khz = force_khz }
+    let api = q.api_rate / 1000
+    if c.fs_khz != khz || c.api_khz != api {
+        if c.fs_khz != 0 {
+            // The history moves to the new rate through the caller's rate.
+            let ms = c.subframes * 10 + 5
+            let own = [0i16; 720]
+            let wide = [0i16; 2160]
+            let n = ms * c.fs_khz.to_u64()
+            for i in 0..n { own[i] = fix_sat16(fix_nearest(c.x[i])) }
+            let back = senc_resampler(c.fs_khz.to_u64(), api.to_u64(), false)
+            back.run(own[..n], mut wide[..ms * api.to_u64()])
+            c.rs = senc_resampler(api.to_u64(), khz.to_u64(), true)
+            let m = ms * khz.to_u64()
+            c.rs.run(wide[..ms * api.to_u64()], mut own[..m])
+            for i in 0..m { c.x[i] = own[i].to_f32() }
+        } else {
+            c.rs = senc_resampler(api.to_u64(), khz.to_u64(), true)
+        }
+    }
+    c.api_khz = api
+    c.ms = q.ms
+    c.frames_per_packet = if q.ms <= 20 { 1 } else { (q.ms / 20).to_u64() }
+    c.subframes = if q.ms == 10 { 2 } else { 4 }
+    if c.fs_khz != khz {
+        senc_forget(mut c)
+        c.fs_khz = khz
+    }
+    let fs = khz.to_u64()
+    c.order = if khz == 16 { 16 } else { 10 }
+    c.subfr_len = 5 * fs
+    c.frame_len = c.subfr_len * c.subframes
+    c.ltp_mem = 20 * fs
+
+    let level = q.complexity
+    c.la_shape = 5 * fs
+    c.warping = if level >= 4 { khz * 983 } else { 0 }
+    c.interpolate = level >= 4
+    c.pitch_complexity = if level >= 8 { 2 } else { 1 }
+    if level < 1 || level == 2 {
+        c.pitch_complexity = 0
+        c.pitch_threshold = 0.8
+        c.pitch_order = 6
+        c.shape_order = 12
+        c.la_shape = 3 * fs
+        c.states = if level < 1 { 1 } else { 2 }
+        c.survivors = 2
+    } else if level < 4 {
+        c.pitch_threshold = 0.76
+        c.pitch_order = 8
+        c.shape_order = 14
+        c.states = if level < 2 { 1 } else { 2 }
+        c.survivors = if level < 2 { 3 } else { 4 }
+    } else if level < 6 {
+        c.pitch_threshold = 0.74
+        c.pitch_order = 10
+        c.shape_order = 16
+        c.states = 2
+        c.survivors = 6
+    } else if level < 8 {
+        c.pitch_threshold = 0.72
+        c.pitch_order = 12
+        c.shape_order = 20
+        c.states = 3
+        c.survivors = 8
+    } else {
+        c.pitch_threshold = 0.7
+        c.pitch_order = 16
+        c.shape_order = 24
+        c.states = 4
+        c.survivors = 16
+    }
+    if c.pitch_order > c.order { c.pitch_order = c.order }
+    c.shape_win = 5 * fs + 2 * c.la_shape
+    c.loss = q.loss
+    if q.lbrr { c.lbrr_raise = if c.lbrr_on { fix_max(7 - fix_mulwb(c.loss, 13107), 3) } else { 7 } }
+    c.lbrr_on = q.lbrr
+}
+
+/// Target signal-to-noise ratio for a bitrate.
+@overflow(wrap)
+priv fn senc_control_snr(mut c: SilkEncChannel, rate: i32) {
+    let v = if c.subframes == 2 { rate - 2000 - c.fs_khz / 16 } else { rate }
+    let t = match c.fs_khz { 8 => SILK_TARGETRATE_NB_21[..], 12 => SILK_TARGETRATE_MB_21[..], _ => SILK_TARGETRATE_WB_21[..] }
+    let i = fix_min((v + 200) / 400 - 10, t.len().to_i32() - 1)
+    c.snr_q7 = if i <= 0 { 0 } else { t[i.to_u64()].to_i32() * 21 }
+}
+
+/// Voice activity of the frame at `at`; `active` is the caller's decision: -1 unknown, 0 none, 1 voice or music.
+@overflow(wrap)
+priv fn senc_detect_voice(mut c: SilkEncChannel, at: u64, active: i32) {
+    let frame = c.input
+    senc_voice_activity(mut c, frame[1..1 + c.frame_len])
+    if active == 0 && c.activity >= 13 { c.activity = 12 }
+    c.active[at] = c.activity >= 13
+    if c.active[at] {
+        c.quiet = 0
+        c.in_dtx = false
+        c.ix.signal_type = 1
+        return
+    }
+    c.ix.signal_type = 0
+    c.quiet += 1
+    if c.quiet <= 10 {
+        c.in_dtx = false
+    } else if c.quiet > 30 {
+        c.quiet = 10
+        c.in_dtx = false
+    }
+}
+
+priv fn senc_gain_id(ix: [i32; 4], n: u64) -> i32 {
+    let id: i32 = 0
+    for k in 0..n { id = ix[k] + (id << 8) }
+    id
+}
+
+/// A coarser copy of the frame for the next packet.
+@overflow(wrap)
+priv fn senc_make_copy(mut c: SilkEncChannel, f: SilkEncFrame, mut k: SilkEncScratch, at: u64, conditional: bool) {
+    if !c.lbrr_on || c.activity <= 77 { return }
+    c.lbrr[at] = true
+    let ix = c.ix.clone()
+    if at == 0 || !c.lbrr[at - 1] {
+        c.lbrr_last_gain = c.last_gain
+        ix.gains[0] = fix_min(ix.gains[0] + c.lbrr_raise, 63)
+    }
+    let g = f.clone()
+    g.gains_q16 = senc_dequantize_gains(ix.gains, mut c.lbrr_last_gain, conditional, c.subframes)
+    let nsq = c.nsq.clone()
+    nsq_run(mut nsq, c, g, mut ix, mut k)
+    c.lbrr_ix[at] = move ix
+    for i in 0..c.frame_len { c.lbrr_pulses[at][i] = k.pulses[i] }
+}
+
+/// Encodes frame `at` of the packet, `c.input[1..]`, in at most `max_bits` counted from the start of the packet.
+@overflow(wrap)
+priv fn senc_frame(
+    mut c: SilkEncChannel, mut k: SilkEncScratch, mut r: OpusRangeEnc, at: u64, coding: SilkCoding, max_bits: i32, cbr: bool
+) {
+    let n = c.frame_len
+    let mem = c.ltp_mem
+    let ahead = 5 * c.fs_khz.to_u64()
+    c.ix.seed = c.count & 3
+    c.count += 1
+    senc_slide(mut c.slide, mut c.input[1..1 + n])
+    for i in 0..n { c.x[mem + ahead + i] = c.input[1 + i].to_f32() }
+    for i in 0..8u64 { c.x[mem + ahead + i * (n >> 3)] += if (i & 2) == 0 { 1.0e-6 } else { -1.0e-6 } }
+    if !c.prefill {
+        let f = SilkEncFrame {}
+        senc_find_pitch(mut c, mut f, mut k)
+        senc_shape_noise(mut c, mut f, mut k)
+        senc_find_prediction(mut c, mut f, mut k, coding)
+        senc_process_gains(mut c, mut f, coding)
+        for i in 0..n { k.x16[i] = fix_nearest(c.x[mem + i]).to_i16() }
+        senc_make_copy(mut c, f, mut k, at, coding is .Conditional)
+        senc_fit(mut c, mut f, mut k, mut r, coding, max_bits, cbr)
+        c.prev_lag = f.pitch[c.subframes - 1]
+        c.prev_signal = c.ix.signal_type
+        c.first = false
+    }
+    for i in 0..mem + ahead { c.x[i] = c.x[n + i] }
+}
+
+/// Quantizes and writes the frame, scaling the gains until it fits.
+@overflow(wrap)
+priv fn senc_fit(
+    mut c: SilkEncChannel, mut f: SilkEncFrame, mut k: SilkEncScratch, mut r: OpusRangeEnc, coding: SilkCoding, max_bits: i32, cbr: bool
+) {
+    let conditional = coding is .Conditional
+    let margin = if cbr { 5 } else { max_bits / 4 }
+    let n = c.subframes
+    let start = r.s
+    let nsq0 = c.nsq.clone()
+    let seed = c.ix.seed
+    let lag0 = c.ec_prev_lag
+    let signal0 = c.ec_prev_signal
+    // Best attempt that fits, and the state after it.
+    let low_range = r.s
+    let low_nsq = nsq0.clone()
+    let low_gain: i32 = 0
+    let low = false
+    let high = false
+    let low_bits: i32 = 0
+    let high_bits: i32 = 0
+    let low_mult: i32 = 0
+    let high_mult: i32 = 0
+    let low_id: i32 = -1
+    let high_id: i32 = -1
+    let id = senc_gain_id(c.ix.gains, n)
+    let mult: i32 = 256
+    let lock = [false; 4]
+    let best_mult = [0i32; 4]
+    let best_sum = [0i32; 4]
+    let bits: i32 = 0
+    for iter in 0..7u64 {
+        if id == low_id {
+            bits = low_bits
+        } else if id == high_id {
+            bits = high_bits
+        } else {
+            if iter > 0 {
+                r.s = start
+                c.nsq = nsq0.clone()
+                c.ix.seed = seed
+                c.ec_prev_lag = lag0
+                c.ec_prev_signal = signal0
+            }
+            let ix = c.ix.clone()
+            let nsq = c.nsq.clone()
+            nsq_run(mut nsq, c, f, mut ix, mut k)
+            c.nsq = move nsq
+            c.ix.seed = ix.seed
+            ix = c.ix.clone()
+            senc_write_indices(mut c, mut r, ix, false, coding)
+            senc_write_pulses(mut r, k.pulses, ix.signal_type, ix.quant_offset, c.frame_len)
+            bits = r.tell()
+            if iter == 6 && !low && bits > max_bits {
+                // Nothing fits: send the frame without pulses.
+                r.s = start
+                c.last_gain = f.last_gain
+                c.ix.gains = [4; 4]
+                if !conditional { c.ix.gains[0] = f.last_gain }
+                c.ec_prev_lag = lag0
+                c.ec_prev_signal = signal0
+                k.pulses = [0; 320]
+                ix = c.ix.clone()
+                senc_write_indices(mut c, mut r, ix, false, coding)
+                senc_write_pulses(mut r, k.pulses, ix.signal_type, ix.quant_offset, c.frame_len)
+                bits = r.tell()
+            }
+            if !cbr && iter == 0 && bits <= max_bits { return }
+        }
+        if iter == 6 {
+            if low && (id == low_id || bits > max_bits) {
+                r.s = low_range
+                for i in 0..r.s.offs { r.buf[i] = k.kept[i] }
+                c.nsq = low_nsq.clone()
+                c.last_gain = low_gain
+            }
+            return
+        }
+        if bits > max_bits {
+            if !low && iter >= 2 {
+                f.lambda = std.f32.max(f.lambda * 1.5, 1.5)
+                c.ix.quant_offset = 0
+                high = false
+                high_id = -1
+            } else {
+                high = true
+                high_bits = bits
+                high_mult = mult
+                high_id = id
+            }
+        } else if bits < max_bits - margin {
+            low = true
+            low_bits = bits
+            low_mult = mult
+            if id != low_id {
+                low_id = id
+                low_range = r.s
+                for i in 0..r.s.offs { k.kept[i] = r.buf[i] }
+                low_nsq = c.nsq.clone()
+                low_gain = c.last_gain
+            }
+        } else {
+            return
+        }
+        if !low && bits > max_bits {
+            for s in 0..n {
+                let sum: i32 = 0
+                for i in s * c.subfr_len..(s + 1) * c.subfr_len { sum += fix_abs(k.pulses[i].to_i32()) }
+                if iter == 0 || (sum < best_sum[s] && !lock[s]) {
+                    best_sum[s] = sum
+                    best_mult[s] = mult
+                } else {
+                    lock[s] = true
+                }
+            }
+        }
+        if low && high {
+            let span = high_mult - low_mult
+            mult = low_mult + span * (max_bits - low_bits) / (high_bits - low_bits)
+            if mult > low_mult + (span >> 2) {
+                mult = low_mult + (span >> 2)
+            } else if mult < high_mult - (span >> 2) {
+                mult = high_mult - (span >> 2)
+            }
+        } else if bits > max_bits {
+            mult = fix_min(1024, mult * 3 / 2)
+        } else {
+            mult = fix_max(64, mult * 4 / 5)
+        }
+        let q = [0i32; 4]
+        for s in 0..n { q[s] = fix_shl_sat(fix_mulwb(f.wanted[s], if lock[s] { best_mult[s] } else { mult }), 8) }
+        c.last_gain = f.last_gain
+        c.ix.gains = senc_quantize_gains(mut q, mut c.last_gain, conditional, n)
+        id = senc_gain_id(c.ix.gains, n)
+        f.gains_q16 = q
+    }
+}
+
+/// Header bits (to be patched later) and the copies of the previous packet's frames. Returns the size of the copies in bits.
+@overflow(wrap)
+priv fn senc_write_copies(mut s: SilkEncoder, mut r: OpusRangeEnc, chans: u64) -> i32 {
+    let frames = s.ch[0].frames_per_packet
+    let space = [(256 - (256 >> ((frames + 1) * chans))).to_u8(), 0u8]
+    r.icdf(0, space, 0, 8)
+    let before = r.tell()
+    for n in 0..chans {
+        let mask: i32 = 0
+        for i in 0..frames { if s.ch[n].lbrr[i] { mask |= 1i32 << i.to_i32() } }
+        s.ch[n].lbrr_flag = mask > 0
+        if mask > 0 && frames > 1 {
+            if frames == 2 { r.icdf(mask - 1, SILK_LBRR_FLAGS_2_ICDF, 0, 8) } else { r.icdf(mask - 1, SILK_LBRR_FLAGS_3_ICDF, 0, 8) }
+        }
+    }
+    for i in 0..frames {
+        for n in 0..chans {
+            if !s.ch[n].lbrr[i] { continue }
+            if chans == 2 && n == 0 {
+                stereo_write(mut r, s.stereo.ix[i])
+                if !s.ch[1].lbrr[i] { r.icdf(if s.stereo.mid_only[i] { 1 } else { 0 }, SILK_STEREO_ONLY_CODE_MID_ICDF, 0, 8) }
+            }
+            let coding: SilkCoding = if i > 0 && s.ch[n].lbrr[i - 1] { .Conditional } else { .Independent }
+            let ix = s.ch[n].lbrr_ix[i].clone()
+            senc_write_indices(mut s.ch[n], mut r, ix, true, coding)
+            senc_write_pulses(mut r, s.ch[n].lbrr_pulses[i], ix.signal_type, ix.quant_offset, s.ch[n].frame_len)
+        }
+    }
+    for n in 0..chans { s.ch[n].lbrr = [false; 3] }
+    r.tell() - before
+}
+
+/// Converts frame samples of one channel (or of the average of both) into `c.input`.
+@overflow(wrap)
+priv fn senc_take_input(mut c: SilkEncChannel, mut k: SilkEncScratch, pcm: [i16], api_channels: u64, side: u64, average: bool) {
+    let n = pcm.len() / api_channels
+    if average {
+        for i in 0..n { k.api[i] = fix_round(pcm[2 * i].to_i32() + pcm[2 * i + 1].to_i32(), 1).to_i16() }
+    } else {
+        for i in 0..n { k.api[i] = pcm[api_channels * i + side] }
+    }
+    let to = c.frame_len + 2
+    c.rs.run(k.api[..n], mut c.input[2..to])
+}
+
+/// Encodes one packet of 10, 20, 40 or 60 ms. `prefill`: 0 none, 1 warms up from nothing with 10 ms,
+/// 2 the same but keeps the rate. Returns the size in bytes, 0 for a frame that DTX drops.
+@overflow(wrap)
+pub fn SilkEncoder.encode(
+    mut s: SilkEncoder, mut q: SilkEncControl, mut k: SilkEncScratch, pcm: [i16], mut r: OpusRangeEnc, prefill: i32, active: i32
+) -> u64 {
+    let chans = q.channels
+    q.switch_ready = false
+    if chans > s.channels {
+        let first = s.ch[0].rs.clone()
+        s.ch[1] = SilkEncChannel {}
+        let mid = s.stereo.mid
+        s.stereo = SencStereo { mid }
+        if s.api_channels == 2 { s.ch[1].rs = move first }
+    }
+    let transition = q.ms != s.ch[0].ms || s.channels != chans
+    s.api_channels = q.api_channels
+    s.channels = chans
+    let ms = q.ms
+    let complexity = q.complexity
+    if prefill > 0 {
+        let slide = s.ch[0].slide
+        let khz = s.ch[0].fs_khz
+        for n in 0..chans {
+            s.ch[n] = SilkEncChannel {}
+            if prefill == 2 {
+                s.ch[n].slide = slide
+                s.ch[n].saved_khz = khz
+            }
+            s.ch[n].prefill = true
+        }
+        q.ms = 10
+        q.complexity = 0
+    }
+    for n in 0..chans {
+        senc_setup(mut s.ch[n], mut q, s.allow_switch, if n == 1 { s.ch[0].fs_khz } else { 0 })
+        if s.ch[n].first || transition { s.ch[n].lbrr = [false; 3] }
+        s.ch[n].in_dtx = q.dtx
+    }
+    let frames = s.ch[0].frames_per_packet
+    let fs = s.ch[0].fs_khz.to_u64()
+    let len = s.ch[0].frame_len
+    let step = pcm.len() / frames
+    let used: u64 = 0
+    for at in 0..frames {
+        let part = pcm[at * step..(at + 1) * step]
+        if q.api_channels == 2 && chans == 2 {
+            if s.prev_channels == 1 && at == 0 { s.ch[1].rs = s.ch[0].rs.clone() }
+            senc_take_input(mut s.ch[0], mut k, part, 2, 0, false)
+            senc_take_input(mut s.ch[1], mut k, part, 2, 1, false)
+        } else {
+            senc_take_input(mut s.ch[0], mut k, part, q.api_channels, 0, q.api_channels == 2)
+            if q.api_channels == 2 && s.prev_channels == 2 && at == 0 {
+                senc_take_input(mut s.ch[1], mut k, part, 2, 0, true)
+                for i in 2..len + 2 { s.ch[0].input[i] = ((s.ch[0].input[i].to_i32() + s.ch[1].input[i].to_i32()) >> 1).to_i16() }
+            }
+        }
+        s.allow_switch = false
+        let copies: i32 = 0
+        if at == 0 && prefill == 0 {
+            copies = senc_write_copies(mut s, mut r, chans)
+        }
+        senc_track_cutoff(mut s.ch[0])
+        let bits = q.bitrate * q.ms / 1000
+        if prefill == 0 {
+            s.lbrr_bits = if copies < 10 { 0 } else if s.lbrr_bits < 10 { copies } else { (s.lbrr_bits + copies) / 2 }
+            bits -= s.lbrr_bits
+        }
+        bits /= frames.to_i32()
+        let target = fix_mulbb(bits, if q.ms == 10 { 100 } else { 50 }) - s.excess * 2
+        if prefill == 0 && at > 0 { target -= (r.tell() - s.lbrr_bits - bits * at.to_i32()) * 2 }
+        target = fix_limit(target, fix_min(q.bitrate, 5000), fix_max(q.bitrate, 5000))
+
+        let rates = [target, 0]
+        if chans == 2 {
+            let b = s.ch[1].input
+            let (mid_rate, side_rate) = stereo_downmix(
+                mut s.stereo, mut s.ch[0].input, mut b, at, target, s.ch[0].activity, q.to_mono, fs, len
+            )
+            s.ch[1].input = b
+            rates = [mid_rate, side_rate]
+            if s.stereo.mid_only[at] {
+                s.ch[1].active[at] = false
+            } else {
+                if s.prev_mid_only { senc_forget(mut s.ch[1]) }
+                senc_detect_voice(mut s.ch[1], at, active)
+            }
+            if prefill == 0 {
+                stereo_write(mut r, s.stereo.ix[at])
+                if !s.ch[1].active[at] { r.icdf(if s.stereo.mid_only[at] { 1 } else { 0 }, SILK_STEREO_ONLY_CODE_MID_ICDF, 0, 8) }
+            }
+        } else {
+            for i in 0..2u64 {
+                s.ch[0].input[i] = s.stereo.mid[i]
+                s.stereo.mid[i] = s.ch[0].input[len + i]
+            }
+        }
+        senc_detect_voice(mut s.ch[0], at, active)
+
+        for n in 0..chans {
+            let most = q.max_bits
+            if frames == 2 && at == 0 { most = most * 3 / 5 }
+            if frames == 3 && at == 0 { most = most * 2 / 5 }
+            if frames == 3 && at == 1 { most = most * 3 / 4 }
+            let cbr = q.cbr && at + 1 == frames
+            if chans == 2 && n == 0 && rates[1] > 0 {
+                cbr = false
+                most -= q.max_bits / (frames.to_i32() * 2)
+            }
+            if rates[n] <= 0 { continue }
+            senc_control_snr(mut s.ch[n], rates[n])
+            let coding: SilkCoding = if at == 0 { .Independent } else if n > 0 && s.prev_mid_only { .IndependentNoLtpScale } else { .Conditional }
+            senc_frame(mut s.ch[n], mut k, mut r, at, coding, most, cbr)
+            used = if prefill > 0 { 0 } else { ((r.tell() + 7) >> 3).to_u64() }
+        }
+        s.prev_mid_only = chans == 2 && s.stereo.mid_only[at]
+    }
+    if prefill == 0 {
+        let flags: u32 = 0
+        for n in 0..chans {
+            for i in 0..frames { flags = (flags << 1) | (if s.ch[n].active[i] { 1 } else { 0 }) }
+            flags = (flags << 1) | (if s.ch[n].lbrr_flag { 1 } else { 0 })
+        }
+        r.patch(flags, ((frames + 1) * chans).to_u32())
+        if s.ch[0].in_dtx && (chans == 1 || s.ch[1].in_dtx) { used = 0 }
+        s.excess = fix_limit(s.excess + used.to_i32() * 8 - q.bitrate * q.ms / 1000, 0, 10000)
+        // The longer the wait, the louder the moment that is still quiet enough to switch the rate.
+        s.allow_switch = s.ch[0].activity < fix_mlawb(13, 3188, s.since_switch)
+        s.since_switch = if s.allow_switch { 0 } else { s.since_switch + q.ms }
+    }
+    s.prev_channels = chans
+    q.allow_switch = s.allow_switch
+    q.wide_without_filter = fs == 16 && s.ch[0].slide.mode == 0
+    q.khz = s.ch[0].fs_khz
+    q.width = if q.to_mono { 0 } else { s.stereo.smooth }
+    if prefill > 0 {
+        q.ms = ms
+        q.complexity = complexity
+        for n in 0..chans { s.ch[n].prefill = false }
+    }
+    let ix = s.ch[0].ix.clone()
+    q.voiced = ix.signal_type == SILK_VOICED
+    q.offset = SILK_QUANTIZATION_OFFSETS_Q10[((ix.signal_type >> 1) * 2 + ix.quant_offset).to_u64()].to_i32()
+    used
+}

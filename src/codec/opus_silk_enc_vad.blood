@@ -1,0 +1,181 @@
+/// SILK encoder: voice activity, the cutoff of the input high-pass filter and the filter that hides bandwidth switches.
+/// Port of `VAD.c`, `ana_filt_bank_1.c`, `HP_variable_cutoff.c` and `LP_variable_cutoff.c` from libopus 1.5.2.
+namespace opus
+
+priv struct SencVad {
+    split0: [i32; 2] = [0; 2]
+    split1: [i32; 2] = [0; 2]
+    split2: [i32; 2] = [0; 2]
+    before: [i32; 4] = [0; 4]
+    ratio: [i32; 4] = [25600; 4]
+    last: i32 = 0
+    level: [i32; 4] = [5000, 2500, 1600, 1200]
+    inverse: [i32; 4] = [429496, 858993, 1342177, 1789569]
+    count: i32 = 15
+}
+
+/// Low and high halves of the band, each at half the rate. The low half replaces the input.
+@overflow(wrap)
+priv fn vad_split(mut x: [i16], mut high: [i16], mut s: [i32; 2]) {
+    for k in 0..high.len() {
+        let v = x[2 * k].to_i32() << 10
+        let y = v - s[0]
+        let d = fix_mlawb(y, y, -24290)
+        let a = s[0] + d
+        s[0] = v + d
+        v = x[2 * k + 1].to_i32() << 10
+        d = fix_mulwb(v - s[1], 10788)
+        let b = s[1] + d
+        s[1] = v + d
+        x[k] = fix_sat16(fix_round(b + a, 11))
+        high[k] = fix_sat16(fix_round(b - a, 11))
+    }
+}
+
+/// Energy of a band over four parts; the last counts half here and half in the next frame.
+@overflow(wrap)
+priv fn vad_energy(x: [i16], mut before: i32) -> i32 {
+    let len = x.len() / 4
+    let total = before
+    for s in 0..4u64 {
+        let sum: i32 = 0
+        for i in s * len..(s + 1) * len {
+            let v = x[i].to_i32() >> 3
+            sum += v * v
+        }
+        before = sum
+        total = fix_add_pos_sat(total, if s < 3 { sum } else { sum >> 1 })
+    }
+    total
+}
+
+/// Speech activity in Q8. Also sets the spectral tilt and the quality of each band.
+@overflow(wrap)
+priv fn senc_voice_activity(mut c: SilkEncChannel, frame: [i16]) {
+    let n = frame.len()
+    let low = [0i16; 320]
+    let h1 = [0i16; 160]
+    let h2 = [0i16; 80]
+    let h3 = [0i16; 40]
+    for i in 0..n { low[i] = frame[i] }
+    vad_split(mut low[..n], mut h1[..n / 2], mut c.vad.split0)
+    vad_split(mut low[..n / 2], mut h2[..n / 4], mut c.vad.split1)
+    vad_split(mut low[..n / 4], mut h3[..n / 8], mut c.vad.split2)
+    let prev = c.vad.last
+    for i in 0..n / 8 {
+        let v = low[i].to_i32() >> 1
+        low[i] = (v - prev).to_i16()
+        prev = v
+    }
+    c.vad.last = prev
+
+    let nrg = [0i32; 4]
+    nrg[0] = vad_energy(low[..n / 8], mut c.vad.before[0])
+    nrg[1] = vad_energy(h3[..n / 8], mut c.vad.before[1])
+    nrg[2] = vad_energy(h2[..n / 4], mut c.vad.before[2])
+    nrg[3] = vad_energy(h1[..n / 2], mut c.vad.before[3])
+
+    // Background noise follows the energy: fast down, slowly up.
+    let least: i32 = 0
+    if c.vad.count < 1000 {
+        least = 32767 / ((c.vad.count >> 4) + 1)
+        c.vad.count += 1
+    }
+    for b in 0..4u64 {
+        let level = c.vad.level[b]
+        let e = fix_add_pos_sat(nrg[b], 50 / (b.to_i32() + 1))
+        let inv = 0x7fff_ffff / e
+        let coef = if e > level << 3 { 128 } else if e < level { 1024 } else { fix_mulwb(fix_mulww(inv, level), 2048) }
+        coef = fix_max(coef, least)
+        c.vad.inverse[b] = fix_mlawb(c.vad.inverse[b], inv - c.vad.inverse[b], coef)
+        c.vad.level[b] = fix_min(0x7fff_ffff / c.vad.inverse[b], 0x00ff_ffff)
+    }
+
+    let sum: i32 = 0
+    let tilt: i32 = 0
+    let ratio = [256i32; 4]
+    let speech: i32 = 0
+    for b in 0..4u64 {
+        let level = c.vad.level[b]
+        let over = nrg[b] - level
+        speech += (b.to_i32() + 1) * (over >> 4)
+        if over <= 0 { continue }
+        ratio[b] = if nrg[b] < 0x0080_0000 { (nrg[b] << 8) / (level + 1) } else { nrg[b] / ((level >> 8) + 1) }
+        let snr = fix_lin2log(ratio[b]) - 1024
+        sum += fix_mulbb(snr, snr)
+        if over < 1 << 20 { snr = fix_mulwb(fix_sqrt(over) << 6, snr) }
+        tilt = fix_mlawb(tilt, match b { 0 => 30000, 1 => 6000, _ => -12000 }, snr)
+    }
+    let snr = (3 * fix_sqrt(sum / 4)).to_i16().to_i32()
+    let activity = fix_sigmoid(fix_mulwb(45000, snr) - 128)
+    c.tilt_q15 = (fix_sigmoid(tilt) - 16384) << 1
+    let fs = c.fs_khz.to_u64()
+    if n == 20 * fs { speech = speech >> 1 }
+    if speech <= 0 {
+        activity = activity >> 1
+    } else if speech < 16384 {
+        activity = fix_mulwb(32768 + fix_sqrt(speech << 16), activity)
+    }
+    c.activity = fix_min(activity >> 7, 255)
+    let smooth = fix_mulwb(4096, fix_mulwb(activity, activity))
+    if n == 10 * fs { smooth = smooth >> 1 }
+    for b in 0..4u64 {
+        c.vad.ratio[b] = fix_mlawb(c.vad.ratio[b], ratio[b] - c.vad.ratio[b], smooth)
+        c.quality[b] = fix_sigmoid((3 * (fix_lin2log(c.vad.ratio[b]) - 1024) - 2048) >> 4)
+    }
+}
+
+/// Moves the high-pass cutoff (log2 in Q15) towards the pitch of the speaker.
+@overflow(wrap)
+priv fn senc_track_cutoff(mut c: SilkEncChannel) {
+    if c.prev_signal != SILK_VOICED { return }
+    let log = fix_lin2log(((c.fs_khz * 1000) << 16) / c.prev_lag) - 2048
+    let q = c.quality[0]
+    log = fix_mlawb(log, fix_mulwb((-q) << 2, q), log - (fix_lin2log(60 << 16) - 2048))
+    let d = log - (c.cutoff >> 8)
+    if d < 0 { d *= 3 }
+    d = fix_limit(d, -51, 51)
+    c.cutoff = fix_limit(fix_mlawb(c.cutoff, fix_mulbb(c.activity, d), 6554), fix_lin2log(60) << 8, fix_lin2log(100) << 8)
+}
+
+/// Low-pass filter that slides while the internal rate is about to change.
+@derive(Copy)
+priv struct SencSlide {
+    state: [i32; 2] = [0; 2]
+    frame: i32 = 0
+    /// 0: off, -2: closing, 1: opening.
+    mode: i32 = 0
+}
+
+@overflow(wrap)
+priv fn senc_slide(mut s: SencSlide, mut x: [i16]) {
+    if s.mode == 0 { return }
+    let pos = (256 - s.frame) << 10
+    let i = (pos >> 16).to_u64()
+    let frac = pos & 0xffff
+    let b = [0i32; 3]
+    let a = [0i32; 2]
+    for n in 0..3u64 { b[n] = slide_tap(SILK_TRANSITION_LP_B_Q28, i, 3, n, frac) }
+    for n in 0..2u64 { a[n] = slide_tap(SILK_TRANSITION_LP_A_Q28, i, 2, n, frac) }
+    s.frame = fix_limit(s.frame + s.mode, 0, 256)
+    let l0 = (-a[0]) & 0x3fff
+    let h0 = (-a[0]) >> 14
+    let l1 = (-a[1]) & 0x3fff
+    let h1 = (-a[1]) >> 14
+    for e in mut x {
+        let v = e.to_i32()
+        let y = fix_mlawb(s.state[0], b[0], v) << 2
+        let t = s.state[1] + fix_round(fix_mulwb(y, l0), 14)
+        s.state[0] = fix_mlawb(fix_mlawb(t, y, h0), b[1], v)
+        t = fix_round(fix_mulwb(y, l1), 14)
+        s.state[1] = fix_mlawb(fix_mlawb(t, y, h1), b[2], v)
+        e = fix_sat16((y + 16383) >> 14)
+    }
+}
+
+@overflow(wrap)
+priv fn slide_tap(t: [i32], i: u64, row: u64, n: u64, frac: i32) -> i32 {
+    if i >= 4 { return t[4 * row + n] }
+    let a = t[i * row + n]
+    a + (((t[(i + 1) * row + n] - a).to_i64() * frac.to_i64()) >> 16).to_i32()
+}

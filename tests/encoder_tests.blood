@@ -1,0 +1,55 @@
+namespace opus
+
+test "opus celt encoder interoperates with decoder" {
+    assert celt_roundtrip()
+}
+
+priv fn celt_roundtrip() -> bool {
+    let encoder = match OpusEncoder.new(48000, 1, .LowDelay) {
+        .None => return false
+        .Some(value) => value
+    }
+    let enc_scratch = OpusEncScratch.new()
+    let decoder = OpusDecoder.new(1)
+    let dec_scratch = OpusScratch.new()
+    let pcm = [0i16; 960]
+    for i in 0..pcm.len() { pcm[i] = (9000.0 * (2.0 * 3.14159265 * 440.0 * i.to_f64() / 48000.0).sin()).to_i16() }
+    let packet = [0u8; 1275]
+    let decoded = [0i16; 960]
+    let size = match encoder.encode(mut enc_scratch, pcm, mut packet) {
+        .None => return false
+        .Some(value) => value
+    }
+    match decoder.decode(mut dec_scratch, packet[..size], mut decoded) {
+        .Some(samples) => if samples != 960 { return false }
+        .None => return false
+    }
+    encoder.final_range() == decoder.final_range()
+}
+
+test "opus silk encoder interoperates with decoder" {
+    assert silk_roundtrip()
+}
+
+priv fn silk_roundtrip() -> bool {
+    let encoder = match OpusEncoder.new(16000, 1, .Voip) {
+        .None => return false
+        .Some(value) => value
+    }
+    let enc_scratch = OpusEncScratch.new()
+    let decoder = OpusDecoder.new(1)
+    let dec_scratch = OpusScratch.new()
+    let pcm = [0i16; 320]
+    for i in 0..pcm.len() { pcm[i] = (9000.0 * (2.0 * 3.14159265 * 150.0 * i.to_f64() / 16000.0).sin()).to_i16() }
+    let packet = [0u8; 1275]
+    let decoded = [0i16; 960]
+    let size = match encoder.encode(mut enc_scratch, pcm, mut packet) {
+        .None => return false
+        .Some(value) => value
+    }
+    match decoder.decode(mut dec_scratch, packet[..size], mut decoded) {
+        .Some(samples) => if samples != 960 { return false }
+        .None => return false
+    }
+    encoder.final_range() == decoder.final_range()
+}

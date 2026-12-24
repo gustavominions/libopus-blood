@@ -1,0 +1,183 @@
+/// SILK encoder: noise shaping filters and gains. Port of `noise_shape_analysis_FLP.c`, `warped_autocorrelation_FLP.c`
+/// and `process_gains_FLP.c` from libopus 1.5.2.
+namespace opus
+
+@overflow(wrap)
+priv fn shape_autocorrelation(mut out: [f32; 25], x: [f32], warping: f32, order: u64) {
+    let w = warping.to_f64()
+    let state = [0.0f64; 26]
+    let sum = [0.0f64; 26]
+    for n in 0..x.len() {
+        let first = x[n].to_f64()
+        let a = first
+        let i: u64 = 0
+        while i < order {
+            let b = state[i] + w * (state[i + 1] - a)
+            state[i] = a
+            sum[i] = sum[i] + first * a
+            a = state[i + 1] + w * (state[i + 2] - b)
+            state[i + 1] = b
+            sum[i + 1] = sum[i + 1] + first * b
+            i += 2
+        }
+        state[order] = a
+        sum[order] = sum[order] + first * a
+    }
+    for i in 0..order + 1 { out[i] = sum[i].to_f32() }
+}
+
+@overflow(wrap)
+priv fn shape_to_monic(mut a: [f32; 24], w: f32, order: u64) -> f32 {
+    let i = order - 1
+    while i > 0 {
+        a[i - 1] -= w * a[i]
+        i -= 1
+    }
+    let gain = (1.0 - w * w) / (1.0 + w * a[0])
+    for k in 0..order { a[k] *= gain }
+    gain
+}
+
+/// Converts a warped filter to monic form and keeps every coefficient within `±3.999`; with no warping only limits.
+@overflow(wrap)
+priv fn shape_limit(mut a: [f32; 24], w: f32, warped: bool, order: u64) {
+    let limit: f32 = 3.999
+    let gain = if warped { shape_to_monic(mut a, w, order) } else { 1.0 }
+    for round in 0..10u64 {
+        let most: f32 = -1.0
+        let at: u64 = 0
+        for i in 0..order {
+            if a[i].abs() > most {
+                most = a[i].abs()
+                at = i
+            }
+        }
+        if most <= limit { return }
+        if warped {
+            for i in 1..order { a[i - 1] += w * a[i] }
+            for i in 0..order { a[i] *= 1.0 / gain }
+        }
+        flp_widen(mut a, order, 0.99 - (0.8 + 0.1 * round.to_f32()) * (most - limit) / (most * (at + 1).to_f32()))
+        if warped { gain = shape_to_monic(mut a, w, order) }
+    }
+}
+
+priv fn shape_sigmoid(x: f32) -> f32 { 1.0 / (1.0 + (-x).exp()) }
+
+@overflow(wrap)
+priv fn senc_shape_noise(mut c: SilkEncChannel, mut f: SilkEncFrame, mut k: SilkEncScratch) {
+    let voiced = c.ix.signal_type == SILK_VOICED
+    let fs = c.fs_khz.to_u64()
+    let activity = c.activity.to_f32() / 256.0
+    let base_snr = c.snr_q7.to_f32() / 128.0
+    let snr = base_snr
+    f.input_quality = 0.5 * (c.quality[0] + c.quality[1]).to_f32() / 32768.0
+    f.coding_quality = shape_sigmoid(0.25 * (snr - 20.0))
+    if !c.cbr {
+        let b = 1.0 - activity
+        snr -= 2.0 * f.coding_quality * (0.5 + 0.5 * f.input_quality) * b * b
+    }
+    if voiced {
+        snr += 2.0 * c.ltp_corr
+        c.ix.quant_offset = 0
+    } else {
+        snr += (6.0 - 0.4 * base_snr) * (1.0 - f.input_quality)
+        // Sparse signals, whose energy jumps, take the lower offset.
+        let n = 2 * fs
+        let count = 5 * c.subframes / 2
+        let change: f32 = 0.0
+        let before: f32 = 0.0
+        for i in 0..count {
+            let at = c.ltp_mem + i * n
+            let log = (n.to_f32() + plc_dot(k.pitch_res[at..at + n], k.pitch_res[at..at + n])).log2()
+            if i > 0 { change += (log - before).abs() }
+            before = log
+        }
+        c.ix.quant_offset = if change > 0.6 * (count - 1).to_f32() { 0 } else { 1 }
+    }
+
+    let strength = 0.001 * f.pred_gain
+    let widen = 0.94 / (1.0 + strength * strength)
+    let warped = c.warping > 0
+    let w = c.warping.to_f32() / 65536.0 + 0.01 * f.coding_quality
+    let win = c.shape_win
+    let flat = fs * 3
+    let slope = (win - flat) / 2
+    let order = c.shape_order
+    let gain_mult = (-0.16 * snr).exp2()
+    let gain_add: f32 = 1.2483305
+    for s in 0..c.subframes {
+        let at = c.ltp_mem - c.la_shape + s * c.subfr_len
+        flp_sine_window(mut k.window[..slope], c.x[at..at + slope], false)
+        for i in slope..slope + flat { k.window[i] = c.x[at + i] }
+        flp_sine_window(mut k.window[slope + flat..win], c.x[at + slope + flat..at + win], true)
+        let ac = [0.0f32; 25]
+        if warped { shape_autocorrelation(mut ac, k.window[..win], w, order) } else { flp_autocorrelation(mut ac, k.window[..win], order + 1) }
+        ac[0] = ac[0] + ac[0] * 3.0e-5 + 1.0
+        let rc = [0.0f32; 24]
+        let nrg = flp_schur(mut rc, ac, order)
+        let a = flp_step_up(rc, order)
+        let gain = std.f32.max(nrg, 0.0).sqrt()
+        if warped {
+            let g = a[order - 1]
+            let i = order - 1
+            while i > 0 {
+                i -= 1
+                g = a[i] - w * g
+            }
+            gain *= 1.0 / (1.0 + w * g)
+        }
+        flp_widen(mut a, order, widen)
+        shape_limit(mut a, w, warped, order)
+        f.ar[s] = a
+        f.gains[s] = gain * gain_mult + gain_add
+    }
+
+    let low = 4.0 * (1.0 + 0.5 * (c.quality[0].to_f32() / 32768.0 - 1.0)) * activity
+    let tilt: f32 = -0.25
+    let harm: f32 = 0.0
+    if voiced {
+        for s in 0..c.subframes {
+            let b = 0.2 / fs.to_f32() + 3.0 / f.pitch[s].to_f32()
+            f.lf_ma[s] = b - 1.0
+            f.lf_ar[s] = 1.0 - b - b * low
+        }
+        tilt = -0.25 - 0.75 * 0.35 * activity
+        harm = (0.3 + 0.2 * (1.0 - (1.0 - f.coding_quality) * f.input_quality)) * std.f32.max(c.ltp_corr, 0.0).sqrt()
+    } else {
+        let b = 1.3 / fs.to_f32()
+        f.lf_ma = [b - 1.0; 4]
+        f.lf_ar = [1.0 - b - b * low * 0.6; 4]
+    }
+    for s in 0..c.subframes {
+        c.harm_smooth += 0.4 * (harm - c.harm_smooth)
+        f.harm[s] = c.harm_smooth
+        c.tilt_smooth += 0.4 * (tilt - c.tilt_smooth)
+        f.tilt[s] = c.tilt_smooth
+    }
+}
+
+/// Final gains, quantized, and the rate-distortion weight of the quantizer.
+@overflow(wrap)
+priv fn senc_process_gains(mut c: SilkEncChannel, mut f: SilkEncFrame, coding: SilkCoding) {
+    let voiced = c.ix.signal_type == SILK_VOICED
+    if voiced {
+        let s = 1.0 - 0.5 * shape_sigmoid(0.25 * (f.ltp_gain - 12.0))
+        for i in 0..c.subframes { f.gains[i] *= s }
+    }
+    let inv = (0.33 * (21.0 - c.snr_q7.to_f32() / 128.0)).exp2() / c.subfr_len.to_f32()
+    for i in 0..c.subframes {
+        let g = std.f32.min((f.gains[i] * f.gains[i] + f.residual[i] * inv).sqrt(), 32767.0)
+        f.wanted[i] = (g * 65536.0).to_i32()
+    }
+    let q = f.wanted
+    f.last_gain = c.last_gain
+    let conditional = coding is .Conditional
+    c.ix.gains = senc_quantize_gains(mut q, mut c.last_gain, conditional, c.subframes)
+    f.gains_q16 = q
+    for i in 0..c.subframes { f.gains[i] = q[i].to_f32() / 65536.0 }
+    if voiced { c.ix.quant_offset = if f.ltp_gain + c.tilt_q15.to_f32() / 32768.0 > 1.0 { 0 } else { 1 } }
+    let at = (c.ix.signal_type >> 1) * 2 + c.ix.quant_offset
+    let offset = SILK_QUANTIZATION_OFFSETS_Q10[at.to_u64()].to_f32() / 1024.0
+    f.lambda = 1.2 - 0.05 * c.states.to_f32() - 0.2 * c.activity.to_f32() / 256.0 - 0.1 * f.input_quality - 0.2 * f.coding_quality + 0.8 * offset
+}

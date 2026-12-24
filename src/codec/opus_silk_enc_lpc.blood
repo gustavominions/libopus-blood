@@ -1,0 +1,263 @@
+/// SILK encoder: linear prediction in floating point. Port of the `*_FLP.c` helpers from libopus 1.5.2.
+namespace opus
+
+/// First `order` samples are zero, the rest is the prediction error of `x`.
+@overflow(wrap)
+priv fn flp_whiten(mut out: [f32], a: [f32; 16], x: [f32], order: u64) {
+    // Taps in sample order, the last one is the newest; unused ones are zero.
+    let taps = [0.0f32; 16]
+    for i in 0..order { taps[15 - i] = a[i] }
+    let lo = std.simd.f32x8.load_slice(taps, 0)
+    let hi = std.simd.f32x8.load_slice(taps, 8)
+    let n = out.len()
+    for i in 0..order { out[i] = 0.0 }
+    for i in order..n {
+        if i < 16 {
+            let sum: f32 = 0.0
+            for j in 0..order { sum += x[i - 1 - j] * a[j] }
+            out[i] = x[i] - sum
+            continue
+        }
+        let p = std.simd.f32x8.fma(std.simd.f32x8.load_slice(x, i - 8), hi, std.simd.f32x8.mul(std.simd.f32x8.load_slice(x, i - 16), lo))
+        out[i] = x[i] - std.simd.f32x8.reduce_add(p)
+    }
+}
+
+/// Reflection coefficients from the autocorrelation; returns the energy that is left.
+@overflow(wrap)
+priv fn flp_schur(mut rc: [f32; 24], ac: [f32; 25], order: u64) -> f32 {
+    let c0 = [0.0f64; 25]
+    let c1 = [0.0f64; 25]
+    for k in 0..order + 1 {
+        c0[k] = ac[k].to_f64()
+        c1[k] = c0[k]
+    }
+    for k in 0..order {
+        let r = -c0[k + 1] / (if c1[0] > 1.0e-9 { c1[0] } else { 1.0e-9 })
+        rc[k] = r.to_f32()
+        for n in 0..order - k {
+            let a = c0[n + k + 1]
+            let b = c1[n]
+            c0[n + k + 1] = a + b * r
+            c1[n] = b + a * r
+        }
+    }
+    c1[0].to_f32()
+}
+
+/// Prediction coefficients from reflection coefficients.
+@overflow(wrap)
+priv fn flp_step_up(rc: [f32; 24], order: u64) -> [f32; 24] {
+    let a = [0.0f32; 24]
+    for k in 0..order {
+        let r = rc[k]
+        for n in 0..(k + 1) / 2 {
+            let x = a[n]
+            let y = a[k - n - 1]
+            a[n] = x + y * r
+            a[k - n - 1] = y + x * r
+        }
+        a[k] = -r
+    }
+    a
+}
+
+@overflow(wrap)
+priv fn flp_widen(mut a: [f32; 24], order: u64, chirp: f32) {
+    let c = chirp
+    for i in 0..order {
+        a[i] = a[i] * c
+        c *= chirp
+    }
+}
+
+/// Rising (`falling` = false) or falling half of a sine window; `len` is a multiple of four.
+@overflow(wrap)
+priv fn flp_sine_window(mut out: [f32], x: [f32], falling: bool) {
+    let n = out.len()
+    let freq: f32 = 3.1415927 / (n + 1).to_f32()
+    let c = 2.0 - freq * freq
+    let s0: f32 = if falling { 1.0 } else { 0.0 }
+    let s1 = if falling { 0.5 * c } else { freq }
+    let k: u64 = 0
+    while k < n {
+        out[k] = x[k] * 0.5 * (s0 + s1)
+        out[k + 1] = x[k + 1] * s1
+        s0 = c * s1 - s0
+        out[k + 2] = x[k + 2] * 0.5 * (s1 + s0)
+        out[k + 3] = x[k + 3] * s0
+        s1 = c * s0 - s1
+        k += 4
+    }
+}
+
+priv fn flp_autocorrelation(mut out: [f32; 25], x: [f32], count: u64) {
+    let n = x.len()
+    for i in 0..count { out[i] = plc_dot(x[..n - i], x[i..n]) }
+}
+
+/// Burg's method over `parts` pieces of `len` samples each, starting without history from one piece to the next.
+/// Limits the prediction gain to `1 / min_inverse`. Returns the residual energy.
+@overflow(wrap)
+priv fn flp_burg(mut out: [f32; 16], x: [f32], min_inverse: f32, len: u64, parts: u64, order: u64) -> f32 {
+    let c0 = plc_dot(x[..parts * len], x[..parts * len]).to_f64()
+    let first = [0.0f64; 16]
+    for s in 0..parts {
+        let p = x[s * len..(s + 1) * len]
+        for n in 1..order + 1 { first[n - 1] = first[n - 1] + plc_dot(p[..len - n], p[n..len]).to_f64() }
+    }
+    let last = first
+    let caf = [0.0f64; 17]
+    let cab = [0.0f64; 17]
+    let af = [0.0f64; 16]
+    caf[0] = c0 + 1.0e-5 * c0 + 1.0e-9
+    cab[0] = caf[0]
+    let limit = min_inverse.to_f64()
+    let inverse: f64 = 1.0
+    let capped = false
+    for n in 0..order {
+        for s in 0..parts {
+            let p = x[s * len..(s + 1) * len]
+            let head = p[n].to_f64()
+            let tail = p[len - n - 1].to_f64()
+            let t1 = head
+            let t2 = tail
+            for k in 0..n {
+                let a = p[n - k - 1].to_f64()
+                let b = p[len - n + k].to_f64()
+                first[k] = first[k] - head * a
+                last[k] = last[k] - tail * b
+                t1 += a * af[k]
+                t2 += b * af[k]
+            }
+            for k in 0..n + 1 {
+                caf[k] = caf[k] - t1 * p[n - k].to_f64()
+                cab[k] = cab[k] - t2 * p[len - n + k - 1].to_f64()
+            }
+        }
+        let t1 = first[n]
+        let t2 = last[n]
+        for k in 0..n {
+            t1 += last[n - k - 1] * af[k]
+            t2 += first[n - k - 1] * af[k]
+        }
+        caf[n + 1] = t1
+        cab[n + 1] = t2
+        let num = t2
+        let back = cab[0]
+        let fore = caf[0]
+        for k in 0..n {
+            num += cab[n - k] * af[k]
+            back += cab[k + 1] * af[k]
+            fore += caf[k + 1] * af[k]
+        }
+        let rc = -2.0 * num / (fore + back)
+        let next = inverse * (1.0 - rc * rc)
+        if next <= limit {
+            rc = (1.0 - limit / inverse).sqrt()
+            if num > 0.0 { rc = -rc }
+            inverse = limit
+            capped = true
+        } else {
+            inverse = next
+        }
+        for k in 0..(n + 1) / 2 {
+            let a = af[k]
+            let b = af[n - k - 1]
+            af[k] = a + rc * b
+            af[n - k - 1] = b + rc * a
+        }
+        af[n] = rc
+        if capped { break }
+        for k in 0..n + 2 {
+            let a = caf[k]
+            caf[k] = a + rc * cab[n + 1 - k]
+            cab[n + 1 - k] = cab[n + 1 - k] + rc * a
+        }
+    }
+    for k in 0..order { out[k] = (-af[k]).to_f32() }
+    if capped {
+        let left = c0
+        for s in 0..parts { left -= plc_dot(x[s * len..s * len + order], x[s * len..s * len + order]).to_f64() }
+        return (left * inverse).to_f32()
+    }
+    let nrg = caf[0]
+    let sum: f64 = 1.0
+    for k in 0..order {
+        nrg += caf[k + 1] * af[k]
+        sum += af[k] * af[k]
+    }
+    (nrg - 1.0e-5 * c0 * sum).to_f32()
+}
+
+priv fn flp_to_nlsf(a: [f32; 16], order: u64) -> [i16; 16] {
+    let fixed = [0i32; 16]
+    for i in 0..order { fixed[i] = fix_nearest(a[i] * 65536.0) }
+    nlsf_from_lpc(mut fixed, order)
+}
+
+priv fn flp_from_nlsf(x: [i16; 16], order: u64) -> [f32; 16] {
+    let q = silk_nlsf_to_lpc(x, order)
+    let out = [0.0f32; 16]
+    for i in 0..order { out[i] = q[i].to_f32() * (1.0 / 4096.0) }
+    out
+}
+
+/// Prediction filters of the frame from `x`, four or two pieces of `order` samples of history and a subframe.
+/// Fills `f.lpc` and `f.residual`, quantizes the spectrum into `c.ix`.
+@overflow(wrap)
+priv fn senc_find_lpc(mut c: SilkEncChannel, mut f: SilkEncFrame, mut k: SilkEncScratch, min_inverse: f32) {
+    let order = c.order
+    let len = c.subfr_len + order
+    let a = [0.0f32; 16]
+    let nrg = flp_burg(mut a, k.lpc_in, min_inverse, len, c.subframes, order)
+    let part: i32 = 4
+    let x = [0i16; 16]
+    if c.interpolate && !c.first && c.subframes == 4 {
+        // Filter of the second half; the first half tries a blend of it with the previous frame.
+        let b = [0.0f32; 16]
+        nrg -= flp_burg(mut b, k.lpc_in[2 * len..], min_inverse, len, 2, order)
+        x = flp_to_nlsf(b, order)
+        let before: f32 = 3.4e38
+        let i: i32 = 4
+        while i > 0 {
+            i -= 1
+            let mid = flp_from_nlsf(nlsf_between(c.prev_nlsf, x, i, order), order)
+            flp_whiten(mut k.lpc_res[..2 * len], mid, k.lpc_in, order)
+            let e = plc_dot(k.lpc_res[order..len], k.lpc_res[order..len]) + plc_dot(k.lpc_res[len + order..2 * len], k.lpc_res[len + order..2 * len])
+            if e < nrg {
+                nrg = e
+                part = i
+            } else if e > before {
+                break
+            }
+            before = e
+        }
+    }
+    if part == 4 { x = flp_to_nlsf(a, order) }
+    c.ix.nlsf_interp = part
+
+    let mu = fix_mlawb(3146, -268434, c.activity)
+    if c.subframes == 2 { mu += mu >> 1 }
+    let w = nlsf_weights(x, order)
+    if part < 4 {
+        let w0 = nlsf_weights(nlsf_between(c.prev_nlsf, x, part, order), order)
+        let sq = (part * part) << 11
+        for i in 0..order { w[i] = (w[i] >> 1) + (fix_mulbb(w0[i], sq) >> 16) }
+    }
+    c.ix.nlsf = nlsf_quantize(mut x, w, mu, c.survivors, c.ix.signal_type, order)
+    let late = flp_from_nlsf(x, order)
+    let early = if part < 4 { flp_from_nlsf(nlsf_between(c.prev_nlsf, x, part, order), order) } else { late }
+    f.lpc0 = early
+    f.lpc1 = late
+    c.prev_nlsf = x
+
+    // Energy that prediction leaves, at the original level.
+    for h in 0..c.subframes / 2 {
+        flp_whiten(mut k.lpc_res[..2 * len], if h == 0 { early } else { late }, k.lpc_in[2 * h * len..], order)
+        for s in 0..2u64 {
+            let e = plc_dot(k.lpc_res[s * len + order..(s + 1) * len], k.lpc_res[s * len + order..(s + 1) * len])
+            f.residual[2 * h + s] = f.gains[2 * h + s] * f.gains[2 * h + s] * e
+        }
+    }
+}

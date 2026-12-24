@@ -1,0 +1,319 @@
+/// SILK encoder: voicing decision and pitch lags, in three stages at 4 kHz, 8 kHz and the internal rate.
+/// Port of `find_pitch_lags_FLP.c` and `pitch_analysis_core_FLP.c` from libopus 1.5.2.
+namespace opus
+
+/// Halves the sample rate.
+@overflow(wrap)
+priv fn senc_down2(mut out: [i16], input: [i16]) {
+    let s0: i32 = 0
+    let s1: i32 = 0
+    for k in 0..out.len() {
+        let x = input[2 * k].to_i32() << 10
+        let y = x - s0
+        let d = fix_mlawb(y, y, -25727)
+        let sum = s0 + d
+        s0 = x + d
+        x = input[2 * k + 1].to_i32() << 10
+        d = fix_mulwb(x - s1, 9872)
+        sum += s1 + d
+        s1 = x + d
+        out[k] = fix_sat16(fix_round(sum, 11))
+    }
+}
+
+/// 12 kHz to 8 kHz.
+@overflow(wrap)
+priv fn senc_down2_3(mut out: [i16], input: [i16]) {
+    let t = SILK_RESAMPLER_2_3_COEFS_LQ
+    let buf = [0i32; 5]
+    let s0: i32 = 0
+    let s1: i32 = 0
+    // The filter runs on the output of an all-pole stage; `buf` holds the last five samples of it.
+    let o: u64 = 0
+    for i in 0..input.len() {
+        let y = s0 + (input[i].to_i32() << 8)
+        let z = y << 2
+        s0 = fix_mlawb(s1, z, t[0].to_i32())
+        s1 = fix_mulwb(z, t[1].to_i32())
+        // After sample 3m + 1 the group starting four samples back is complete.
+        if i % 3 == 2 {
+            // Four samples of history precede sample 0, so the group covers samples i - 6 to i - 2.
+            let a = fix_mulwb(buf[0], t[2].to_i32())
+            a = fix_mlawb(a, buf[1], t[3].to_i32())
+            a = fix_mlawb(a, buf[2], t[5].to_i32())
+            a = fix_mlawb(a, buf[3], t[4].to_i32())
+            out[o] = fix_sat16(fix_round(a, 6))
+            a = fix_mulwb(buf[1], t[4].to_i32())
+            a = fix_mlawb(a, buf[2], t[5].to_i32())
+            a = fix_mlawb(a, buf[3], t[3].to_i32())
+            a = fix_mlawb(a, buf[4], t[2].to_i32())
+            out[o + 1] = fix_sat16(fix_round(a, 6))
+            o += 2
+        }
+        buf = [buf[1], buf[2], buf[3], buf[4], y]
+    }
+}
+
+/// Result of the pitch search.
+@derive(Copy)
+priv struct SencPitch {
+    voiced: bool = false
+    lag: [i32; 4] = [0; 4]
+    index: i32 = 0
+    contour: i32 = 0
+    correlation: f32 = 0.0
+}
+
+/// Lag range of stage 3 for subframe `s`: the lowest and highest offset of the contours.
+@overflow(wrap)
+priv fn senc_lag_range(complexity: u64, short: bool, s: u64) -> (i32, i32) {
+    if short { return (SILK_LAG_RANGE_STAGE3_10_MS[s * 2].to_i32(), SILK_LAG_RANGE_STAGE3_10_MS[s * 2 + 1].to_i32()) }
+    let at = (complexity * 4 + s) * 2
+    (SILK_LAG_RANGE_STAGE3[at].to_i32(), SILK_LAG_RANGE_STAGE3[at + 1].to_i32())
+}
+
+@inline(always)
+@overflow(wrap)
+priv fn senc_contour(short: bool, s: u64, j: u64) -> i32 {
+    (if short { SILK_CB_LAGS_STAGE3_10_MS[s * 12 + j] } else { SILK_CB_LAGS_STAGE3[s * 34 + j] }).to_i32()
+}
+
+/// `frame` is 20 ms of history and the frame itself, whitened. `prev` is the last lag or 0.
+@overflow(wrap)
+priv fn senc_pitch_search(
+    mut k: SilkEncScratch, frame: [f32], prev: i32, prev_corr: f32, thres1: f32, thres2: f32, fs: u64, complexity: u64, subframes: u64
+) -> SencPitch {
+    let none = SencPitch {}
+    let short = subframes == 2
+    let ms = 20 + subframes * 5
+    let n8 = ms * 8
+    let n4 = ms * 4
+    let s8 = [0i16; 320]
+    let s4 = [0i16; 160]
+    if fs == 8 {
+        for i in 0..n8 { s8[i] = fix_sat16(fix_nearest(frame[i])) }
+    } else {
+        let own = [0i16; 640]
+        for i in 0..ms * fs { own[i] = fix_sat16(fix_nearest(frame[i])) }
+        if fs == 16 { senc_down2(mut s8[..n8], own[..2 * n8]) } else { senc_down2_3(mut s8[..n8], own[..ms * 12]) }
+    }
+    senc_down2(mut s4[..n4], s8[..n8])
+    for i in 0..n8 { k.f8[i] = s8[i].to_f32() }
+    k.f4[0] = s4[0].to_f32()
+    for i in 1..n4 { k.f4[i] = fix_sat16(s4[i].to_i32() + s4[i - 1].to_i32()).to_f32() }
+
+    // Stage 1: normalized correlation at 4 kHz, lags 8 to 72.
+    let c = [0.0f32; 65]
+    for h in 0..subframes / 2 {
+        let at = 80 + h * 40
+        let t = k.f4[at..at + 40]
+        let norm = plc_dot(t, t).to_f64() + plc_dot(k.f4[at - 8..at + 32], k.f4[at - 8..at + 32]).to_f64() + 160000.0
+        for d in 8..73u64 {
+            if d > 8 {
+                let a = k.f4[at - d].to_f64()
+                let b = k.f4[at - d + 40].to_f64()
+                norm += a * a - b * b
+            }
+            c[d - 8] = c[d - 8] + (2.0 * plc_dot(t, k.f4[at - d..at - d + 40]).to_f64() / norm).to_f32()
+        }
+    }
+    for d in 8..73u64 { c[d - 8] = c[d - 8] - c[d - 8] * d.to_f32() / 4096.0 }
+    let keep = 4 + 2 * complexity
+    let top = [0.0f32; 8]
+    let place = [0u64; 8]
+    let have: u64 = 0
+    for i in 0..65u64 {
+        let v = c[i]
+        if have == keep && !(v > top[keep - 1]) { continue }
+        let j = if have < keep { have } else { keep - 1 }
+        while j > 0 && v > top[j - 1] {
+            top[j] = top[j - 1]
+            place[j] = place[j - 1]
+            j -= 1
+        }
+        top[j] = v
+        place[j] = i
+        if have < keep { have += 1 }
+    }
+    if top[0] < 0.2 { return none }
+    let seed = [0i32; 149]
+    for i in 0..keep {
+        if !(top[i] > thres1 * top[0]) { break }
+        seed[(place[i] + 8) * 2] = 1
+    }
+    let max8: u64 = 143
+    let i = max8 + 3
+    while i >= 16 {
+        seed[i] += seed[i - 1] + seed[i - 2]
+        i -= 1
+    }
+    let search = [0u64; 149]
+    let searches: u64 = 0
+    for d in 16..max8 + 1 {
+        if seed[d + 1] > 0 {
+            search[searches] = d
+            searches += 1
+        }
+    }
+    i = max8 + 3
+    while i >= 16 {
+        seed[i] += seed[i - 1] + seed[i - 2] + seed[i - 3]
+        i -= 1
+    }
+
+    // Stage 2: correlation of each subframe at 8 kHz around the candidates.
+    k.corr = [0.0; 596]
+    for s in 0..subframes {
+        let at = 160 + s * 40
+        let t = k.f8[at..at + 40]
+        let own = plc_dot(t, t).to_f64() + 1.0
+        for x in 16..max8 + 4 {
+            if seed[x] <= 0 { continue }
+            let d = x - 2
+            let p = k.f8[at - d..at - d + 40]
+            let cross = plc_dot(p, t).to_f64()
+            if cross > 0.0 { k.corr[s * 149 + d] = (2.0 * cross / (plc_dot(p, p).to_f64() + own)).to_f32() }
+        }
+    }
+    let prev8 = match fs { 12 => (prev << 1) / 3, 16 => prev >> 1, _ => prev }
+    let prev_log = if prev > 0 { prev8.to_f32().log2() } else { 0.0 }
+    let books: u64 = if !short && fs == 8 && complexity > 0 { 11 } else { 3 }
+    let parts = subframes.to_f32()
+    let best_biased: f32 = -1000.0
+    let best: f32 = 0.0
+    let lag: i32 = -1
+    let book: u64 = 0
+    for q in 0..searches {
+        let d = search[q].to_i32()
+        let most: f32 = -1000.0
+        let which: u64 = 0
+        for j in 0..books {
+            let sum: f32 = 0.0
+            for s in 0..subframes {
+                let off = (if short { SILK_CB_LAGS_STAGE2_10_MS[s * 3 + j] } else { SILK_CB_LAGS_STAGE2[s * 11 + j] }).to_i32()
+                sum += k.corr[s * 149 + (d + off).to_u64()]
+            }
+            if sum > most {
+                most = sum
+                which = j
+            }
+        }
+        let log = d.to_f32().log2()
+        let biased = most - 0.2 * parts * log
+        if prev > 0 {
+            let diff = (log - prev_log) * (log - prev_log)
+            biased -= 0.2 * parts * prev_corr * diff / (diff + 0.5)
+        }
+        if biased > best_biased && most > parts * thres2 {
+            best_biased = biased
+            best = most
+            lag = d
+            book = which
+        }
+    }
+    if lag < 0 { return none }
+    let out = SencPitch { voiced: true, correlation: best / parts }
+    let low = 2 * fs.to_i32()
+    if fs == 8 {
+        for s in 0..subframes {
+            let off = (if short { SILK_CB_LAGS_STAGE2_10_MS[s * 3 + book] } else { SILK_CB_LAGS_STAGE2[s * 11 + book] }).to_i32()
+            out.lag[s] = fix_limit(lag + off, 16, 144)
+        }
+        out.index = lag - 16
+        out.contour = book.to_i32()
+        return out
+    }
+
+    // Stage 3: full rate, all contours, lags within two samples.
+    let high = 18 * fs.to_i32() - 1
+    lag = fix_limit(if fs == 12 { fix_round(lag * 3, 1) } else { lag << 1 }, low, high)
+    let from = fix_max(lag - 2, low)
+    let to = fix_min(lag + 2, high)
+    let len = 5 * fs
+    let base = 20 * fs
+    let cross = [0.0f32; 88]
+    let energy = [0.0f32; 88]
+    for s in 0..subframes {
+        let at = base + s * len
+        let t = frame[at..at + len]
+        let (a, b) = senc_lag_range(complexity, short, s)
+        for j in a..b + 1 {
+            let p = at - (from + j).to_u64()
+            let slot = s * 22 + (j - a).to_u64()
+            cross[slot] = plc_dot(t, frame[p..p + len])
+            energy[slot] = plc_dot(frame[p..p + len], frame[p..p + len]) + 0.001
+        }
+    }
+    let count: u64 = if short { 12 } else { SILK_NB_CBK_SEARCHS_STAGE3[complexity].to_u64() }
+    let bias = 0.05 / lag.to_f32()
+    let own = plc_dot(frame[base..base + subframes * len], frame[base..base + subframes * len]).to_f64() + 1.0
+    let chosen = lag
+    best = -1000.0
+    book = 0
+    for d in from..to + 1 {
+        let step = d - from
+        for j in 0..count {
+            let sum: f64 = 0.0
+            let e = own
+            for s in 0..subframes {
+                let (a, _) = senc_lag_range(complexity, short, s)
+                let slot = s * 22 + (senc_contour(short, s, j) - a + step).to_u64()
+                sum += cross[slot].to_f64()
+                e += energy[slot].to_f64()
+            }
+            let v = if sum > 0.0 { (2.0 * sum / e).to_f32() * (1.0 - bias * j.to_f32()) } else { 0.0 }
+            if v > best && d + SILK_CB_LAGS_STAGE3[j].to_i32() <= high {
+                best = v
+                chosen = d
+                book = j
+            }
+        }
+    }
+    for s in 0..subframes { out.lag[s] = fix_limit(chosen + senc_contour(short, s, book), low, 18 * fs.to_i32()) }
+    out.index = chosen - low
+    out.contour = book.to_i32()
+    out
+}
+
+/// Whitens the frame with its history into `k.pitch_res` and finds the lags; sets the signal type.
+@overflow(wrap)
+priv fn senc_find_pitch(mut c: SilkEncChannel, mut f: SilkEncFrame, mut k: SilkEncScratch) {
+    let fs = c.fs_khz.to_u64()
+    let la = 2 * fs
+    let total = la + c.frame_len + c.ltp_mem
+    let win = if c.subframes == 4 { 24 * fs } else { 14 * fs }
+    let at = total - win
+    flp_sine_window(mut k.window[..la], c.x[at..at + la], false)
+    for i in la..win - la { k.window[i] = c.x[at + i] }
+    flp_sine_window(mut k.window[win - la..win], c.x[total - la..total], true)
+    let order = c.pitch_order
+    let ac = [0.0f32; 25]
+    flp_autocorrelation(mut ac, k.window[..win], order + 1)
+    ac[0] = ac[0] + ac[0] * 0.001 + 1.0
+    let rc = [0.0f32; 24]
+    let left = flp_schur(mut rc, ac, order)
+    f.pred_gain = ac[0] / std.f32.max(left, 1.0)
+    let wide = flp_step_up(rc, order)
+    flp_widen(mut wide, order, 0.99)
+    let a = [0.0f32; 16]
+    for i in 0..order { a[i] = wide[i] }
+    flp_whiten(mut k.pitch_res[..total], a, c.x[..total], order)
+
+    f.pitch = [0; 4]
+    c.ix.lag = 0
+    c.ix.contour = 0
+    if c.ix.signal_type == 0 || c.first {
+        c.ltp_corr = 0.0
+        return
+    }
+    let threshold = 0.6 - 0.004 * order.to_f32() - 0.1 * c.activity.to_f32() / 256.0
+        - 0.15 * (c.prev_signal >> 1).to_f32() - 0.1 * c.tilt_q15.to_f32() / 32768.0
+    let used = c.ltp_mem + c.frame_len
+    let res = k.pitch_res
+    let p = senc_pitch_search(mut k, res[..used], c.prev_lag, c.ltp_corr, c.pitch_threshold, threshold, fs, c.pitch_complexity, c.subframes)
+    c.ltp_corr = p.correlation
+    c.ix.signal_type = if p.voiced { 2 } else { 1 }
+    c.ix.lag = p.index
+    c.ix.contour = p.contour
+    f.pitch = p.lag
+}

@@ -1,0 +1,134 @@
+/// SILK encoder: conversion between the caller's rate and 8, 12 or 16 kHz.
+/// Port of `resampler.c`, `resampler_private_down_FIR.c` and `resampler_private_IIR_FIR.c` from libopus 1.5.2.
+namespace opus
+
+/// Integer delay by input rate (8, 12, 16, 24, 48) and output rate (8, 12, 16).
+priv const SENC_DELAY_IN: [u8; 15] = [6, 0, 3, 0, 7, 3, 0, 1, 10, 0, 2, 6, 18, 10, 12]
+/// The same for the way back: input rate (8, 12, 16) and output rate (8, 12, 16, 24, 48).
+priv const SENC_DELAY_OUT: [u8; 15] = [4, 0, 2, 0, 0, 0, 9, 4, 7, 4, 0, 3, 12, 7, 7]
+
+struct SencResampler {
+    iir: [i32; 6] = [0; 6]
+    fir: [i32; 36] = [0; 36]
+    delay: [i16; 48] = [0; 48]
+    khz: u64 = 0
+    out_khz: u64 = 0
+    hold: u64 = 0
+    /// Step over the input (over the doubled input when upsampling) in Q16.
+    step: u64 = 0
+}
+
+priv fn senc_rate_index(khz: u64) -> u64 { match khz { 8 => 0, 12 => 1, 16 => 2, 24 => 3, _ => 4 } }
+
+/// `inward` is the way from the caller's rate to the internal one.
+@overflow(wrap)
+priv fn senc_resampler(khz: u64, out_khz: u64, inward: bool) -> SencResampler {
+    let from = senc_rate_index(khz)
+    let to = senc_rate_index(out_khz)
+    let up: u64 = if out_khz > khz && out_khz != 2 * khz { 2 } else { 1 }
+    let step = ((khz * 1000 * up) << 14) / (out_khz * 1000) << 2
+    while (step * out_khz * 1000) >> 16 < khz * 1000 * up { step += 1 }
+    SencResampler { khz, out_khz, step, hold: (if inward { SENC_DELAY_IN[from * 3 + to] } else { SENC_DELAY_OUT[from * 5 + to] }).to_u64() }
+}
+
+@overflow(wrap)
+pub fn SencResampler.run(mut s: SencResampler, input: [i16], mut out: [i16]) {
+    let head = s.khz - s.hold
+    for i in 0..head { s.delay[s.hold + i] = input[i] }
+    // One millisecond through the delay line, then batches of up to 10 ms.
+    let first = s.delay
+    senc_resample_batch(mut s, first[..s.khz], mut out[..s.out_khz])
+    let at = head
+    let done = s.out_khz
+    let left = input.len() / s.khz - 1
+    while left > 0 {
+        let ms = if left < 10 { left } else { 10 }
+        senc_resample_batch(mut s, input[at..at + ms * s.khz], mut out[done..done + ms * s.out_khz])
+        at += ms * s.khz
+        done += ms * s.out_khz
+        left -= ms
+    }
+    for i in 0..s.hold { s.delay[i] = input[input.len() - s.hold + i] }
+}
+
+@overflow(wrap)
+priv fn senc_resample_batch(mut s: SencResampler, input: [i16], mut out: [i16]) {
+    let n = input.len()
+    if s.khz == s.out_khz {
+        out.copy_from(input)
+        return
+    }
+    if s.out_khz == 2 * s.khz {
+        silk_up2(mut s.iir, input, mut out)
+        return
+    }
+    if s.out_khz > s.khz {
+        let buf = [0i16; 328]
+        for i in 0..8u64 { buf[i] = s.fir[i].to_i16() }
+        silk_up2(mut s.iir, input, mut buf[8..8 + 2 * n])
+        for o in 0..out.len() {
+            let pos = o * s.step
+            let row = ((pos & 0xffff) * 12) >> 16
+            let at = pos >> 16
+            let sum: i32 = 0
+            for j in 0..4u64 {
+                sum += buf[at + j].to_i32() * SILK_RESAMPLER_FRAC_FIR_12[row * 4 + j].to_i32()
+                sum += buf[at + 7 - j].to_i32() * SILK_RESAMPLER_FRAC_FIR_12[(11 - row) * 4 + j].to_i32()
+            }
+            out[o] = fix_sat16(fix_round(sum, 15))
+        }
+        for i in 0..8u64 { s.fir[i] = buf[2 * n + i].to_i32() }
+        return
+    }
+    if 4 * s.out_khz == 3 * s.khz {
+        senc_down(mut s, input, mut out, SILK_RESAMPLER_3_4_COEFS, 18, 3)
+    } else if 3 * s.out_khz == 2 * s.khz {
+        senc_down(mut s, input, mut out, SILK_RESAMPLER_2_3_COEFS, 18, 2)
+    } else if 2 * s.out_khz == s.khz {
+        senc_down(mut s, input, mut out, SILK_RESAMPLER_1_2_COEFS, 24, 1)
+    } else if 3 * s.out_khz == s.khz {
+        senc_down(mut s, input, mut out, SILK_RESAMPLER_1_3_COEFS, 36, 1)
+    } else if 4 * s.out_khz == s.khz {
+        senc_down(mut s, input, mut out, SILK_RESAMPLER_1_4_COEFS, 36, 1)
+    } else {
+        senc_down(mut s, input, mut out, SILK_RESAMPLER_1_6_COEFS, 36, 1)
+    }
+}
+
+/// Second-order all-pole filter, then a symmetric FIR of `order` taps with `phases` phases.
+@overflow(wrap)
+priv fn senc_down(mut s: SencResampler, input: [i16], mut out: [i16], t: [i16], order: u64, phases: u64) {
+    let buf = [0i32; 516]
+    let n = input.len()
+    for i in 0..order { buf[i] = s.fir[i] }
+    let s0 = s.iir[0]
+    let s1 = s.iir[1]
+    let a0 = t[0].to_i32()
+    let a1 = t[1].to_i32()
+    for i in 0..n {
+        let y = s0 + (input[i].to_i32() << 8)
+        buf[order + i] = y
+        y = y << 2
+        s0 = fix_mlawb(s1, y, a0)
+        s1 = fix_mulwb(y, a1)
+    }
+    s.iir[0] = s0
+    s.iir[1] = s1
+    let half = order / 2
+    for o in 0..out.len() {
+        let pos = o * s.step
+        let w = buf[pos >> 16..(pos >> 16) + order]
+        let sum: i32 = 0
+        if phases == 1 {
+            for j in 0..half { sum = fix_mlawb(sum, w[j] + w[order - 1 - j], t[2 + j].to_i32()) }
+        } else {
+            let row = ((pos & 0xffff) * phases) >> 16
+            for j in 0..half {
+                sum = fix_mlawb(sum, w[j], t[2 + row * half + j].to_i32())
+                sum = fix_mlawb(sum, w[order - 1 - j], t[2 + (phases - 1 - row) * half + j].to_i32())
+            }
+        }
+        out[o] = fix_sat16(fix_round(sum, 6))
+    }
+    for i in 0..order { s.fir[i] = buf[n + i] }
+}

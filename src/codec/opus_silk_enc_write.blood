@@ -1,0 +1,368 @@
+/// SILK encoder: bitstream of frame indices, pulses and stereo prediction; the stereo downmix.
+/// Port of `encode_indices.c`, `encode_pulses.c`, `shell_coder.c`, `code_signs.c` and `stereo_*.c` from libopus 1.5.2.
+namespace opus
+
+/// Mirror of `silk_read_indices`; `copy` marks a redundant (LBRR) frame.
+@overflow(wrap)
+priv fn senc_write_indices(mut c: SilkEncChannel, mut r: OpusRangeEnc, ix: SilkIndices, copy: bool, coding: SilkCoding) {
+    let signal = ix.signal_type
+    let t = 2 * signal + ix.quant_offset
+    if copy || t >= 2 { r.icdf(t - 2, SILK_TYPE_OFFSET_VAD_ICDF, 0, 8) } else { r.icdf(t, SILK_TYPE_OFFSET_NO_VAD_ICDF, 0, 8) }
+    if coding is .Conditional {
+        r.icdf(ix.gains[0], SILK_DELTA_GAIN_ICDF, 0, 8)
+    } else {
+        r.icdf(ix.gains[0] >> 3, SILK_GAIN_ICDF, signal.to_u64() * 8, 8)
+        r.icdf(ix.gains[0] & 7, SILK_UNIFORM8_ICDF, 0, 8)
+    }
+    for i in 1..c.subframes { r.icdf(ix.gains[i], SILK_DELTA_GAIN_ICDF, 0, 8) }
+
+    let wide = c.order == 16
+    r.icdf(ix.nlsf[0], if wide { SILK_NLSF_CB1_ICDF_WB[..] } else { SILK_NLSF_CB1_ICDF_NB_MB[..] }, (signal >> 1).to_u64() * 32, 8)
+    let ec = [0u64; 16]
+    let pred = [0i32; 16]
+    silk_nlsf_unpack(c.order, ix.nlsf[0], mut ec, mut pred)
+    for i in 0..c.order {
+        let v = ix.nlsf[i + 1]
+        r.icdf(fix_limit(v, -4, 4) + 4, if wide { SILK_NLSF_CB2_ICDF_WB[..] } else { SILK_NLSF_CB2_ICDF_NB_MB[..] }, ec[i], 8)
+        if fix_abs(v) >= 4 { r.icdf(fix_abs(v) - 4, SILK_NLSF_EXT_ICDF, 0, 8) }
+    }
+    let full = c.subframes == 4
+    if full { r.icdf(ix.nlsf_interp, SILK_NLSF_INTERPOLATION_FACTOR_ICDF, 0, 8) }
+
+    if signal == SILK_VOICED {
+        let absolute = true
+        if coding is .Conditional && c.ec_prev_signal == SILK_VOICED {
+            let delta = ix.lag - c.ec_prev_lag
+            absolute = delta < -8 || delta > 11
+            r.icdf(if absolute { 0 } else { delta + 9 }, SILK_PITCH_DELTA_ICDF, 0, 8)
+        }
+        if absolute {
+            let half = c.fs_khz >> 1
+            r.icdf(ix.lag / half, SILK_PITCH_LAG_ICDF, 0, 8)
+            let low = ix.lag % half
+            match c.fs_khz {
+                16 => r.icdf(low, SILK_UNIFORM8_ICDF, 0, 8)
+                12 => r.icdf(low, SILK_UNIFORM6_ICDF, 0, 8)
+                _ => r.icdf(low, SILK_UNIFORM4_ICDF, 0, 8)
+            }
+        }
+        c.ec_prev_lag = ix.lag
+        if c.fs_khz == 8 {
+            if full { r.icdf(ix.contour, SILK_PITCH_CONTOUR_NB_ICDF, 0, 8) } else { r.icdf(ix.contour, SILK_PITCH_CONTOUR_10_MS_NB_ICDF, 0, 8) }
+        } else {
+            if full { r.icdf(ix.contour, SILK_PITCH_CONTOUR_ICDF, 0, 8) } else { r.icdf(ix.contour, SILK_PITCH_CONTOUR_10_MS_ICDF, 0, 8) }
+        }
+        r.icdf(ix.period, SILK_LTP_PER_INDEX_ICDF, 0, 8)
+        for k in 0..c.subframes {
+            match ix.period {
+                0 => r.icdf(ix.ltp[k], SILK_LTP_GAIN_ICDF_0, 0, 8)
+                1 => r.icdf(ix.ltp[k], SILK_LTP_GAIN_ICDF_1, 0, 8)
+                _ => r.icdf(ix.ltp[k], SILK_LTP_GAIN_ICDF_2, 0, 8)
+            }
+        }
+        if coding is .Independent { r.icdf(ix.ltp_scale, SILK_LTPSCALE_ICDF, 0, 8) }
+    }
+    c.ec_prev_signal = signal
+    r.icdf(ix.seed, SILK_UNIFORM4_ICDF, 0, 8)
+}
+
+@inline(always)
+@overflow(wrap)
+priv fn senc_split(mut r: OpusRangeEnc, t: [u8], first: i32, total: i32) {
+    if total > 0 { r.icdf(first, t, SILK_SHELL_CODE_TABLE_OFFSETS[total.to_u64()].to_u64(), 8) }
+}
+
+/// Mirror of `silk_read_shell`.
+@overflow(wrap)
+priv fn senc_write_shell(mut r: OpusRangeEnc, q: [i32]) {
+    let p1 = [0i32; 8]
+    let p2 = [0i32; 4]
+    for i in 0..8u64 { p1[i] = q[2 * i] + q[2 * i + 1] }
+    for i in 0..4u64 { p2[i] = p1[2 * i] + p1[2 * i + 1] }
+    let p3 = [p2[0] + p2[1], p2[2] + p2[3]]
+    senc_split(mut r, SILK_SHELL_CODE_TABLE3, p3[0], p3[0] + p3[1])
+    for i in 0..2u64 {
+        senc_split(mut r, SILK_SHELL_CODE_TABLE2, p2[2 * i], p3[i])
+        for j in 2 * i..2 * i + 2 {
+            senc_split(mut r, SILK_SHELL_CODE_TABLE1, p1[2 * j], p2[j])
+            for k in 2 * j..2 * j + 2 { senc_split(mut r, SILK_SHELL_CODE_TABLE0, q[2 * k], p1[k]) }
+        }
+    }
+}
+
+/// Halves the pulses of a block until every level of the tree fits its table; returns `(sum, halvings)`.
+@overflow(wrap)
+priv fn senc_shrink_block(mut q: [i32]) -> (i32, i32) {
+    let shift: i32 = 0
+    loop {
+        let over = false
+        let sum: i32 = 0
+        for i in 0..2u64 {
+            let a: i32 = 0
+            for j in 0..2u64 {
+                let b: i32 = 0
+                for k in 0..2u64 {
+                    let at = 8 * i + 4 * j + 2 * k
+                    let c = q[at] + q[at + 1]
+                    if c > SILK_MAX_PULSES_TABLE[0].to_i32() { over = true }
+                    b += c
+                }
+                if b > SILK_MAX_PULSES_TABLE[1].to_i32() { over = true }
+                a += b
+            }
+            if a > SILK_MAX_PULSES_TABLE[2].to_i32() { over = true }
+            sum += a
+        }
+        if sum > SILK_MAX_PULSES_TABLE[3].to_i32() { over = true }
+        if !over { return (sum, shift) }
+        shift += 1
+        for i in 0..16u64 { q[i] = q[i] >> 1 }
+    }
+}
+
+/// Mirror of `silk_read_pulses`.
+@overflow(wrap)
+priv fn senc_write_pulses(mut r: OpusRangeEnc, pulses: [i8], signal: i32, offset: i32, frame_len: u64) {
+    let blocks = (frame_len + 15) / 16
+    let q = [0i32; 320]
+    let sums = [0i32; 20]
+    let shifts = [0i32; 20]
+    // The last block of a 10 ms frame at 12 kHz is half empty.
+    let own = [0i32; 320]
+    for i in 0..frame_len {
+        own[i] = pulses[i].to_i32()
+        q[i] = fix_abs(own[i])
+    }
+    for i in 0..blocks {
+        let (sum, shift) = senc_shrink_block(mut q[16 * i..16 * i + 16])
+        sums[i] = sum
+        shifts[i] = shift
+    }
+    let least: i32 = 0x7fff_ffff
+    let level: u64 = 0
+    let kind = (signal >> 1).to_u64()
+    for k in 0..9u64 {
+        let bits = SILK_RATE_LEVELS_BITS_Q5[kind * 9 + k].to_i32()
+        for i in 0..blocks { bits += SILK_PULSES_PER_BLOCK_BITS_Q5[k * 18 + (if shifts[i] > 0 { 17 } else { sums[i].to_u64() })].to_i32() }
+        if bits < least {
+            least = bits
+            level = k
+        }
+    }
+    r.icdf(level.to_i32(), SILK_RATE_LEVELS_ICDF, kind * 9, 8)
+    for i in 0..blocks {
+        if shifts[i] == 0 {
+            r.icdf(sums[i], SILK_PULSES_PER_BLOCK_ICDF, level * 18, 8)
+            continue
+        }
+        r.icdf(17, SILK_PULSES_PER_BLOCK_ICDF, level * 18, 8)
+        for _ in 1..shifts[i] { r.icdf(17, SILK_PULSES_PER_BLOCK_ICDF, 162, 8) }
+        r.icdf(sums[i], SILK_PULSES_PER_BLOCK_ICDF, 162, 8)
+    }
+    for i in 0..blocks { if sums[i] > 0 { senc_write_shell(mut r, q[16 * i..16 * i + 16]) } }
+    for i in 0..blocks {
+        if shifts[i] == 0 { continue }
+        for k in 16 * i..16 * i + 16 {
+            let v = fix_abs(own[k])
+            let j = shifts[i]
+            while j > 0 {
+                j -= 1
+                r.icdf((v >> j) & 1, SILK_LSB_ICDF, 0, 8)
+            }
+        }
+    }
+    let row = 7 * (offset + (signal << 1)).to_u64()
+    for i in 0..blocks {
+        if sums[i] == 0 { continue }
+        let cdf = [SILK_SIGN_ICDF[row + fix_min(sums[i] & 31, 6).to_u64()], 0u8]
+        for k in 16 * i..16 * i + 16 { if own[k] != 0 { r.icdf(if own[k] > 0 { 1 } else { 0 }, cdf, 0, 8) } }
+    }
+}
+
+/// Mid and side: state between frames and what each frame of the packet sends.
+priv struct SencStereo {
+    pred: [i32; 2] = [0; 2]
+    mid: [i16; 2] = [0; 2]
+    side: [i16; 2] = [0; 2]
+    amp: [i32; 4] = [0, 1, 0, 1]
+    smooth: i32 = 16384
+    width: i32 = 0
+    silent: i32 = 0
+    ix: [[i32; 6]; 3] = [[0; 6]; 3]
+    mid_only: [bool; 3] = [false; 3]
+}
+
+@overflow(wrap)
+priv fn stereo_write(mut r: OpusRangeEnc, ix: [i32; 6]) {
+    r.icdf(5 * ix[2] + ix[5], SILK_STEREO_PRED_JOINT_ICDF, 0, 8)
+    for n in 0..2u64 {
+        r.icdf(ix[3 * n], SILK_UNIFORM3_ICDF, 0, 8)
+        r.icdf(ix[3 * n + 1], SILK_UNIFORM5_ICDF, 0, 8)
+    }
+}
+
+/// How well `x` predicts `y`; smoothed amplitudes of `x` and of the residual are at `amp[at]`. The predictor in Q13 and the ratio of residual to `x` in Q14.
+@overflow(wrap)
+priv fn stereo_predictor(x: [i16], y: [i16], mut amp: [i32; 4], at: u64, smooth0: i32) -> (i32, i32) {
+    let (ex, sx) = fix_energy(x)
+    let (ey, sy) = fix_energy(y)
+    let scale = fix_max(sx, sy)
+    scale += scale & 1
+    ey = ey >> (scale - sy)
+    ex = fix_max(ex >> (scale - sx), 1)
+    let corr: i32 = 0
+    for i in 0..x.len() { corr += (x[i].to_i32() * y[i].to_i32()) >> scale }
+    let pred = fix_limit(fix_div(corr, ex, 13), -16384, 16384)
+    let sq = fix_mulwb(pred, pred)
+    let smooth = fix_max(smooth0, fix_abs(sq))
+    scale = scale >> 1
+    let mid = fix_mlawb(amp[at], (fix_sqrt(ex) << scale) - amp[at], smooth)
+    ey -= fix_mulwb(corr, pred) << 4
+    ey += fix_mulwb(ex, sq) << 6
+    let rest = fix_mlawb(amp[at + 1], (fix_sqrt(ey) << scale) - amp[at + 1], smooth)
+    amp[at] = mid
+    amp[at + 1] = rest
+    (pred, fix_limit(fix_div(rest, fix_max(mid, 1), 14), 0, 32767))
+}
+
+/// Nearest quantizer level for both predictors, in place; returns the indices.
+@overflow(wrap)
+priv fn stereo_quantize(mut pred: [i32; 2]) -> [i32; 6] {
+    let ix = [0i32; 6]
+    for n in 0..2u64 {
+        let least: i32 = 0x7fff_ffff
+        let found: i32 = 0
+        for i in 0..75i32 {
+            let row = i / 5
+            let low = SILK_STEREO_PRED_QUANT_Q13[row.to_u64()].to_i32()
+            let step = fix_mulwb(SILK_STEREO_PRED_QUANT_Q13[row.to_u64() + 1].to_i32() - low, 6554)
+            let level = low + step * (2 * (i % 5) + 1)
+            let err = fix_abs(pred[n] - level)
+            if err >= least { break }
+            least = err
+            found = level
+            ix[3 * n + 2] = row / 3
+            ix[3 * n] = row % 3
+            ix[3 * n + 1] = i % 5
+        }
+        pred[n] = found
+    }
+    pred[0] -= pred[1]
+    ix
+}
+
+/// Left and right become mid (`a`, frame at 1) and predicted side (`b`, frame at 1). Returns the rates of both.
+@overflow(wrap)
+priv fn stereo_downmix(
+    mut s: SencStereo, mut a: [i16; 322], mut b: [i16; 322], at: u64, total0: i32, activity: i32, to_mono: bool, fs: u64, n: u64
+) -> (i32, i32) {
+    let side = [0i16; 322]
+    for i in 0..n + 2 {
+        let l = a[i].to_i32()
+        let r = b[i].to_i32()
+        a[i] = fix_round(l + r, 1).to_i16()
+        side[i] = fix_sat16(fix_round(l - r, 1))
+    }
+    for i in 0..2u64 {
+        a[i] = s.mid[i]
+        side[i] = s.side[i]
+    }
+    for i in 0..2u64 {
+        s.mid[i] = a[n + i]
+        s.side[i] = side[n + i]
+    }
+    let low_mid = [0i16; 320]
+    let high_mid = [0i16; 320]
+    let low_side = [0i16; 320]
+    let high_side = [0i16; 320]
+    for i in 0..n {
+        let m = fix_round(a[i].to_i32() + a[i + 2].to_i32() + (a[i + 1].to_i32() << 1), 2)
+        low_mid[i] = m.to_i16()
+        high_mid[i] = (a[i + 1].to_i32() - m).to_i16()
+        let d = fix_round(side[i].to_i32() + side[i + 2].to_i32() + (side[i + 1].to_i32() << 1), 2)
+        low_side[i] = d.to_i16()
+        high_side[i] = (side[i + 1].to_i32() - d).to_i16()
+    }
+    let short = n == 10 * fs
+    let smooth = fix_mulwb(fix_mulbb(activity, activity), if short { 328 } else { 655 })
+    let (p0, low) = stereo_predictor(low_mid[..n], low_side[..n], mut s.amp, 0, smooth)
+    let (p1, high) = stereo_predictor(high_mid[..n], high_side[..n], mut s.amp, 2, smooth)
+    let pred = [p0, p1]
+    let frac = fix_min(high + 3 * low, 65536)
+    let total = fix_max(total0 - if short { 1200 } else { 600 }, 1)
+    let least = 2000 + fs.to_i32() * 600
+    let mid_rate = fix_div(total, (13 << 16) + 3 * frac, 19)
+    let side_rate = total - mid_rate
+    let width: i32 = 16384
+    if mid_rate < least {
+        mid_rate = least
+        side_rate = total - mid_rate
+        width = fix_limit(fix_div((side_rate << 1) - least, fix_mulwb(65536 + 3 * frac, least), 16), 0, 16384)
+    }
+    s.smooth = fix_mlawb(s.smooth, width - s.smooth, smooth).to_i16().to_i32()
+
+    let only = false
+    let share = fix_mulwb(frac, s.smooth)
+    let narrow = if s.width == 0 { 8 * total < 13 * least || share < 819 } else { 8 * total < 11 * least || share < 328 }
+    if to_mono {
+        width = 0
+        pred = [0, 0]
+        s.ix[at] = stereo_quantize(mut pred)
+    } else if s.smooth > 15565 && !narrow {
+        s.ix[at] = stereo_quantize(mut pred)
+        width = 16384
+    } else {
+        pred[0] = fix_mulbb(s.smooth, pred[0]) >> 14
+        pred[1] = fix_mulbb(s.smooth, pred[1]) >> 14
+        s.ix[at] = stereo_quantize(mut pred)
+        width = s.smooth
+        if narrow {
+            if s.width == 0 {
+                mid_rate = total
+                side_rate = 0
+                only = true
+            }
+            width = 0
+            pred = [0, 0]
+        }
+    }
+    // The side channel stops only after enough silence for the look-ahead.
+    if only {
+        s.silent += (n - 8 * fs).to_i32()
+        if s.silent < 5 * fs.to_i32() { only = false } else { s.silent = 10000 }
+    } else {
+        s.silent = 0
+    }
+    s.mid_only[at] = only
+    if !only && side_rate < 1 {
+        side_rate = 1
+        mid_rate = fix_max(1, total - side_rate)
+    }
+
+    let q0 = -s.pred[0]
+    let q1 = -s.pred[1]
+    let w = s.width << 10
+    let ramp = 8 * fs
+    let part = 65536 / ramp.to_i32()
+    let d0 = -fix_round(fix_mulbb(pred[0] - s.pred[0], part), 16)
+    let d1 = -fix_round(fix_mulbb(pred[1] - s.pred[1], part), 16)
+    let dw = fix_mulwb(width - s.width, part) << 10
+    for i in 0..n {
+        if i < ramp {
+            q0 += d0
+            q1 += d1
+            w += dw
+        } else if i == ramp {
+            q0 = -pred[0]
+            q1 = -pred[1]
+            w = width << 10
+        }
+        let m = (a[i].to_i32() + a[i + 2].to_i32() + (a[i + 1].to_i32() << 1)) << 9
+        let v = fix_mlawb(fix_mulwb(w, side[i + 1].to_i32()), m, q0)
+        v = fix_mlawb(v, a[i + 1].to_i32() << 11, q1)
+        b[i + 1] = fix_sat16(fix_round(v, 8))
+    }
+    s.pred = pred
+    s.width = width
+    (mid_rate, side_rate)
+}
