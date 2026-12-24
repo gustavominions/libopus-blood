@@ -16,6 +16,10 @@ test "opus custom celt mode encodes raw frames" {
     assert custom_roundtrip()
 }
 
+test "opus projection mode round trips first order ambisonics" {
+    assert projection_roundtrip()
+}
+
 test "opus silk encoder interoperates with decoder" {
     assert roundtrip(16000, 1, .Voip, 320, 150.0)
 }
@@ -166,4 +170,29 @@ priv fn custom_roundtrip() -> bool {
     let nonzero = false
     for sample in output { if sample != 0.0 { nonzero = true } }
     nonzero
+}
+
+priv fn projection_roundtrip() -> bool {
+    let encoder = match OpusProjectionEncoder.new(48000, 4, .Audio) {
+        .None => return false
+        .Some(value) => value
+    }
+    let decoder = match OpusProjectionDecoder.new(4) {
+        .None => return false
+        .Some(value) => value
+    }
+    let pcm = [0i16; 480]
+    for i in 0..120 {
+        for channel in 0..4 { pcm[4 * i + channel] = (5000.0 * (2.0 * 3.14159265 * (110.0 + 70.0 * channel.to_f64()) * i.to_f64() / 48000.0).sin()).to_i16() }
+    }
+    let packet = match encoder.encode(pcm) {
+        .None => return false
+        .Some(value) => value
+    }
+    let output = [0i16; 480]
+    match decoder.decode(packet, mut output) {
+        .None => return false
+        .Some(samples) => if samples != 120 { return false }
+    }
+    packet.len() > 0
 }
