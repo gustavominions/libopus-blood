@@ -8,6 +8,10 @@ test "opus float encoder interoperates with decoder" {
     assert float_roundtrip()
 }
 
+test "opus multistream maps two mono streams" {
+    assert multistream_roundtrip()
+}
+
 test "opus silk encoder interoperates with decoder" {
     assert roundtrip(16000, 1, .Voip, 320, 150.0)
 }
@@ -101,4 +105,37 @@ priv fn float_roundtrip() -> bool {
         .None => return false
     }
     encoder.final_range() == decoder.final_range()
+}
+
+priv fn multistream_roundtrip() -> bool {
+    let mapping = [0u8, 1u8]
+    let encoder = match OpusMultiEncoder.new(48000, 2, 2, 0, mapping, .Audio) {
+        .None => return false
+        .Some(value) => value
+    }
+    let decoder = match OpusMultiDecoder.new(2, 2, 0, mapping) {
+        .None => return false
+        .Some(value) => value
+    }
+    let pcm = [0i16; 1920]
+    for i in 0..960 {
+        pcm[2 * i] = (8000.0 * (2.0 * 3.14159265 * 440.0 * i.to_f64() / 48000.0).sin()).to_i16()
+        pcm[2 * i + 1] = (8000.0 * (2.0 * 3.14159265 * 150.0 * i.to_f64() / 48000.0).sin()).to_i16()
+    }
+    let packet = match encoder.encode(pcm) {
+        .None => return false
+        .Some(value) => value
+    }
+    let output = [0i16; 1920]
+    match decoder.decode(packet, mut output) {
+        .None => return false
+        .Some(count) => if count != 960 { return false }
+    }
+    let left = false
+    let right = false
+    for i in 0..960 {
+        if output[2 * i] != 0 { left = true }
+        if output[2 * i + 1] != 0 { right = true }
+    }
+    left && right
 }
