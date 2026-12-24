@@ -1,0 +1,245 @@
+namespace opus.packet
+
+@derive(Copy) pub enum PacketError {
+    Empty,
+    Truncated,
+    BadFrameCount,
+    BadFrameSize,
+    BadPadding,
+    BadLayout,
+    TooLong,
+}
+
+@derive(Copy, Eq) pub enum Bandwidth {
+    Narrowband,
+    Mediumband,
+    Wideband,
+    SuperWideband,
+    Fullband,
+}
+
+pub struct Packet {
+    bytes: Vec<u8>,
+    toc: u8,
+    frame_offsets: Vec<u64>,
+    frame_sizes: Vec<u64>,
+    frame_samples: u64,
+    padding: u64,
+    padding_offset: u64,
+    consumed: u64,
+}
+
+pub fn parse(move bytes: Vec<u8>) -> Packet fails { PacketError } {
+    parse_with_framing(move bytes, false)?
+}
+
+pub fn parse_self_delimited(move bytes: Vec<u8>) -> Packet fails { PacketError } {
+    parse_with_framing(move bytes, true)?
+}
+
+pub fn Packet.frame_count(packet: Packet) -> u64 {
+    packet.frame_sizes.len()
+}
+
+pub fn Packet.duration_48k(packet: Packet) -> u64 {
+    packet.frame_samples * packet.frame_sizes.len()
+}
+
+pub fn Packet.samples_at(packet: Packet, sample_rate: u64) -> u64 {
+    packet.duration_48k() * sample_rate / 48000
+}
+
+pub fn Packet.channels(packet: Packet) -> u8 {
+    if packet.toc & 4 == 0 { 1 } else { 2 }
+}
+
+pub fn Packet.bandwidth(packet: Packet) -> Bandwidth {
+    bandwidth(packet.toc)
+}
+
+pub fn Packet.toc(packet: Packet) -> u8 {
+    packet.toc
+}
+
+pub fn Packet.padding(packet: Packet) -> u64 {
+    packet.padding
+}
+
+pub fn Packet.padding_data(packet: Packet) -> Vec<u8> {
+    packet.bytes.view_of()[packet.padding_offset..(packet.padding_offset + packet.padding)].to_vec()
+}
+
+pub fn Packet.consumed(packet: Packet) -> u64 {
+    packet.consumed
+}
+
+pub fn Packet.frame_size(packet: Packet, index: u64) -> u64 {
+    packet.frame_sizes[index]
+}
+
+pub fn Packet.frame_data(packet: Packet, index: u64) -> Vec<u8> {
+    let start = packet.frame_offsets[index]
+    let end = start + packet.frame_sizes[index]
+    packet.bytes.view_of()[start..end].to_vec()
+}
+
+pub fn Packet.bytes(packet: Packet) -> [u8] {
+    packet.bytes.view_of()
+}
+
+pub fn frame_samples(toc: u8) -> u64 {
+    if toc & 128 != 0 {
+        (48000 << ((toc.to_u64() >> 3) & 3)) / 400
+    } else if toc & 96 == 96 {
+        if toc & 8 != 0 { 960 } else { 480 }
+    } else {
+        let config = (toc.to_u64() >> 3) & 3
+        if config == 3 { 2880 } else { (48000 << config) / 100 }
+    }
+}
+
+pub fn bandwidth(toc: u8) -> Bandwidth {
+    if toc & 128 != 0 {
+        match (toc >> 5) & 3 {
+            0 => Bandwidth.Narrowband,
+            1 => Bandwidth.Wideband,
+            2 => Bandwidth.SuperWideband,
+            _ => Bandwidth.Fullband,
+        }
+    } else if toc & 96 == 96 {
+        if toc & 16 != 0 { Bandwidth.Fullband } else { Bandwidth.SuperWideband }
+    } else {
+        match (toc >> 5) & 3 {
+            0 => Bandwidth.Narrowband,
+            1 => Bandwidth.Mediumband,
+            2 => Bandwidth.Wideband,
+            _ => Bandwidth.SuperWideband,
+        }
+    }
+}
+
+fn parse_with_framing(move bytes: Vec<u8>, self_delimited: bool) -> Packet fails { PacketError } {
+    if bytes.is_empty() { fail .Empty }
+    let toc = bytes[0]
+    let duration = frame_samples(toc)
+    let code = toc & 3
+    let pos: u64 = 1
+    let count: u64 = 1
+    let padding: u64 = 0
+    let vbr = false
+    let sizes = Vec.new<u64>()
+
+    if code == 1 { count = 2 }
+    if code == 2 { count = 2; vbr = true }
+    if code == 3 {
+        if pos >= bytes.len() { fail .Truncated }
+        let control = bytes[pos]
+        pos += 1
+        count = (control & 63).to_u64()
+        if count == 0 || count * duration > 5760 { fail .BadFrameCount }
+        let padded = control & 64 != 0
+        vbr = control & 128 != 0
+        if padded {
+            let more = true
+            while more {
+                if pos >= bytes.len() { fail .BadPadding }
+                let amount = bytes[pos].to_u64()
+                pos += 1
+                let add = if amount == 255 { 254 } else { amount }
+                padding += add
+                if padding > bytes.len() - pos { fail .BadPadding }
+                more = amount == 255
+            }
+        }
+    }
+    if count * duration > 5760 { fail .BadFrameCount }
+
+    let payload_end = if self_delimited { bytes.len() } else { bytes.len() - padding }
+    if pos > payload_end { fail .Truncated }
+    if code == 1 && !self_delimited {
+        let remaining = payload_end - pos
+        if remaining % 2 != 0 { fail .BadLayout }
+        let size = remaining / 2
+        sizes.push(size)
+        sizes.push(size)
+    } else if code == 2 {
+        let (first, used) = parse_size(bytes.view_of(), pos, payload_end)?
+        pos += used
+        if first > payload_end - pos { fail .BadFrameSize }
+        sizes.push(first)
+        if !self_delimited { sizes.push(payload_end - pos - first) }
+    } else if code == 3 && vbr {
+        let used_sizes: u64 = 0
+        for _ in 0..(count - 1) {
+            let (size, used) = parse_size(bytes.view_of(), pos, payload_end)?
+            pos += used
+            if size > payload_end - pos { fail .BadFrameSize }
+            used_sizes += size
+            if used_sizes > payload_end - pos { fail .BadFrameSize }
+            sizes.push(size)
+        }
+        sizes.push(payload_end - pos - used_sizes)
+    } else if code == 3 && !vbr && !self_delimited {
+        let remaining = payload_end - pos
+        if remaining % count != 0 { fail .BadLayout }
+        let size = remaining / count
+        for _ in 0..count { sizes.push(size) }
+    } else if code == 0 && !self_delimited {
+        sizes.push(payload_end - pos)
+    }
+
+    if self_delimited {
+        let (last, used) = parse_size(bytes.view_of(), pos, payload_end)?
+        pos += used
+        if last > payload_end - pos { fail .BadFrameSize }
+        if code == 1 || (code == 3 && !vbr) {
+            if last * count > payload_end - pos { fail .BadFrameSize }
+            sizes.clear()
+            for _ in 0..count { sizes.push(last) }
+        } else {
+            if sizes.len() + 1 != count { fail .BadLayout }
+            let preceding: u64 = 0
+            for size in sizes { preceding += size }
+            if preceding + last > payload_end - pos { fail .BadFrameSize }
+            sizes.push(last)
+        }
+        payload_end = pos + sizes_fold(sizes)
+    }
+
+    if sizes.len() != count { fail .BadLayout }
+    let offsets = Vec.new<u64>()
+    let cursor = pos
+    for size in sizes {
+        if size > 1275 || cursor + size > payload_end { fail .BadFrameSize }
+        offsets.push(cursor)
+        cursor += size
+    }
+    if !self_delimited && cursor != payload_end { fail .BadLayout }
+    let consumed = cursor + padding
+    if consumed > bytes.len() { fail .BadPadding }
+
+    Packet {
+        bytes: move bytes,
+        toc,
+        frame_offsets: offsets,
+        frame_sizes: sizes,
+        frame_samples: duration,
+        padding,
+        padding_offset: cursor,
+        consumed,
+    }
+}
+
+fn parse_size(data: [u8], pos: u64, end: u64) -> (u64, u64) fails { PacketError } {
+    if pos >= end { fail .Truncated }
+    let first = data[pos].to_u64()
+    if first < 252 { return (first, 1) }
+    if pos + 1 >= end { fail .Truncated }
+    (first + 4 * data[pos + 1].to_u64(), 2)
+}
+
+fn sizes_fold(sizes: [u64]) -> u64 {
+    let total: u64 = 0
+    for size in sizes { total += size }
+    total
+}

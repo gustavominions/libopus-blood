@@ -1,0 +1,105 @@
+namespace opus.packet
+
+pub struct Repacketizer {
+    toc: u8,
+    frame_samples: u64,
+    frames: Vec<Vec<u8>>,
+    frame_padding: Vec<Vec<u8>>,
+    initialized: bool,
+}
+
+pub fn Repacketizer.new() -> Repacketizer {
+    Repacketizer {
+        toc: 0,
+        frame_samples: 0,
+        frames: Vec.new<Vec<u8>>(),
+        frame_padding: Vec.new<Vec<u8>>(),
+        initialized: false,
+    }
+}
+
+pub fn Repacketizer.reset(mut r: Repacketizer) {
+    r.frames.clear()
+    r.frame_padding.clear()
+    r.toc = 0
+    r.frame_samples = 0
+    r.initialized = false
+}
+
+pub fn Repacketizer.frame_count(r: Repacketizer) -> u64 {
+    r.frames.len()
+}
+
+pub fn Repacketizer.cat(mut r: Repacketizer, packet: Packet) fails { PacketError } {
+    let count = packet.frame_count()
+    if count == 0 { fail .Empty }
+    let duration = packet.duration_48k()
+    let existing = r.frames.len() * r.frame_samples
+    if existing + duration > 5760 { fail .TooLong }
+    if r.initialized && (r.toc & 252) != (packet.toc() & 252) { fail .BadLayout }
+    if !r.initialized {
+        r.toc = packet.toc() & 252
+        r.frame_samples = packet.frame_samples
+        r.initialized = true
+    }
+    let padding = packet.padding_data()
+    for i in 0..count {
+        r.frames.push(packet.frame_data(i))
+        if i == 0 { r.frame_padding.push(padding.clone()) }
+        else { r.frame_padding.push(Vec.new<u8>()) }
+    }
+}
+
+pub fn Repacketizer.out_range(r: Repacketizer, begin: u64, end: u64) -> Vec<u8> fails { PacketError } {
+    if begin >= end || end > r.frames.len() { fail .BadLayout }
+    let count = end - begin
+    if count * r.frame_samples > 5760 { fail .TooLong }
+    let cbr = true
+    let first_size = r.frames[begin].len()
+    for i in (begin + 1)..end {
+        if r.frames[i].len() != first_size { cbr = false }
+    }
+    let padding = Vec.new<u8>()
+    for i in begin..end {
+        for byte in r.frame_padding[i] { padding.push(byte) }
+    }
+    let has_padding = !padding.is_empty()
+    let code = if count == 1 && !has_padding { 0 } else if count == 2 && cbr && !has_padding { 1 } else if count == 2 && !has_padding { 2 } else { 3 }
+    let output = Vec.new<u8>()
+    output.push(r.toc | code)
+    if code == 2 {
+        write_size(mut output, first_size)?
+    } else if code == 3 {
+        output.push((count | (if cbr { 0 } else { 128 }) | (if has_padding { 64 } else { 0 })).to_u8())
+        if has_padding { write_padding(mut output, padding.len()) }
+        if !cbr {
+            for i in begin..(end - 1) { write_size(mut output, r.frames[i].len())? }
+        }
+    }
+    for i in begin..end { output.append_move(move r.frames[i].slice(0, r.frames[i].len())) }
+    for byte in padding { output.push(byte) }
+    output
+}
+
+pub fn Repacketizer.out(r: Repacketizer) -> Vec<u8> fails { PacketError } {
+    r.out_range(0, r.frames.len())?
+}
+
+fn write_size(mut output: Vec<u8>, size: u64) fails { PacketError } {
+    if size > 1275 { fail .BadFrameSize }
+    if size < 252 {
+        output.push(size.to_u8())
+    } else {
+        output.push((252 + (size & 3)).to_u8())
+        output.push(((size - 252) >> 2).to_u8())
+    }
+}
+
+fn write_padding(mut output: Vec<u8>, size: u64) {
+    let remaining = size
+    while remaining >= 254 {
+        output.push(255)
+        remaining -= 254
+    }
+    output.push(remaining.to_u8())
+}
