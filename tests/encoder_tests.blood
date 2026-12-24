@@ -32,6 +32,24 @@ test "opus hybrid encoder interoperates with decoder" {
     assert encoder.final_range() == decoder.final_range()
 }
 
+test "opus encoder config is clamped and reset keeps it" {
+    let encoder = match OpusEncoder.new(48000, 1, .Audio) {
+        .None => { assert false; return }
+        .Some(value) => value
+    }
+    let config = OpusConfig.new()
+    config.bitrate = -8
+    config.complexity = 99
+    config.loss = -1
+    encoder.configure(config)
+    let actual = encoder.config()
+    assert actual.bitrate == 0
+    assert actual.complexity == 10
+    assert actual.loss == 0
+    encoder.reset()
+    assert encoder.config().complexity == 10
+}
+
 priv fn roundtrip(rate: u64, channels: u64, app: OpusApplication, samples: u64, frequency: f64) -> bool {
     let encoder = match OpusEncoder.new(rate, channels, app) {
         .None => return false

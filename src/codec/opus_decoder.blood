@@ -44,6 +44,10 @@ pub fn OpusDecoder.new(channels: u64) -> OpusDecoder {
     OpusDecoder { channels: n, silk: SilkDecoder.new(n), celt: CeltDecoder.new(n), stream_channels: n }
 }
 
+pub fn OpusDecoder.reset(mut d: OpusDecoder) {
+    d = OpusDecoder.new(d.channels)
+}
+
 /// Scratch memory for any number of decoders on one thread of execution.
 pub fn OpusScratch.new() -> OpusScratch { OpusScratch {} }
 

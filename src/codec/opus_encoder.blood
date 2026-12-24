@@ -44,25 +44,25 @@ pub const OPUS_BITRATE_MAX: i32 = -1
 @derive(Copy)
 pub struct OpusConfig {
     /// Bits per second, 500 to 300000 per channel, or one of the `OPUS_BITRATE_` constants.
-    bitrate: i32 = 0
+    pub bitrate: i32 = 0
     /// `false`: every packet has the same size.
-    vbr: bool = true
+    pub vbr: bool = true
     /// Keeps the average over a few frames close to the bitrate.
-    constrained: bool = true
+    pub constrained: bool = true
     /// 0 is the cheapest, 10 the best.
-    complexity: i32 = 9
-    signal: OpusSignal = .Auto
+    pub complexity: i32 = 9
+    pub signal: OpusSignal = .Auto
     /// Forces the bandwidth.
-    bandwidth: OpusBandwidth = .Auto
-    max_bandwidth: OpusBandwidth = .Full
+    pub bandwidth: OpusBandwidth = .Auto
+    pub max_bandwidth: OpusBandwidth = .Full
     /// 1 or 2 forces the number of coded channels, 0 leaves it to the encoder.
-    channels: u64 = 0
+    pub channels: u64 = 0
     /// Silence costs one byte per frame.
-    dtx: bool = false
+    pub dtx: bool = false
     /// Copies of important speech frames go into the next packet; needs `loss` above zero.
-    fec: bool = false
+    pub fec: bool = false
     /// Expected packet loss, percent.
-    loss: i32 = 0
+    pub loss: i32 = 0
 }
 
 /// State of one stream.
@@ -167,6 +167,26 @@ pub fn OpusEncoder.new(rate: u64, channels: u64, application: OpusApplication) -
     }
     e.celt.upsample = 48000 / rate
     .Some(e)
+}
+
+pub fn OpusConfig.new() -> OpusConfig { OpusConfig {} }
+
+pub fn OpusEncoder.config(e: OpusEncoder) -> OpusConfig { e.config }
+
+pub fn OpusEncoder.configure(mut e: OpusEncoder, config: OpusConfig) {
+    e.config = config
+    if e.config.bitrate < -1 { e.config.bitrate = 0 }
+    if e.config.bitrate > 300000 * e.channels.to_i32() { e.config.bitrate = 300000 * e.channels.to_i32() }
+    e.config.complexity = fix_max(0, fix_min(10, e.config.complexity))
+    e.config.loss = fix_max(0, fix_min(100, e.config.loss))
+    if e.config.channels > e.channels { e.config.channels = e.channels }
+}
+
+pub fn OpusEncoder.reset(mut e: OpusEncoder) {
+    e.s = OpusEncState { stream_channels: e.channels }
+    e.silk = SilkEncoder.new()
+    e.celt.reset()
+    e.analysis = InfoState {}
 }
 
 /// Range encoder state after the last packet; a decoder must end up with the same value.
