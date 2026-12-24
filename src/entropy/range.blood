@@ -1,0 +1,392 @@
+// Copyright (c) 2001-2011 Timothy B. Terriberry
+// Copyright (c) 2008-2009 Xiph.Org Foundation
+//
+// Redistribution and use in source and binary forms, with or without
+// modification, are permitted provided that the following conditions are met:
+//
+// - Redistributions of source code must retain the above copyright notice,
+//   this list of conditions and the following disclaimer.
+// - Redistributions in binary form must reproduce the above copyright notice,
+//   this list of conditions and the following disclaimer in the documentation
+//   and/or other materials provided with the distribution.
+//
+// THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS
+// "AS IS" AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED
+// TO, THE IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR
+// PURPOSE ARE DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT OWNER OR
+// CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL,
+// EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO,
+// PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR PROFITS;
+// OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY OF LIABILITY,
+// WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR
+// OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF THIS SOFTWARE, EVEN IF
+// ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+
+namespace opus.entropy
+
+const CODE_TOP: u64 = 1 << 31
+const CODE_BOT: u64 = CODE_TOP >> 8
+const CODE_SHIFT: u64 = 23
+const CODE_EXTRA: u64 = 7
+const SYM_BITS: u64 = 8
+const SYM_MAX: u64 = 255
+const WINDOW_BITS: u64 = 32
+
+@derive(Copy) pub enum RangeError {
+    BadInterval,
+    BadTable,
+    BadSymbol,
+    Truncated,
+}
+
+pub struct RangeEncoder {
+    bytes: Vec<u8>,
+    rng: u64,
+    val: u64,
+    rem: i64,
+    ext: u64,
+    nbits_total: u64,
+    end_window: u64,
+    nend_bits: u64,
+    end_bytes: Vec<u8>,
+    finished: bool,
+}
+
+pub struct RangeDecoder {
+    bytes: Vec<u8>,
+    offs: u64,
+    end_offs: u64,
+    rng: u64,
+    val: u64,
+    rem: u64,
+    ext: u64,
+    nbits_total: u64,
+    end_window: u64,
+    nend_bits: u64,
+    error: bool,
+}
+
+pub fn RangeEncoder.new() -> RangeEncoder {
+    RangeEncoder {
+        bytes: Vec.new<u8>(),
+        rng: CODE_TOP,
+        val: 0,
+        rem: -1,
+        ext: 0,
+        nbits_total: 33,
+        end_window: 0,
+        nend_bits: 0,
+        end_bytes: Vec.new<u8>(),
+        finished: false,
+    }
+}
+
+pub fn RangeDecoder.new(move packet: Vec<u8>) -> RangeDecoder {
+    let decoder = RangeDecoder {
+        bytes: move packet,
+        offs: 0,
+        end_offs: 0,
+        rng: 1 << CODE_EXTRA,
+        val: 0,
+        rem: 0,
+        ext: 0,
+        nbits_total: 9,
+        end_window: 0,
+        nend_bits: 0,
+        error: false,
+    }
+    decoder.rem = decoder.read_byte()
+    decoder.val = decoder.rng - 1 - (decoder.rem >> 1)
+    decoder.normalize()
+    decoder
+}
+
+pub fn RangeEncoder.encode(mut r: RangeEncoder, low: u64, high: u64, total: u64) fails { RangeError } {
+    if r.finished || total == 0 || low >= high || high > total { fail .BadInterval }
+    let unit = r.rng / total
+    if unit == 0 { fail .BadInterval }
+    if low > 0 {
+        r.val += r.rng - unit * (total - low)
+        r.rng = unit * (high - low)
+    } else {
+        r.rng -= unit * (total - high)
+    }
+    r.normalize()
+}
+
+pub fn RangeEncoder.encode_bin(mut r: RangeEncoder, low: u64, high: u64, bits: u64) fails { RangeError } {
+    if r.finished || bits == 0 || bits > 16 || low >= high || high > (1 << bits) { fail .BadInterval }
+    let unit = r.rng >> bits
+    if low > 0 {
+        r.val += r.rng - unit * ((1 << bits) - low)
+        r.rng = unit * (high - low)
+    } else {
+        r.rng -= unit * ((1 << bits) - high)
+    }
+    r.normalize()
+}
+
+pub fn RangeEncoder.encode_icdf(mut r: RangeEncoder, symbol: u64, icdf: [u16], bits: u64) fails { RangeError } {
+    if r.finished || symbol >= icdf.len() || !icdf_valid(icdf, bits) { fail .BadTable }
+    let scale = r.rng >> bits
+    let upper = if symbol == 0 { 1 << bits } else { icdf[symbol - 1].to_u64() }
+    let lower = icdf[symbol].to_u64()
+    if upper <= lower { fail .BadTable }
+    if symbol > 0 { r.val += r.rng - scale * upper }
+    r.rng = if symbol > 0 { scale * (upper - lower) } else { r.rng - scale * lower }
+    r.normalize()
+}
+
+pub fn RangeEncoder.encode_uint(mut r: RangeEncoder, symbol: u64, total: u64) fails { RangeError } {
+    if total < 2 || total > (1 << 32) || symbol >= total { fail .BadSymbol }
+    let top = total - 1
+    let bits = ilog(top)
+    if bits > SYM_BITS {
+        let extra = bits - SYM_BITS
+        let range = (top >> extra) + 1
+        let high = (symbol >> extra) + 1
+        r.encode(symbol >> extra, high, range)?
+        r.encode_bits(symbol & ((1 << extra) - 1), extra)?
+    } else {
+        r.encode(symbol, symbol + 1, total)?
+    }
+}
+
+pub fn RangeEncoder.encode_bits(mut r: RangeEncoder, value: u64, bits: u64) fails { RangeError } {
+    if r.finished || bits > WINDOW_BITS { fail .BadInterval }
+    if r.nend_bits + bits > WINDOW_BITS {
+        while r.nend_bits >= SYM_BITS {
+            r.end_bytes.push((r.end_window & SYM_MAX).to_u8())
+            r.end_window >>= SYM_BITS
+            r.nend_bits -= SYM_BITS
+        }
+    }
+    let mask = if bits == 0 { 0 } else { (1 << bits) - 1 }
+    r.end_window |= (value & mask) << r.nend_bits
+    r.nend_bits += bits
+}
+
+pub fn RangeEncoder.encode_cdf(mut r: RangeEncoder, symbol: u64, cdf: [u32]) fails { RangeError } {
+    if symbol + 1 >= cdf.len() || !cdf_valid(cdf) { fail .BadTable }
+    let total = cdf[cdf.len() - 1].to_u64()
+    r.encode(cdf[symbol].to_u64(), cdf[symbol + 1].to_u64(), total)?
+}
+
+pub fn RangeEncoder.tell(r: RangeEncoder) -> u64 {
+    r.nbits_total - ilog(r.rng)
+}
+
+pub fn RangeEncoder.finish(move r: RangeEncoder) -> Vec<u8> fails { RangeError } {
+    if r.finished { fail .BadInterval }
+    let bits = 32 - ilog(r.rng)
+    let mask = (CODE_TOP - 1) >> bits
+    let end = (r.val + mask) & (4294967295 - mask)
+    if (end | mask) >= r.val + r.rng {
+        bits += 1
+        mask >>= 1
+        end = (r.val + mask) & (4294967295 - mask)
+    }
+    while bits > 0 {
+        r.carry_out(end >> CODE_SHIFT)
+        end = (end << SYM_BITS) & (CODE_TOP - 1)
+        bits = 0
+    }
+    if r.rem >= 0 || r.ext > 0 { r.carry_out(0) }
+    while r.nend_bits >= SYM_BITS {
+        r.end_bytes.push((r.end_window & SYM_MAX).to_u8())
+        r.end_window >>= SYM_BITS
+        r.nend_bits -= SYM_BITS
+    }
+    if r.nend_bits > 0 { r.bytes.push((r.end_window & ((1 << r.nend_bits) - 1)).to_u8()) }
+    let i = r.end_bytes.len()
+    while i > 0 {
+        i -= 1
+        r.bytes.push(r.end_bytes[i])
+    }
+    r.finished = true
+    r.bytes
+}
+
+pub fn RangeDecoder.decode(mut r: RangeDecoder, total: u64) -> u64 fails { RangeError } {
+    if total == 0 { fail .BadInterval }
+    r.ext = r.rng / total
+    if r.ext == 0 { fail .BadInterval }
+    let scaled = r.val / r.ext
+    total - min_u64(scaled + 1, total)
+}
+
+pub fn RangeDecoder.update(mut r: RangeDecoder, low: u64, high: u64, total: u64) fails { RangeError } {
+    if low >= high || high > total || total == 0 || r.ext == 0 { fail .BadInterval }
+    let offset = r.ext * (total - high)
+    r.val -= offset
+    r.rng = if low > 0 { r.ext * (high - low) } else { r.rng - offset }
+    r.normalize()
+}
+
+pub fn RangeDecoder.decode_uint(mut r: RangeDecoder, total: u64) -> u64 fails { RangeError } {
+    if total < 2 || total > (1 << 32) { fail .BadInterval }
+    let top = total - 1
+    let bits = ilog(top)
+    if bits > SYM_BITS {
+        let extra = bits - SYM_BITS
+        let range = (top >> extra) + 1
+        let high = r.decode(range)?
+        r.update(high, high + 1, range)?
+        let symbol = (high << extra) | r.decode_bits(extra)?
+        if symbol > top { r.error = true; fail .BadSymbol }
+        symbol
+    } else {
+        let symbol = r.decode(total)?
+        r.update(symbol, symbol + 1, total)?
+        symbol
+    }
+}
+
+pub fn RangeDecoder.decode_bits(mut r: RangeDecoder, bits: u64) -> u64 fails { RangeError } {
+    if bits > WINDOW_BITS { fail .BadInterval }
+    if r.nend_bits < bits {
+        while r.nend_bits <= WINDOW_BITS - SYM_BITS {
+            r.end_window |= r.read_byte_from_end() << r.nend_bits
+            r.nend_bits += SYM_BITS
+        }
+    }
+    let mask = if bits == 0 { 0 } else { (1 << bits) - 1 }
+    let value = r.end_window & mask
+    r.end_window >>= bits
+    r.nend_bits -= bits
+    r.nbits_total += bits
+    value
+}
+
+pub fn RangeDecoder.decode_icdf(mut r: RangeDecoder, icdf: [u16], bits: u64) -> u64 fails { RangeError } {
+    if !icdf_valid(icdf, bits) { fail .BadTable }
+    let unit = r.rng >> bits
+    let high = r.rng
+    let symbol: u64 = 0
+    loop {
+        let low = unit * icdf[symbol].to_u64()
+        if r.val >= low {
+            r.val -= low
+            r.rng = high - low
+            r.normalize()
+            break symbol
+        }
+        high = low
+        symbol += 1
+        if symbol >= icdf.len() { fail .BadTable }
+    }
+}
+
+pub fn RangeDecoder.decode_cdf(mut r: RangeDecoder, cdf: [u32]) -> u64 fails { RangeError } {
+    if !cdf_valid(cdf) { fail .BadTable }
+    let total = cdf[cdf.len() - 1].to_u64()
+    let scaled = r.decode(total)?
+    let symbol: u64 = 0
+    while symbol + 1 < cdf.len() {
+        if scaled < cdf[symbol + 1].to_u64() {
+            if cdf[symbol + 1] <= cdf[symbol] { fail .BadTable }
+            r.update(cdf[symbol].to_u64(), cdf[symbol + 1].to_u64(), total)?
+            return symbol
+        }
+        symbol += 1
+    }
+    fail .BadTable
+}
+
+pub fn RangeDecoder.tell(r: RangeDecoder) -> u64 {
+    r.nbits_total - ilog(r.rng)
+}
+
+pub fn RangeDecoder.has_error(r: RangeDecoder) -> bool {
+    r.error
+}
+
+fn RangeEncoder.normalize(mut r: RangeEncoder) {
+    while r.rng <= CODE_BOT {
+        r.carry_out(r.val >> CODE_SHIFT)
+        r.val = (r.val << SYM_BITS) & (CODE_TOP - 1)
+        r.rng <<= SYM_BITS
+        r.nbits_total += SYM_BITS
+    }
+}
+
+fn RangeEncoder.carry_out(mut r: RangeEncoder, code: u64) {
+    if code != SYM_MAX {
+        let carry = code >> SYM_BITS
+        if r.rem >= 0 { r.bytes.push((r.rem.to_u64() + carry).to_u8()) }
+        if r.ext > 0 {
+            let byte = (SYM_MAX + carry) & SYM_MAX
+            for _ in 0..r.ext { r.bytes.push(byte.to_u8()) }
+            r.ext = 0
+        }
+        r.rem = (code & SYM_MAX).to_i64()
+    } else {
+        r.ext += 1
+    }
+}
+
+fn RangeDecoder.normalize(mut r: RangeDecoder) {
+    while r.rng <= CODE_BOT {
+        r.nbits_total += SYM_BITS
+        r.rng <<= SYM_BITS
+        let symbol = r.rem
+        r.rem = r.read_byte()
+        let joined = (symbol << SYM_BITS) | r.rem
+        let extra = joined >> (SYM_BITS - CODE_EXTRA)
+        r.val = ((r.val << SYM_BITS) + (SYM_MAX - (extra & SYM_MAX))) & (CODE_TOP - 1)
+    }
+}
+
+fn RangeDecoder.read_byte(mut r: RangeDecoder) -> u64 {
+    if r.offs >= r.bytes.len() {
+        r.error = true
+        return 0
+    }
+    let byte = r.bytes[r.offs].to_u64()
+    r.offs += 1
+    byte
+}
+
+fn RangeDecoder.read_byte_from_end(mut r: RangeDecoder) -> u64 {
+    if r.end_offs >= r.bytes.len() {
+        r.error = true
+        return 0
+    }
+    r.end_offs += 1
+    r.bytes[r.bytes.len() - r.end_offs].to_u64()
+}
+
+fn ilog(value: u64) -> u64 {
+    let bits: u64 = 0
+    let rest = value
+    while rest > 0 {
+        bits += 1
+        rest >>= 1
+    }
+    bits
+}
+
+fn min_u64(a: u64, b: u64) -> u64 {
+    if a < b { a } else { b }
+}
+
+fn cdf_valid(cdf: [u32]) -> bool {
+    if cdf.len() < 2 || cdf[0] != 0 || cdf[cdf.len() - 1] == 0 { return false }
+    let i: u64 = 1
+    while i < cdf.len() {
+        if cdf[i] <= cdf[i - 1] { return false }
+        i += 1
+    }
+    true
+}
+
+fn icdf_valid(icdf: [u16], bits: u64) -> bool {
+    if bits == 0 || bits > 16 || icdf.len() == 0 || icdf[icdf.len() - 1] != 0 { return false }
+    if icdf.len() > 1 && icdf[0].to_u64() >= (1 << bits) { return false }
+    let i: u64 = 1
+    while i < icdf.len() {
+        if icdf[i - 1] <= icdf[i] { return false }
+        i += 1
+    }
+    true
+}

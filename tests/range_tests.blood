@@ -1,0 +1,79 @@
+namespace opus.entropy
+
+test "range uint round trip" {
+    let encoder = opus.entropy.RangeEncoder.new()
+    encoder.encode_uint(7, 13)?
+    encoder.encode_uint(2, 5)?
+    encoder.encode_uint(0, 2)?
+    assert encoder.rng == 16519105
+    assert encoder.val == 1222413776
+    let packet = encoder.finish()?
+    assert packet.len() == 1
+    assert packet[0] == 146
+    let decoder = opus.entropy.RangeDecoder.new(move packet)
+    assert decoder.decode_uint(13)? == 7
+    assert decoder.decode_uint(5)? == 2
+    assert decoder.decode_uint(2)? == 0
+}
+
+test "range raw and wide uint round trip" {
+    let encoder = opus.entropy.RangeEncoder.new()
+    encoder.encode_bits(5, 3)?
+    encoder.encode_uint(1008, 1009)?
+    encoder.encode_bits(17, 5)?
+    let packet = encoder.finish()?
+    let decoder = opus.entropy.RangeDecoder.new(move packet)
+    assert decoder.decode_bits(3)? == 5
+    assert decoder.decode_uint(1009)? == 1008
+    assert decoder.decode_bits(5)? == 17
+}
+
+test "range uint32 boundary" {
+    let encoder = opus.entropy.RangeEncoder.new()
+    encoder.encode_uint(4294967295, 4294967296)?
+    let packet = encoder.finish()?
+    let decoder = opus.entropy.RangeDecoder.new(move packet)
+    assert decoder.decode_uint(4294967296)? == 4294967295
+}
+
+test "range uint symbol sweep" {
+    for symbol in 0..31 {
+        let encoder = opus.entropy.RangeEncoder.new()
+        encoder.encode_uint(symbol, 31)?
+        let packet = encoder.finish()?
+        let decoder = opus.entropy.RangeDecoder.new(move packet)
+        assert decoder.decode_uint(31)? == symbol
+    }
+}
+
+test "empty range input is flagged" {
+    let packet = Vec.new<u8>()
+    let decoder = opus.entropy.RangeDecoder.new(move packet)
+    assert decoder.has_error()
+}
+
+test "range cdf round trip" {
+    let cdf = [0u32, 1, 5, 9, 16]
+    let encoder = opus.entropy.RangeEncoder.new()
+    encoder.encode_cdf(3, cdf)?
+    encoder.encode_cdf(1, cdf)?
+    encoder.encode_cdf(2, cdf)?
+    let packet = encoder.finish()?
+    let decoder = opus.entropy.RangeDecoder.new(move packet)
+    assert decoder.decode_cdf(cdf)? == 3
+    assert decoder.decode_cdf(cdf)? == 1
+    assert decoder.decode_cdf(cdf)? == 2
+}
+
+test "range icdf round trip" {
+    let icdf = [192u16, 128, 0]
+    let encoder = opus.entropy.RangeEncoder.new()
+    encoder.encode_icdf(2, icdf, 8)?
+    encoder.encode_icdf(0, icdf, 8)?
+    encoder.encode_icdf(1, icdf, 8)?
+    let packet = encoder.finish()?
+    let decoder = opus.entropy.RangeDecoder.new(move packet)
+    assert decoder.decode_icdf(icdf, 8)? == 2
+    assert decoder.decode_icdf(icdf, 8)? == 0
+    assert decoder.decode_icdf(icdf, 8)? == 1
+}

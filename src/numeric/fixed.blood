@@ -1,0 +1,29 @@
+namespace opus.numeric
+
+pub fn saturate_i16(value: i64) -> i16 {
+    if value > 32767 { 32767i16 }
+    else if value < -32768 { -32768i16 }
+    else { value.to_i16() }
+}
+
+pub fn saturate_i32(value: i64) -> i32 {
+    if value > 2147483647 { 2147483647i32 }
+    else if value < -2147483648 { -2147483648i32 }
+    else { value.to_i32() }
+}
+
+pub fn add_sat_i16(a: i16, b: i16) -> i16 {
+    saturate_i16(a.to_i64() + b.to_i64())
+}
+
+pub fn sub_sat_i16(a: i16, b: i16) -> i16 {
+    saturate_i16(a.to_i64() - b.to_i64())
+}
+
+pub fn add_wrap_i32(a: i32, b: i32) -> i32 {
+    a.to_u32().wrapping_add(b.to_u32()).to_i32()
+}
+
+pub fn mul_q15(a: i16, b: i16) -> i16 {
+    saturate_i16((a.to_i64() * b.to_i64() + 16384) >> 15)
+}

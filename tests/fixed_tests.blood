@@ -1,0 +1,13 @@
+namespace opus.numeric
+
+test "fixed point saturation" {
+    assert saturate_i16(40000) == 32767
+    assert saturate_i16(-40000) == -32768
+    assert add_sat_i16(30000, 10000) == 32767
+    assert sub_sat_i16(-30000, 10000) == -32768
+}
+
+test "fixed point wrapping" {
+    assert add_wrap_i32(2147483647, 1) == -2147483648
+    assert mul_q15(16384, 16384) == 8192
+}
