@@ -1,0 +1,16 @@
+# blood and opus artifacts
+.blood/
+.blood-store/
+build/
+out/
+*.o
+*.obj
+*.a
+*.lib
+*.so
+*.dll
+*.dylib
+*.exe
+
+# local planning and generated inventories
+*.md
