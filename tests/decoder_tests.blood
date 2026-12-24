@@ -43,6 +43,18 @@ test "opus decoder matches libopus tone vector in mono and stereo" {
     assert mono.final_range() == stereo.final_range()
 }
 
+test "opus decoder matches libopus silk and hybrid vectors" {
+    let silk = hex_packet("48817c8580a91779de5021bf548d478f6bef255f182fd82010d6091469c5278b4da1874e70c6bec1de62858767c02c29721106430d3f7ff11756be18b99702a2b914ac5e9fcd7a6f637ad459f4a67930594bdd91082624daa3e9aba844ae6a")
+    let hybrid = hex_packet("68822e5d6c4724ea0379efd9d3dca82430ca719eadd9b8f60035bc984ebe0596e287136264478078acf6960ef3b6cd1672f637e823a738d84f3215631b31c4f7cb89e62881aae561b5be3f4a3f5f107483d87d5262208283576c352097628774c2283baa245b8540ddd97074b8b5161d5b35c00147f3f40a9a177dce80ae1bf3039b3e3a3587a45e")
+    let decoder = OpusDecoder.new(1)
+    let scratch = OpusScratch.new()
+    let pcm = [0i16; 960]
+    assert decoder.decode(mut scratch, silk, mut pcm) is .Some(960)
+    assert decoder.final_range() == 46677384
+    assert decoder.decode(mut scratch, hybrid, mut pcm) is .Some(960)
+    assert decoder.final_range() == 1121831424
+}
+
 test "opus decoder rejects empty packet and short output" {
     let decoder = OpusDecoder.new(1)
     let scratch = OpusScratch.new()
