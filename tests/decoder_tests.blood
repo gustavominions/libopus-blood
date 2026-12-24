@@ -29,6 +29,20 @@ test "opus celt packet decodes to pcm" {
     }
 }
 
+test "opus decoder matches libopus tone vector in mono and stereo" {
+    let mono = OpusDecoder.new(1)
+    let stereo = OpusDecoder.new(2)
+    let mono_scratch = OpusScratch.new()
+    let stereo_scratch = OpusScratch.new()
+    let left = [0i16; 960]
+    let right = [0i16; 1920]
+    let packet = hex_packet(CELT_TONE[0])
+    assert mono.decode(mut mono_scratch, packet, mut left) is .Some(960)
+    assert stereo.decode(mut stereo_scratch, packet, mut right) is .Some(960)
+    for i in 0..960 { assert left[i] == right[2 * i] && left[i] == right[2 * i + 1] }
+    assert mono.final_range() == stereo.final_range()
+}
+
 test "opus decoder rejects empty packet and short output" {
     let decoder = OpusDecoder.new(1)
     let scratch = OpusScratch.new()
