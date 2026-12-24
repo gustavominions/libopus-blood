@@ -4,6 +4,10 @@ test "opus celt encoder interoperates with decoder" {
     assert roundtrip(48000, 1, .LowDelay, 960, 440.0)
 }
 
+test "opus float encoder interoperates with decoder" {
+    assert float_roundtrip()
+}
+
 test "opus silk encoder interoperates with decoder" {
     assert roundtrip(16000, 1, .Voip, 320, 150.0)
 }
@@ -70,6 +74,29 @@ priv fn roundtrip(rate: u64, channels: u64, app: OpusApplication, samples: u64, 
         .Some(value) => value
     }
     match decoder.decode(mut dec_scratch, packet[..size], mut decoded) {
+        .Some(count) => if count != 960 { return false }
+        .None => return false
+    }
+    encoder.final_range() == decoder.final_range()
+}
+
+priv fn float_roundtrip() -> bool {
+    let encoder = match OpusEncoder.new(48000, 1, .LowDelay) {
+        .None => return false
+        .Some(value) => value
+    }
+    let enc_scratch = OpusEncScratch.new()
+    let decoder = OpusDecoder.new(1)
+    let dec_scratch = OpusScratch.new()
+    let pcm = [0.0f32; 960]
+    for i in 0..pcm.len() { pcm[i] = 0.7 * (2.0 * 3.14159265 * 440.0 * i.to_f32() / 48000.0).sin() }
+    let packet = [0u8; 1275]
+    let decoded = [0.0f32; 960]
+    let size = match encoder.encode_float(mut enc_scratch, pcm, mut packet) {
+        .None => return false
+        .Some(value) => value
+    }
+    match decoder.decode_float(mut dec_scratch, packet[..size], mut decoded) {
         .Some(count) => if count != 960 { return false }
         .None => return false
     }

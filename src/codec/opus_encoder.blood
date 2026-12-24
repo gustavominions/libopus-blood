@@ -212,6 +212,19 @@ pub fn OpusEncoder.encode(mut e: OpusEncoder, mut k: OpusEncScratch, pcm: [i16],
     enc_packet(mut e, mut k, n, mut out)
 }
 
+/// Encodes interleaved float PCM; input is clipped to the normalized i16 range.
+@overflow(wrap)
+pub fn OpusEncoder.encode_float(mut e: OpusEncoder, mut k: OpusEncScratch, pcm: [f32], mut out: [u8]) -> Option<u64> {
+    if pcm.len() > k.pcm16.len() { return .None }
+    for i in 0..pcm.len() {
+        let scaled = (pcm[i] * 32768.0).floor()
+        k.pcm16[i] = if scaled < -32768.0 { -32768 } else if scaled > 32767.0 { 32767 } else { scaled.to_i16() }
+    }
+    let input = [0i16; 5760]
+    for i in 0..pcm.len() { input[i] = k.pcm16[i] }
+    e.encode(mut k, input[..pcm.len()], mut out)
+}
+
 /// The largest packet the encoder writes.
 pub const OPUS_MAX_PACKET: u64 = 7664
 
