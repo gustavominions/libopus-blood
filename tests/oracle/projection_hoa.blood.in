@@ -1,0 +1,50 @@
+namespace opus
+
+@overflow(wrap)
+pub fn main() -> u8 needs { std.sys.Stdio } fails { std.sys.IoError } {
+    let id: u64 = 0
+    for rate in [8000u64,48000] {
+        for channels in [49u64,51,64,66,81,83,100,102,121,123,144,146,169,171] {
+            id += 1
+            if OpusProjectionEncoder.new_extended(rate,channels,.LowDelay) is .Some(e) {
+                let d = match OpusProjectionDecoder.new_extended(rate,channels) { .Some(d) => d, .None => return 4 }
+                let frame = rate / 50
+                let bitrate = channels.to_i32()*32000
+                if !e.configure_checked(OpusConfig { bitrate, vbr: false, complexity: 3 }) { return 1 }
+                let matrix = e.demixing_matrix()
+                let m = std.bytes.Bytes.with_capacity(matrix.len()*2)
+                for byte in matrix { m.push_hex(byte.to_u64(),2,.Lower) }
+                let mh = std.text.from_utf8_lossy(m.view_of())
+                let streams = e.streams()
+                let coupled = e.coupled_streams()
+                std.sys.Stdio.write_out(std.bytes.of_str("$id $rate $channels $streams $coupled $mh\n"))?
+                let pcm = Vec.filled(frame*channels,0i16)
+                let pcm24 = Vec.filled(frame*channels,0i32)
+                let pcmf = Vec.filled(frame*channels,0.0f32)
+                let seed: u32 = 0x42a32f5b
+                for format in 0..3 {
+                    for i in 0..pcm.len() {
+                        seed ^= seed << 13
+                        seed ^= seed >> 17
+                        seed ^= seed << 5
+                        pcm[i] = (((seed & 65535).to_i32()-32768)/4).to_i16()
+                        pcm24[i] = pcm[i].to_i32()*256+((seed>>16)&255).to_i32()
+                        pcmf[i] = pcm24[i].to_f32()/8388608.0
+                    }
+                    let p = match format { 0 => e.encode(pcm), 1 => e.encode24(pcm24), _ => e.encode_float(pcmf) }
+                    if p is .Some(packet) {
+                        let output = Vec.filled(frame*channels,0.0f32)
+                        if d.decode_float(packet,mut output) is .Some(n) { if n!=frame { return 5 } } else { return 6 }
+                        if d.final_range()!=e.final_range() { return 7 }
+                        let b = std.bytes.Bytes.with_capacity(packet.len()*2)
+                        for byte in packet { b.push_hex(byte.to_u64(),2,.Lower) }
+                        let hex = std.text.from_utf8_lossy(b.view_of())
+                        let rng = e.final_range()
+                        std.sys.Stdio.write_out(std.bytes.of_str("$rng $hex\n"))?
+                    } else { return 2 }
+                }
+            } else { return 3 }
+        }
+    }
+    0
+}

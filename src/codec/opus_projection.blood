@@ -51,6 +51,11 @@ pub struct OpusProjectionDecoder {
 }
 
 pub fn OpusProjectionDecoder.new(channels: u64) -> Option<OpusProjectionDecoder> {
+    if projection_dimension(channels) > 38 { return .None }
+    OpusProjectionDecoder.new_extended(48000,channels)
+}
+
+pub fn OpusProjectionDecoder.new_extended(rate: u64, channels: u64) -> Option<OpusProjectionDecoder> {
     let source = projection_matrix(channels)?
     let dim = projection_dimension(channels)
     let data = Vec.with_capacity<i16>(channels*channels)
@@ -58,7 +63,7 @@ pub fn OpusProjectionDecoder.new(channels: u64) -> Option<OpusProjectionDecoder>
         for row in 0..channels { data.push(source[row*dim+col]) }
     }
     let matrix = OpusMappingMatrix.new(channels, channels, data)?
-    OpusProjectionDecoder.new_rate(48000, channels, (channels+1)/2, channels/2, matrix.bytes())
+    OpusProjectionDecoder.new_rate(rate, channels, (channels+1)/2, channels/2, matrix.bytes())
 }
 
 pub fn OpusProjectionDecoder.new_rate(rate: u64, channels: u64, streams: u64, coupled: u64, demixing: [u8]) -> Option<OpusProjectionDecoder> {
@@ -430,6 +435,11 @@ pub struct OpusProjectionEncoder {
 }
 
 pub fn OpusProjectionEncoder.new(rate: u64, channels: u64, application: OpusApplication) -> Option<OpusProjectionEncoder> {
+    if projection_dimension(channels) > 38 { return .None }
+    OpusProjectionEncoder.new_extended(rate,channels,application)
+}
+
+pub fn OpusProjectionEncoder.new_extended(rate: u64, channels: u64, application: OpusApplication) -> Option<OpusProjectionEncoder> {
     let matrix = projection_matrix(channels)?
     let mapping = Vec.new<u8>()
     for i in 0..channels { mapping.push(i.to_u8()) }
@@ -489,7 +499,7 @@ priv fn project_input(matrix: [i16], dim: u64, row: u64, channels: u64, i: u64, 
 
 fn projection_dimension(channels: u64) -> u64 {
     let order: u64 = 1
-    while order <= 5 {
+    while order <= 12 {
         let base = (order + 1) * (order + 1)
         if channels == base || channels == base + 2 { return base + 2 }
         order += 1
@@ -507,6 +517,13 @@ fn projection_matrix(channels: u64) -> Option<Vec<i16>> {
         18 => for value in PROJECTION_3 { out.push(value) }
         27 => for value in PROJECTION_4 { out.push(value) }
         38 => for value in PROJECTION_5 { out.push(value) }
+        51 => for value in PROJECTION_6 { out.push(value) }
+        66 => for value in PROJECTION_7 { out.push(value) }
+        83 => for value in PROJECTION_8 { out.push(value) }
+        102 => for value in PROJECTION_9 { out.push(value) }
+        123 => for value in PROJECTION_10 { out.push(value) }
+        146 => for value in PROJECTION_11 { out.push(value) }
+        171 => for value in PROJECTION_12 { out.push(value) }
         _ => return .None
     }
     .Some(out)
