@@ -12,12 +12,22 @@ trap 'rm -rf "$tmp"' EXIT HUP INT TERM
 mkdir "$tmp/opus"
 git -C "$opus" archive HEAD | tar -x -C "$tmp/opus"
 opus="$tmp/opus"
-make -s -C "$opus" -f Makefile.unix -j"${JOBS:-4}" FIXED_POINT=1 CDEFINES='ENABLE_OPUS_CUSTOM_API CUSTOM_MODES' libopus.a
-cc -O2 -DFIXED_POINT -DDISABLE_FLOAT_API -DOPUS_BUILD -DUSE_ALLOCA -DENABLE_OPUS_CUSTOM_API -DCUSTOM_MODES -I"$opus/include" -I"$opus/celt" -I"$opus/silk" -I"$opus/src" "$test_dir/fixed_mdct.c" "$opus/libopus.a" -lm -o "$tmp/modes"
+defs='ENABLE_OPUS_CUSTOM_API CUSTOM_MODES'
+flags=''
+if [ "${QEXT:-0}" = 1 ]; then
+    defs="$defs ENABLE_QEXT ENABLE_RES24"
+    flags="-DENABLE_QEXT -DENABLE_RES24"
+fi
+make -s -C "$opus" -f Makefile.unix -j"${JOBS:-4}" FIXED_POINT=1 CDEFINES="$defs" libopus.a
+cc -O2 $flags -DFIXED_POINT -DDISABLE_FLOAT_API -DOPUS_BUILD -DUSE_ALLOCA -DENABLE_OPUS_CUSTOM_API -DCUSTOM_MODES -I"$opus/include" -I"$opus/celt" -I"$opus/silk" -I"$opus/src" "$test_dir/fixed_mdct.c" "$opus/libopus.a" -lm -o "$tmp/modes"
 mkdir -p "$tmp/blood"
 cp "$root/package.blood" "$tmp/blood/"
 cp -R "$root/src" "$tmp/blood/"
-cp "$test_dir/fixed_mdct.blood.in" "$tmp/blood/main.blood"
+if [ "${QEXT:-0}" = 1 ]; then
+    sed 's/celt_fixed_mdct_new(mode)/celt_fixed_mdct_new_mode(mode,true)/' "$test_dir/fixed_mdct.blood.in" > "$tmp/blood/main.blood"
+else
+    cp "$test_dir/fixed_mdct.blood.in" "$tmp/blood/main.blood"
+fi
 cd "$tmp/blood"
 blood run --release opus.main > "$tmp/values"
 "$tmp/modes" < "$tmp/values"

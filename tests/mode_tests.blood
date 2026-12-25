@@ -893,3 +893,23 @@ test "fixed qext band range" {
     assert q.r.tell_frac()==1489
     for i in 0..21u64 {assert mask[i]==1}
 }
+
+test "qext fixed mdct uses q31 coefficients" {
+    if celt_mode_new(48000,960) is .Some(mode) {
+        if celt_fixed_mdct_new_mode(mode,true) is .Some(m) {
+            assert m.qwindow[0]==144497
+            assert m.qwindow[119]==2147483643
+            assert m.fft[3].twiddle[0].r==2147483647
+            let k=CeltFixedMdctScratch {}
+            let input=[0i32;1080]
+            let freq=[0i32;960]
+            let out=[0i32;1020]
+            input[240]=1<<20
+            assert celt_fixed_mdct_forward(m,mut k,input,3,mut freq)
+            assert celt_fixed_mdct_backward(m,mut k,freq,3,mut out)
+            let peak:i32=0
+            for v in out {peak=fix_max(peak,v.abs())}
+            assert peak>1000000
+        } else {assert false}
+    } else {assert false}
+}
