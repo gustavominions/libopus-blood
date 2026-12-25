@@ -422,6 +422,79 @@ priv fn fixed_project_mix_encode24(coeff:[i16],dim:u64,values:[i32],mut out:[i32
     }
 }
 
+@inline(always)
+@overflow(wrap)
+priv fn fixed_project_add24(v:i32,c:simd<i32,8>,mut hi:simd<i32,8>,mut lo:simd<i32,8>) {
+    let product=std.simd.i32x8.splat(v&32767)*c
+    hi+=std.simd.i32x8.splat(v>>15)*c+(product>>std.simd.i32x8.splat(15))
+    lo+=product&std.simd.i32x8.splat(32767)
+}
+
+@inline(always)
+@overflow(wrap)
+priv fn fixed_project_finish24(hi:simd<i32,8>,lo:simd<i32,8>,res24:bool)->simd<i32,8> {
+    let v=std.simd.i32x8.clamp(hi+((lo+std.simd.i32x8.splat(16384))>>std.simd.i32x8.splat(15)),-16777216,16777216)
+    if res24 {return v}
+    std.simd.i32x8.clamp((v+std.simd.i32x8.splat(128))>>std.simd.i32x8.splat(8),-32768,32767)
+}
+
+@overflow(wrap)
+priv fn fixed_project_mix_encode24x4(coeff:[i16],dim:u64,values:[i32],mut out:[i32],res24:bool) {
+    let cols=values.len()/4
+    let rows=out.len()/4
+    // a bound on the signed high sum, including the per-term rounding residue.
+    for i in 0..4u64 {
+        let bound=0i64
+        for v in values[i*cols..(i+1)*cols] {bound+=v.to_i64().abs()}
+        if bound>2147483392 {
+            for j in 0..4u64 {fixed_project_mix_encode24(coeff,dim,values[j*cols..(j+1)*cols],mut out[j*rows..(j+1)*rows],res24)}
+            return
+        }
+    }
+    let row=0u64
+    while row+8<=rows {
+        let a=std.simd.i32x8.splat(0)
+        let b=a
+        let c=a
+        let d=a
+        let al=a
+        let bl=a
+        let cl=a
+        let dl=a
+        for col in 0..cols {
+            let v=project_coeff8(coeff,col*dim+row)
+            fixed_project_add24(values[col],v,mut a,mut al)
+            fixed_project_add24(values[cols+col],v,mut b,mut bl)
+            fixed_project_add24(values[2*cols+col],v,mut c,mut cl)
+            fixed_project_add24(values[3*cols+col],v,mut d,mut dl)
+        }
+        std.simd.i32x8.store_slice(fixed_project_finish24(a,al,res24),mut out,row)
+        std.simd.i32x8.store_slice(fixed_project_finish24(b,bl,res24),mut out,rows+row)
+        std.simd.i32x8.store_slice(fixed_project_finish24(c,cl,res24),mut out,2*rows+row)
+        std.simd.i32x8.store_slice(fixed_project_finish24(d,dl,res24),mut out,3*rows+row)
+        row+=8
+    }
+    while row<rows {
+        let a=0i64
+        let b=a
+        let c=a
+        let d=a
+        for col in 0..cols {
+            let v=coeff[col*dim+row].to_i64()
+            a+=v*values[col].to_i64()
+            b+=v*values[cols+col].to_i64()
+            c+=v*values[2*cols+col].to_i64()
+            d+=v*values[3*cols+col].to_i64()
+        }
+        let sums=[a,b,c,d]
+        for j in 0..4u64 {
+            let v=std.num.min(16777216i64,std.num.max(-16777216i64,(sums[j]+16384)>>15)).to_i32()
+            out[j*rows+row]=if res24 {v} else {opus_fixed_res16(v,true).to_i32()}
+        }
+        row+=1
+    }
+}
+
 @overflow(wrap)
 priv fn project_write16(d: OpusProjectionDecoder,n:u64,mut pcm:[i16]) {
     let rows=d.matrix.rows

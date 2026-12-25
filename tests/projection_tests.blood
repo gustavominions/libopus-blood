@@ -166,3 +166,32 @@ test "projection decoder tiles preserve rounded sums" {
         }
     }
 }
+
+test "fixed projection pcm24 tiles preserve carries and saturation" {
+    let seed:u32=0x97d54b63
+    for rows in [1u64,4,8,9,36,169,255] {
+        let dim=rows+2
+        let matrix=Vec.filled(rows*dim,0i16)
+        let input=Vec.filled(4*rows,0i32)
+        let out=Vec.filled(4*rows,0i32)
+        let ref=Vec.filled(rows,0i32)
+        for i in 0..matrix.len() {seed=celt_rand(seed);matrix[i]=seed.to_i16()}
+        matrix[0]=-32768
+        for trial in 0..4u64 {
+            for i in 0..input.len() {
+                seed=celt_rand(seed)
+                input[i]=if trial==0 {seed.to_i32()>>8}
+                    else if trial==1 {seed.to_i32()}
+                    else if trial==2 {-8388608}
+                    else {8388607}
+            }
+            for res24 in [false,true] {
+                fixed_project_mix_encode24x4(matrix,dim,input,mut out,res24)
+                for j in 0..4u64 {
+                    fixed_project_mix_encode24(matrix,dim,input[j*rows..(j+1)*rows],mut ref,res24)
+                    for i in 0..rows {assert out[j*rows+i]==ref[i]}
+                }
+            }
+        }
+    }
+}
