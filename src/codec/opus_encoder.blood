@@ -697,7 +697,7 @@ priv fn enc_packet(mut e: OpusEncoder, mut k: OpusEncScratch, n: u64, depth: i32
     let read_part = e.analysis.read_part
     let analysed = c.complexity >= 7 && rate >= 16000 && rate <= 48000&&e.application!=.SilkOnly
     if analysed {
-        info_run(mut e.analysis, mut k.analysis, k.input[..n * chans], chans, e.rate)
+        info_run(mut e.analysis, mut k.analysis, k.input[..n * chans], chans, e.rate,e.celt.lsb)
         info = info_get(mut e.analysis, n, e.rate)
         if !silent && info.speech > 0.1 {
             e.s.peak_energy = std.f32.max(0.999 * e.s.peak_energy, enc_mean_energy(k.input[..n * chans]))

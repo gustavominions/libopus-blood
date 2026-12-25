@@ -1481,3 +1481,15 @@ test "qext mono encoder keeps long packet size" {
         } else {assert false}
     } else {assert false}
 }
+
+test "tonality analysis respects input precision" {
+    let a=InfoState {}
+    let b=InfoState {}
+    let k=InfoScratch {}
+    let x=[0.0f32;480]
+    for i in 0..480u64 {x[i]=if (i%32)<16 {0.0009765625} else {-0.0009765625}}
+    info_run(mut a,mut k,x,1,24000,8)
+    assert a.count==0
+    info_run(mut b,mut k,x,1,24000,16)
+    assert b.count==1
+}
