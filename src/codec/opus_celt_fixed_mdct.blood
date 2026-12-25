@@ -48,7 +48,8 @@ priv fn celt_fixed_mdct_new_mode(mode: CeltMode,qext:bool) -> Option<CeltFixedMd
     }
     for lm in 0..mode.max_lm+1 {
         let n=mode.short<<lm
-        let plan=celt_fixed_fft_new_mode(n/2,maxn/2,standard,qext)?
+        // shorter plans use the largest plan's twiddles.
+        let plan=celt_fixed_fft_new_plan(n/2,maxn/2,standard,qext,lm==mode.max_lm)?
         m.fft.push(plan)
         m.offset[lm]=if qext {m.qtrig.len()} else {m.trig.len()}
         for i in 0..n/2 {
@@ -121,7 +122,7 @@ priv fn celt_fixed_mdct_forward(m: CeltFixedMdct,mut k: CeltFixedMdctScratch,x: 
     }
     let scale=f.scale_shift-1
     let head=fix_max(0,fix_min(scale,28-celt_fix_logi(peak)))
-    celt_fixed_fft_impl(f,mut k.fft[..half],scale-head)
+    celt_fixed_fft_impl(f,m.fft[m.max_lm].twiddle,mut k.fft[..half],scale-head)
     for i in 0..half {
         let a=celt_mdct_trig(m,t+2*i)
         let b=celt_mdct_trig(m,t+2*i+1)
@@ -156,7 +157,7 @@ priv fn celt_fixed_mdct_backward(m: CeltFixedMdct,mut k: CeltFixedMdctScratch,x:
         let yi=celt_ff_mult(b,x1,m.qext)-celt_ff_mult(a,x2,m.qext)
         k.fft[f.reverse[i].to_u64()]=CeltFixedComplex { r:yi,i:yr }
     }
-    celt_fixed_fft_impl(f,mut k.fft[..half],pre-post)
+    celt_fixed_fft_impl(f,m.fft[m.max_lm].twiddle,mut k.fft[..half],pre-post)
     for i in 0..half {
         let a=celt_mdct_trig(m,t+2*i)
         let b=celt_mdct_trig(m,t+2*i+1)

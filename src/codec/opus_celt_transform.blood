@@ -7,7 +7,7 @@ priv struct CeltTransform {
     profile:u64=0
     levels:u64=0
     factors:[u64;20]=[0;20]
-    reverse:[u64;1024]=[0;1024]
+    reverse:[u16;1024]=[0;1024]
     twiddle:[f32;2048]=[0.0;2048]
     rotation:[f32;2048]=[0.0;2048]
     data:[CeltFloatComplex;1024]=[CeltFloatComplex {};1024]
@@ -69,14 +69,16 @@ priv fn celt_transform_prepare(mut k:CeltTransform,mode:CeltMode,lm:u64) {
     }
     value=n
     for i in 0..k.levels {value/=k.factors[2*i];k.factors[2*i+1]=value}
-    for i in 0..n {
-        let v=i
-        let index:u64=0
-        for j in 0..k.levels {
-            index+=(v%k.factors[2*j])*k.factors[2*j+1]
-            v/=k.factors[2*j]
+    let width:u64=1
+    k.reverse[0]=0
+    for j in 0..k.levels {
+        let p=k.factors[2*j]
+        for digit in 1..p {
+            let offset=(digit*k.factors[2*j+1]).to_u16()
+            let at=digit*width
+            for i in 0..width { k.reverse[at+i]=k.reverse[i]+offset }
         }
-        k.reverse[i]=index
+        width*=p
     }
 }
 
@@ -111,7 +113,7 @@ priv fn celt_transform_forward(mode:CeltMode,mut k:CeltTransform,x:[f32],lm:u64,
         let r=re*t1-im*t0
         let v=im*t1+re*t0
         if !mode.qext {r*=scale;v*=scale}
-        k.data[k.reverse[i]]=CeltFloatComplex {r,i:v}
+        k.data[k.reverse[i].to_u64()]=CeltFloatComplex {r,i:v}
     }
     celt_float_fft_impl(mut k.data,n,k.twiddle[..2*k.base],k.factors[..2*k.levels])
     for i in 0..n {
@@ -137,7 +139,7 @@ priv fn celt_transform_backward(mode:CeltMode,mut k:CeltTransform,x:[f32],lm:u64
         let b=x[half-1-2*i]
         let t0=k.rotation[2*i]
         let t1=k.rotation[2*i+1]
-        k.data[k.reverse[i]]=CeltFloatComplex {r:a*t1-b*t0,i:b*t1+a*t0}
+        k.data[k.reverse[i].to_u64()]=CeltFloatComplex {r:a*t1-b*t0,i:b*t1+a*t0}
     }
     celt_float_fft_impl(mut k.data,n,k.twiddle[..2*k.base],k.factors[..2*k.levels])
     for i in 0..n {
