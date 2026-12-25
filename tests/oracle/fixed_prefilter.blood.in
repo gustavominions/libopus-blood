@@ -1,0 +1,70 @@
+namespace opus
+
+@overflow(wrap)
+priv fn fixed_prefilter_digest(x:[i32]) -> u64 {
+    let h:u64=14695981039346656037
+    for v in x {h=(h^v.to_u32().to_u64())*1099511628211}
+    h
+}
+
+@overflow(wrap)
+pub fn main() -> u8 needs {std.sys.Stdio} fails {std.sys.IoError} {
+    for rate in [8000u64,16000,22050,32000,44100,48000,64000,96000] {
+        for frame in [60u64,80,120,240,480,960,1024] {
+            if celt_mode_new(rate,frame) is .Some(mode) {
+                if celt_fixed_mdct_new(mode) is .Some(m) {
+                    for lm in 0..mode.max_lm+1 {
+                        let n=mode.short<<lm
+                        let ov=mode.overlap
+                        let stride=n+ov
+                        for chans in [1u64,2] {
+                            let s=CeltFixedPrefilter {}
+                            let k=CeltFixedPrefilterScratch {}
+                            let mdct=CeltFixedMdctScratch {}
+                            let input=[0i32;3072]
+                            let spectrum=[0i32;2048]
+                            let t=[0i16;1536]
+                            let seed:u32=0x783defad
+                            for trial in 0..12u64 {
+                                for c in 0..chans {
+                                    let at=c*stride
+                                    for i in 0..ov {input[at+i]=s.history[(c+1)*1024-ov+i]}
+                                    for i in 0..n {
+                                        seed=celt_rand(seed)
+                                        let noise=((seed&65535).to_i32()-32768)<<10
+                                        let wave=celt_fix_cos(((trial*n+i)*1491).to_i32())<<10
+                                        input[at+ov+i]=match trial {
+                                            0=>0,1=>noise,2=>if i<n/2 {0} else {noise},
+                                            7=>if c==0 {wave} else {noise},
+                                            8=>if c==0 {noise} else {wave},
+                                            9=>noise,_=>wave,
+                                        }
+                                    }
+                                }
+                                let tone=celt_fixed_tone_detect(input,stride,chans,rate,mut t)
+                                let estimate:i32=if trial==2 {16220} else {0}
+                                tone.strength=fix_min(tone.strength,536870912-(estimate<<15))
+                                let enabled=trial!=0
+                                let flag:i32=if enabled {1} else {0}
+                                let bytes:i32=if trial==1 {20} else {100}
+                                let loss=(trial%4).to_i32()*3
+                                let tapset=trial%3
+                                let code=celt_fixed_prefilter(mode,m,mut s,mut k,mut input,n,chans,tapset,enabled,5,loss,estimate,bytes,tone)
+                                let h=fixed_prefilter_digest(input[..chans*stride])
+                                let past=fixed_prefilter_digest(s.history[..chans*1024])
+                                let coded=if trial%2==0 {1} else {chans}
+                                let transient=trial%3==0 && lm!=0
+                                let tr:i32=if transient {1} else {0}
+                                let up=if trial%2==0 {1u64} else {2}
+                                if !celt_fixed_compute_mdcts(mode,m,mut mdct,input,mut spectrum,chans,coded,lm,transient,up) {return 2}
+                                let spec=fixed_prefilter_digest(spectrum[..chans*n])
+                                std.sys.Stdio.write_out(std.bytes.of_str("$rate $frame $lm $chans $trial $flag $bytes $tapset ${tone.frequency} ${tone.strength} $estimate ${s.comb.period} ${s.comb.gain} $code $h $past $spec\n"))?
+                            }
+                        }
+                    }
+                } else {return 1}
+            }
+        }
+    }
+    0
+}

@@ -300,3 +300,30 @@ test "fixed celt spread and stereo decisions" {
         assert !celt_fixed_stereo_analysis(m,x,3)
     } else { assert false }
 }
+
+test "fixed celt transient and prefilter" {
+    if celt_mode_new(48000,960) is .Some(mode) {
+        if celt_fixed_mdct_new(mode) is .Some(m) {
+            let n:u64=960
+            let ov=mode.overlap
+            let input=[0i32;1080]
+            let t=[0i16;1536]
+            assert !celt_fixed_transient(input,n+ov,1,false,-1,0,mut t).on
+            let pf=CeltFixedPrefilter {}
+            let k=CeltFixedPrefilterScratch {}
+            let mdct=CeltFixedMdctScratch {}
+            let spectrum=[0i32;960]
+            let active=false
+            for frame in 0..4u64 {
+                for i in 0..ov {input[i]=pf.history[1024-ov+i]}
+                for i in 0..n {input[ov+i]=celt_fix_cos(((frame*n+i)*1491).to_i32())<<10}
+                let tone=celt_fixed_tone_detect(input,n+ov,1,48000,mut t)
+                if frame>0 {assert tone.strength>520000000}
+                let code=celt_fixed_prefilter(mode,m,mut pf,mut k,mut input,n,1,0,true,5,0,0,100,tone)
+                active=active||code>0
+                assert celt_fixed_compute_mdcts(mode,m,mut mdct,input,mut spectrum,1,1,3,false,1)
+            }
+            assert active
+        } else {assert false}
+    } else {assert false}
+}

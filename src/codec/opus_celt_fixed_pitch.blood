@@ -193,3 +193,84 @@ priv fn celt_fixed_pitch_search(x:[i16],y:[i16],len:u64,most:u64) -> u64 {
     }
     (2*p0.to_i32()-off).to_u64()
 }
+
+@overflow(wrap)
+priv fn celt_fixed_pitch_gain(xy:i32,xx:i32,yy:i32) -> i32 {
+    if xy==0 || xx==0 || yy==0 {return 0}
+    let sx=celt_fix_logi(xx)-14
+    let sy=celt_fix_logi(yy)-14
+    let shift=sx+sy
+    let x2y2=fix_mulbb(celt_fix_shift(xx,sx),celt_fix_shift(yy,sy))>>14
+    if shift&1!=0 {
+        if x2y2<32768 {x2y2<<=1;shift-=1}
+        else {x2y2>>=1;shift+=1}
+    }
+    let den=celt_fix_rsqrt16(x2y2)
+    let g=celt_fix_shift(celt_fix_mul16(den,xy),(shift>>1)-1)
+    fix_max(-32767,fix_min(32767,g))
+}
+
+@overflow(wrap)
+priv fn celt_fixed_pitch_dot(x:[i16],y:[i16]) -> i32 {
+    let sum:i32=0
+    for i in 0..x.len() {sum+=x[i].to_i32()*y[i].to_i32()}
+    sum
+}
+
+@overflow(wrap)
+priv fn celt_fixed_pitch_undouble(x:[i16],max0:u64,min0:u64,n0:u64,pitch:u64,old0:u64,old_gain:i32) -> (u64,i32) {
+    let maxp=max0/2
+    let minp=min0/2
+    let n=n0/2
+    let old=old0/2
+    let t0=std.num.min(pitch/2,maxp-1)
+    let t=t0
+    let here=x[maxp..maxp+n]
+    let xx=celt_fixed_pitch_dot(here,here)
+    let xy=celt_fixed_pitch_dot(here,x[maxp-t0..maxp-t0+n])
+    let yy=[0i32;513]
+    yy[0]=xx
+    let v=xx
+    for i in 1..maxp+1 {
+        let a=x[maxp-i].to_i32()
+        let b=x[maxp+n-i].to_i32()
+        v+=a*a-b*b
+        yy[i]=fix_max(0,v)
+    }
+    let best_xy=xy
+    let best_yy=yy[t0]
+    let g0=celt_fixed_pitch_gain(xy,xx,best_yy)
+    let g=g0
+    let second:[u64;16]=[0,0,3,2,3,2,5,2,3,2,3,2,5,2,3,2]
+    for k in 2..16u64 {
+        let t1=(2*t0+k)/(2*k)
+        if t1<minp {break}
+        let t1b=if k==2 {if t1+t0>maxp {t0} else {t0+t1}} else {(2*second[k]*t0+k)/(2*k)}
+        let a=celt_fixed_pitch_dot(here,x[maxp-t1..maxp-t1+n])
+        let b=celt_fixed_pitch_dot(here,x[maxp-t1b..maxp-t1b+n])
+        xy=(a+b)>>1
+        let y=(yy[t1]+yy[t1b])>>1
+        let g1=celt_fixed_pitch_gain(xy,xx,y)
+        let diff=(t1.to_i32()-old.to_i32()).abs()
+        let cont=if diff<=1 {old_gain} else if diff<=2 && 5*k*k<t0 {old_gain>>1} else {0}
+        let threshold=fix_max(9830,celt_fix_q15(22938,g0)-cont)
+        if t1<3*minp {threshold=fix_max(13107,celt_fix_q15(27853,g0)-cont)}
+        else if t1<2*minp {threshold=fix_max(16384,celt_fix_q15(29491,g0)-cont)}
+        if g1>threshold {best_xy=xy;best_yy=y;t=t1;g=g1}
+    }
+    if t<2*minp {
+        let a=t*5/8
+        let b=t*6/8
+        let g1=celt_fixed_pitch_gain(celt_fixed_pitch_dot(here,x[maxp-a..maxp-a+n]),xx,yy[a])
+        let g2=celt_fixed_pitch_gain(celt_fixed_pitch_dot(here,x[maxp-b..maxp-b+n]),xx,yy[b])
+        if g1>=g || g2>=g {g=0}
+    }
+    best_xy=fix_max(0,best_xy)
+    let pg=if best_yy<=best_xy {32767} else {celt_fix_frac(best_xy,best_yy+1)>>16}
+    let ac=[0i32;3]
+    for k in 0..3u64 {let at=maxp-(t+k-1);ac[k]=celt_fixed_pitch_dot(here,x[at..at+n])}
+    let off:i32=0
+    if ac[2]-ac[0]>celt_fix_mul16(22938,ac[1]-ac[0]) {off=1}
+    else if ac[0]-ac[2]>celt_fix_mul16(22938,ac[1]-ac[2]) {off=-1}
+    (std.num.max(min0,(2*t.to_i32()+off).to_u64()),fix_min(pg,g))
+}

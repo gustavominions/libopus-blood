@@ -35,7 +35,36 @@ pub fn main() -> u8 needs {std.sys.Stdio} fails {std.sys.IoError} {
                         let d=celt_fixed_spread(m,x,mut s,previous,end,ch,lm,trial%3!=0,weight)
                         previous=d
                         let stereo:i32=if celt_fixed_stereo_analysis(m,x,lm) {1} else {0}
-                        std.sys.Stdio.write_out(std.bytes.of_str("$rate $frame $lm $trial $d ${s.average} ${s.hf_average} ${s.tapset} $stereo\n"))?
+                        let len=n+m.overlap
+                        let input=[0i32;3072]
+                        let tmp=[0i16;1536]
+                        for i in 0..ch*len {
+                            seed=celt_rand(seed)
+                            let v=((seed&65535).to_i32()-32768)<<((trial%9).to_i32())
+                            input[i]=if trial%6==0 {0} else if trial%3==0 && i%len<len/2 {v>>6} else {v}
+                        }
+                        let tone=if trial%4==0 {530000000} else {0}
+                        let freq=if trial%8==0 {100} else {400}
+                        let tr=celt_fixed_transient(input,len,ch,trial%2!=0,freq,tone,mut tmp)
+                        let out=[0i32;25]
+                        let t=[0i32;208]
+                        let t1=[0i32;208]
+                        let tf=celt_fixed_resolution(m.bands,x[tr.channel*n..(tr.channel+1)*n],end,tr.on,80+trial.to_i32()*12,lm,tr.estimate,weight,mut out,mut t,mut t1)
+                        let h:u64=14695981039346656037
+                        for i in 0..end {h=(h^out[i].to_u32().to_u64())*1099511628211}
+                        let log=[0i32;50]
+                        let old=[0i32;50]
+                        for i in 0..ch*m.logn.len() {
+                            seed=celt_rand(seed)
+                            log[i]=((seed&65535).to_i32()-32768)<<10
+                            seed=celt_rand(seed)
+                            old[i]=((seed&65535).to_i32()-32768)<<10
+                        }
+                        let jump:i32=if celt_fixed_energy_jump(log,old,trial%2,end,ch,m.logn.len()) {1} else {0}
+                        let tr_on:i32=if tr.on {1} else {0}
+                        let tr_weak:i32=if tr.weak {1} else {0}
+                        let tf_sel:i32=if tf {1} else {0}
+                        std.sys.Stdio.write_out(std.bytes.of_str("$rate $frame $lm $trial $d ${s.average} ${s.hf_average} ${s.tapset} $stereo $tr_on $tr_weak ${tr.channel} ${tr.estimate} $tf_sel $h $jump\n"))?
                     }
                 }
             }

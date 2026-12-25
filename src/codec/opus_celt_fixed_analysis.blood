@@ -66,3 +66,324 @@ priv fn celt_fixed_stereo_analysis(mode:CeltMode,x:[i32],lm:u64) -> bool {
     let thetas=if lm<=1 {5} else {13}
     celt_fix_mul16(2*at.to_i32()+thetas,ms)>celt_fix_mul16(2*at.to_i32(),lr)
 }
+
+
+@overflow(wrap)
+priv fn celt_fixed_l1(x:[i32],bias:i32) -> i32 {
+    let sum:i32=0
+    for v in x {sum+=(v>>(CELT_NORM_SHIFT-14)).to_i16().to_i32().abs()}
+    sum+celt_fix_mul16(bias,sum)
+}
+
+@overflow(wrap)
+priv fn celt_fixed_resolution(bands: [i16],x: [i32],end: u64,transient: bool,price: i32,lm: u64,estimate: i32,
+    importance: [i32],mut out: [i32],mut t: [i32],mut t1: [i32]) -> bool {
+    let bias=(1311*fix_max(-4096,8192-estimate))>>14
+    let slm = lm.to_i32()
+    let metric = [0i32;25]
+    for i in 0..end {
+        let a = bands[i].to_u64() << lm
+        let n = (bands[i + 1].to_u64() << lm) - a
+        let narrow = (bands[i+1]-bands[i]).to_i32() == 1
+        for j in 0..n { t[j]=x[a+j] }
+        let best_l1 = celt_fixed_l1(t[..n],if transient {slm*bias} else {0})
+        let best: i32 = 0
+        if transient && !narrow {
+            for j in 0..n {t1[j]=t[j]}
+            celt_fixed_haar(mut t1[..n], n >> lm, 1u64 << lm)
+            let l1 = celt_fixed_l1(t1[..n],(slm+1)*bias)
+            if l1 < best_l1 {
+                best_l1 = l1
+                best = -1
+            }
+        }
+        let steps = lm + if transient || narrow { 0 } else { 1 }
+        for k in 0..steps {
+            let b = if transient { slm - k.to_i32() - 1 } else { k.to_i32() + 1 }
+            celt_fixed_haar(mut t[..n], n >> k, 1u64 << k)
+            let l1 = celt_fixed_l1(t[..n],b*bias)
+            if l1 < best_l1 {
+                best_l1 = l1
+                best = k.to_i32() + 1
+            }
+        }
+        metric[i] = if transient { 2 * best } else { -2 * best }
+        if narrow && (metric[i] == 0 || metric[i] == -2 * slm) { metric[i] -= 1 }
+    }
+    enc_resolution_path(metric,end,transient,price,lm,importance,mut out)
+}
+
+priv struct CeltFixedTransient {
+    on:bool=false
+    weak:bool=false
+    channel:u64=0
+    estimate:i32=0
+}
+
+@overflow(wrap)
+priv fn celt_fixed_transient(x:[i32],len:u64,chans:u64,allow_weak:bool,tone_freq:i32,toneishness:i32,mut t:[i16]) -> CeltFixedTransient {
+    let out=CeltFixedTransient {}
+    let half=len/2
+    if half<=17 {return out}
+    let peak:i32=0
+    for i in 0..chans*len {peak=fix_max(peak,x[i].abs())}
+    let input_shift=fix_max(0,celt_fix_logi(1+peak)-14)
+    let decay=if allow_weak {5} else {4}
+    let metric:i32=0
+    for c in 0..chans {
+        let m0:i32=0
+        let m1:i32=0
+        for i in 0..len {
+            let v=x[c*len+i]>>input_shift
+            let y=m0+v
+            m0=m1+y-2*v
+            m1=v-(y>>1)
+            t[i]=fix_max(-32767,fix_min(32767,celt_fix_pshr(y,2))).to_i16()
+        }
+        for i in 0..12u64 {t[i]=0}
+        let shift=14-celt_fix_logi(fix_max(1,celt_fixed_plc_peak(t[..len])))
+        if shift!=0 {for i in 0..len {t[i]=(t[i].to_i32()<<shift).to_i16()}}
+        let mean:i32=0
+        m0=0
+        for i in 0..half {
+            let a=t[2*i].to_i32()
+            let b=t[2*i+1].to_i32()
+            let p=celt_fix_pshr(a*a+b*b,4)
+            mean+=celt_fix_pshr(p,12)
+            m0+=celt_fix_pshr(p-m0,decay)
+            t[i]=celt_fix_pshr(m0,12).to_i16()
+        }
+        m0=0
+        let top:i32=0
+        let i=half
+        while i>0 {
+            i-=1
+            m0+=celt_fix_pshr((t[i].to_i32()<<4)-m0,3)
+            t[i]=celt_fix_pshr(m0,4).to_i16()
+            top=fix_max(top,t[i].to_i32())
+        }
+        mean=celt_fix_sqrt(mean)*celt_fix_sqrt(top*(half.to_i32()>>1))
+        let norm=(half.to_i32()<<20)/(1+(mean>>1))
+        let unmask:i32=0
+        let j:u64=12
+        while j<half-5 {
+            let q=fix_max(0,fix_min(127,celt_fix_mul16(t[j].to_i32()+1,norm)))
+            unmask+=ENC_INV_TABLE[q.to_u64()].to_i32()
+            j+=4
+        }
+        unmask=256*unmask/(6*(half.to_i32()-17))
+        if unmask>metric {metric=unmask;out.channel=c}
+    }
+    if toneishness>526133504 && tone_freq<213 {metric=0}
+    out.on=metric>200
+    if allow_weak && out.on && metric<600 {out.on=false;out.weak=true}
+    let top=fix_max(0,celt_fix_sqrt(27*metric)-42)
+    out.estimate=celt_fix_sqrt(fix_max(0,(113*fix_min(163,top)<<14)-37312528))
+    out
+}
+
+@overflow(wrap)
+priv fn celt_fixed_energy_jump(log:[i32],old:[i32],start:u64,end:u64,chans:u64,stride:u64) -> bool {
+    let first=std.num.max(2,start)
+    if end<=first+1 {return false}
+    let spread=[0i32;25]
+    for i in start..end {
+        let v=if chans==1 {old[i]} else {fix_max(old[i],old[stride+i])}
+        spread[i]=if i==start {v} else {fix_max(spread[i-1]-CELT_FIX_UNIT,v)}
+    }
+    let i=end-1
+    while i>start {i-=1;spread[i]=fix_max(spread[i],spread[i+1]-CELT_FIX_UNIT)}
+    let sum:i32=0
+    for c in 0..chans {
+        for j in first..end-1 {
+            let a=fix_max(0,log[c*stride+j]).to_i16().to_i32()
+            let b=fix_max(0,spread[j]).to_i16().to_i32()
+            sum+=fix_max(0,a-b)
+        }
+    }
+    sum/(chans*(end-1-first)).to_i32()>CELT_FIX_UNIT
+}
+
+@derive(Copy)
+priv struct CeltFixedTone {
+    frequency:i32=-1
+    strength:i32=0
+}
+
+@overflow(wrap)
+priv fn celt_fixed_tone_lpc(x:[i16],delay:u64) -> Option<(i32,i32)> {
+    if x.len()<=2*delay {return .None}
+    let count=x.len()-2*delay
+    let r00:i32=0
+    let r01:i32=0
+    let r02:i32=0
+    for i in 0..count {
+        let a=x[i].to_i32()
+        r00+=a*a
+        r01+=a*x[i+delay].to_i32()
+        r02+=a*x[i+2*delay].to_i32()
+    }
+    let edge:i32=0
+    for i in 0..delay {let a=x[count+i].to_i32();let b=x[i].to_i32();edge+=a*a-b*b}
+    let r11=r00+edge
+    edge=0
+    for i in 0..delay {let a=x[count+delay+i].to_i32();let b=x[i+delay].to_i32();edge+=a*a-b*b}
+    let r22=r11+edge
+    edge=0
+    for i in 0..delay {edge+=x[count+i].to_i32()*x[count+delay+i].to_i32()-x[i].to_i32()*x[i+delay].to_i32()}
+    let r12=r01+edge
+    r00+=r22
+    r01+=r12
+    r11*=2
+    r02*=2
+    let product=celt_fix_q31(r00,r11)
+    let den=product-celt_fix_q31(r01,r01)
+    if den<=product>>10 {return .None}
+    let num1=celt_fix_q31(r02,r11)-celt_fix_q31(r01,r01)
+    let num0=celt_fix_q31(r00,r01)-celt_fix_q31(r02,r01)
+    let b=if num1>=den {536870912} else if num1<=-den {-536870912} else {celt_fix_frac29(num1,den)}
+    let a=if num0>>1>=den {1073741312} else if num0>>1<=-den {-1073741312} else {celt_fix_frac29(num0,den)}
+    .Some((a,b))
+}
+
+@overflow(wrap)
+priv fn celt_fixed_acos(x0:i32) -> i32 {
+    let x=x0.abs()
+    let x14=x>>15
+    let t=(762*x14>>14)-3308
+    t=(t*x14>>14)+25726
+    t=t*celt_fix_sqrt(fix_max(0,1073741824-(x<<1)))>>16
+    if x0<0 {25736-t} else {t}
+}
+
+@overflow(wrap)
+priv fn celt_fixed_tone_detect(x:[i32],len:u64,chans:u64,rate:u64,mut t:[i16]) -> CeltFixedTone {
+    let ac0=len.to_i32()
+    for i in 0..len {
+        let v=if chans==2 {(x[i]>>1)+(x[len+i]>>1)} else {x[i]}
+        t[i]=celt_fix_pshr(v,14).to_i16()
+        ac0+=(t[i].to_i32()*t[i].to_i32())>>10
+    }
+    let shift=5-(28-celt_fix_logi(ac0))/2
+    if shift>0 {for i in 0..len {t[i]=celt_fix_pshr(t[i].to_i32(),shift).to_i16()}}
+    let delay:u64=1
+    loop {
+        if celt_fixed_tone_lpc(t[..len],delay) is .Some(pair) {
+            let (a,b)=pair
+            if delay>rate/3000 || !(a>536870912 && b<0) {
+                if celt_fix_q31(a,a)+celt_fix_q31(2147483111,b)<0 {
+                    return CeltFixedTone {frequency:(celt_fixed_acos(a>>1)+delay.to_i32()/2)/delay.to_i32(),strength:-b}
+                }
+                break
+            }
+        } else if delay>rate/3000 {break}
+        delay*=2
+        if len<=2*delay {break}
+    }
+    CeltFixedTone {}
+}
+
+priv struct CeltFixedPrefilter {
+    history:[i32;2048]=[0;2048]
+    overlap:[i32;1024]=[0;1024]
+    comb:CeltFixedComb=CeltFixedComb {period:0}
+}
+
+priv struct CeltFixedPrefilterScratch {
+    pre:[i32;4096]=[0;4096]
+    lp:[i16;1024]=[0;1024]
+}
+
+@overflow(wrap)
+priv fn celt_fixed_tone_period(tone:CeltFixedTone) -> u64 {
+    let freq=tone.frequency
+    if freq>=25736 {freq=25736-freq}
+    let multiple:i32=1
+    while freq>=multiple*3195 {multiple+=1}
+    if freq>50 {std.num.min(1022,((51472*multiple+freq/2)/freq).to_u64())} else {15}
+}
+
+@overflow(wrap)
+priv fn celt_fixed_prefilter(mode:CeltMode,m:CeltFixedMdct,mut s:CeltFixedPrefilter,mut k:CeltFixedPrefilterScratch,mut input:[i32],n:u64,chans:u64,tapset:u64,
+    enabled:bool,complexity:i32,loss:i32,estimate:i32,bytes:i32,tone:CeltFixedTone) -> i32 {
+    let span=1024+n
+    let stride=n+mode.overlap
+    let overlap=mode.overlap
+    for c in 0..chans {
+        for i in 0..1024u64 {k.pre[c*span+i]=s.history[c*1024+i]}
+        for i in 0..n {k.pre[c*span+1024+i]=input[c*stride+overlap+i]}
+    }
+    let period:u64=15
+    let gain:i32=0
+    if enabled && tone.strength>531502208 {
+        period=celt_fixed_tone_period(tone)
+        gain=24576
+    } else if enabled && complexity>=5 {
+        let right=if chans==2 {k.pre[span..2*span]} else {k.pre[..0]}
+        celt_fixed_pitch_downsample(k.pre[..span],right,mut k.lp[..span/2])
+        let p=1024-celt_fixed_pitch_search(k.lp[512..span/2],k.lp[..span/2],n,979)
+        let (lag,g)=celt_fixed_pitch_undouble(k.lp[..span/2],1024,15,n,p,s.comb.period,s.comb.gain)
+        period=std.num.min(1022,lag)
+        gain=celt_fix_q15(22938,g)
+        if loss>2 {gain>>=1}
+        if loss>4 {gain>>=1}
+        if loss>8 {gain=0}
+    }
+    let threshold:i32=6554
+    if (period.to_i32()-s.comb.period.to_i32()).abs()*10>period.to_i32() {
+        threshold+=6554
+        if estimate>16056 {gain=0}
+    }
+    if bytes<25 {threshold+=3277}
+    if bytes<35 {threshold+=3277}
+    if s.comb.gain>13107 {threshold-=3277}
+    if s.comb.gain>18022 {threshold-=3277}
+    threshold=fix_max(6554,threshold)
+    let code:i32=0
+    if gain<threshold {gain=0}
+    else {
+        if (gain-s.comb.gain).abs()<3277 {gain=s.comb.gain}
+        code=1+fix_max(0,fix_min(7,((gain+1536)>>10)/3-1))
+        gain=3072*code
+    }
+    let a=s.comb
+    a.period=std.num.max(15,a.period)
+    a.gain=-a.gain
+    let b=CeltFixedComb {period,gain:-gain,tapset}
+    let offset=mode.short-overlap
+    let before=[0i32;2]
+    let after=[0i32;2]
+    for c in 0..chans {
+        let at=c*stride
+        let x=c*span+1024
+        for i in 0..overlap {input[at+i]=s.overlap[c*overlap+i]}
+        for i in 0..n {before[c]+=(input[at+overlap+i]>>12).abs()}
+        if offset!=0 {celt_fixed_comb_copy(mut input[at+overlap..at+overlap+offset],k.pre,x,offset,a,a,[])}
+        celt_fixed_comb_copy(mut input[at+overlap+offset..at+stride],k.pre,x+offset,n-offset,a,b,m.window)
+        for i in 0..n {after[c]+=(input[at+overlap+i]>>12).abs()}
+    }
+    let cancel=false
+    if chans==2 {
+        let q=celt_fix_q15(8192,gain)
+        let t0=(celt_fix_mul16(q,before[0])+celt_fix_mul16(328,before[1])).to_i16().to_i32()
+        let t1=(celt_fix_mul16(q,before[1])+celt_fix_mul16(328,before[0])).to_i16().to_i32()
+        cancel=after[0]-before[0]>t0 || after[1]-before[1]>t1 || (before[0]-after[0]<t0 && before[1]-after[1]<t1)
+    } else {cancel=after[0]>before[0]}
+    if cancel {
+        b.gain=0
+        for c in 0..chans {
+            let at=c*stride+overlap
+            let x=c*span+1024
+            for i in 0..n {input[at+i]=k.pre[x+i]}
+            celt_fixed_comb_copy(mut input[at+offset..at+offset+overlap],k.pre,x+offset,overlap,a,b,m.window)
+        }
+        gain=0
+        code=0
+    }
+    for c in 0..chans {
+        for i in 0..overlap {s.overlap[c*overlap+i]=input[c*stride+n+i]}
+        for i in 0..1024u64 {s.history[c*1024+i]=k.pre[c*span+n+i]}
+    }
+    s.comb=CeltFixedComb {period,gain,tapset}
+    code
+}

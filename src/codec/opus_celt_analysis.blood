@@ -256,6 +256,11 @@ priv fn enc_resolution_mode(bands: [i16],x: [f32],end: u64,transient: bool,price
         metric[i] = if transient { 2 * best } else { -2 * best }
         if narrow && (metric[i] == 0 || metric[i] == -2 * slm) { metric[i] -= 1 }
     }
+    enc_resolution_path(metric,end,transient,price,lm,importance,mut out)
+}
+
+@overflow(wrap)
+priv fn enc_resolution_path(metric:[i32],end:u64,transient:bool,price:i32,lm:u64,importance:[i32],mut out:[i32]) -> bool {
     let row = lm * 8 + if transient { 4 } else { 0 }
     let first: i32 = if transient { 0 } else { price }
     let select = false

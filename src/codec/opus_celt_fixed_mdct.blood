@@ -265,3 +265,28 @@ priv const CELT_FIX_MDCT960: [i16;1800] = [
     -31197, 10024, -31449, 9204, -31679, 8377, -31887, 7545, -32074, 6708, -32239, 5866, -32381, 5020, -32501, 4171,
     -32600, 3319, -32675, 2464, -32729, 1608, -32759, 751,
 ]
+
+@overflow(wrap)
+priv fn celt_fixed_compute_mdcts(mode:CeltMode,m:CeltFixedMdct,mut k:CeltFixedMdctScratch,input:[i32],mut out:[i32],channels:u64,coded:u64,lm:u64,transient:bool,upsample:u64) -> bool {
+    let n=mode.short<<lm
+    let stride=n+mode.overlap
+    let blocks=if transient {1u64<<lm} else {1}
+    let width=n/blocks
+    let sub_lm=if transient {0} else {lm}
+    let tmp=[0i32;1024]
+    for c in 0..channels {
+        for b in 0..blocks {
+            let at=c*stride+b*width
+            if !celt_fixed_mdct_forward(m,mut k,input[at..at+width+mode.overlap],sub_lm,mut tmp[..width]) {return false}
+            for i in 0..width {out[c*n+i*blocks+b]=tmp[i]}
+        }
+    }
+    if channels==2 && coded==1 {for i in 0..n {out[i]=(out[i]>>1)+(out[n+i]>>1)}}
+    if upsample!=1 {
+        for c in 0..coded {
+            for i in 0..n/upsample {out[c*n+i]*=upsample.to_i32()}
+            for i in n/upsample..n {out[c*n+i]=0}
+        }
+    }
+    true
+}
