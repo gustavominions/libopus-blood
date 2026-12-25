@@ -352,8 +352,8 @@ priv fn fixed_multi_encode(mut e: OpusFixedMultiEncoder, pcm:[i16],projection:[i
                     for col in 0..e.channels {
                         sum+=(projection[col*dimension+source].to_i32()*pcm[i*e.channels+col].to_i32())>>8
                     }
-                    fix_sat16((sum+64)>>7)
-                } else {pcm[at]}
+                    fix_sat16((sum+64)>>7).to_i32()
+                } else {pcm[at].to_i32()}
             }
         }
         let remaining = e.streams - stream - 1

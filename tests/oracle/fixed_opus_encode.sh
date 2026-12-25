@@ -12,12 +12,13 @@ trap 'rm -rf "$tmp"' EXIT HUP INT TERM
 mkdir "$tmp/opus"
 git -C "$opus" archive HEAD | tar -x -C "$tmp/opus"
 opus="$tmp/opus"
-make -s -C "$opus" -f Makefile.unix -j"${JOBS:-4}" FIXED_POINT=1 CDEFINES='ENABLE_OPUS_CUSTOM_API CUSTOM_MODES' libopus.a
-cc -O2 -DFIXED_POINT -DDISABLE_FLOAT_API -DOPUS_BUILD -DUSE_ALLOCA -DENABLE_OPUS_CUSTOM_API -DCUSTOM_MODES -I"$opus/include" -I"$opus/celt" -I"$opus/silk" -I"$opus/silk/fixed" -I"$opus/src" "$test_dir/fixed_opus_encode.c" "$opus/libopus.a" -lm -o "$tmp/modes"
+make -s -C "$opus" -f Makefile.unix -j"${JOBS:-4}" FIXED_POINT=1 CDEFINES="ENABLE_OPUS_CUSTOM_API CUSTOM_MODES ${RES24:+ENABLE_RES24}" libopus.a
+cc -O2 ${RES24:+-DENABLE_RES24} -DFIXED_POINT -DDISABLE_FLOAT_API -DOPUS_BUILD -DUSE_ALLOCA -DENABLE_OPUS_CUSTOM_API -DCUSTOM_MODES -I"$opus/include" -I"$opus/celt" -I"$opus/silk" -I"$opus/silk/fixed" -I"$opus/src" "$test_dir/fixed_opus_encode.c" "$opus/libopus.a" -lm -o "$tmp/modes"
 mkdir -p "$tmp/blood"
 cp "$root/package.blood" "$tmp/blood/"
 cp -R "$root/src" "$tmp/blood/"
 cp "$test_dir/fixed_opus_encode.blood.in" "$tmp/blood/main.blood"
+if [ -n "${RES24:-}" ]; then sed -i 's/ORACLE_RES24:bool=false/ORACLE_RES24:bool=true/' "$tmp/blood/main.blood"; fi
 cd "$tmp/blood"
 blood run --release opus.main > "$tmp/values"
 "$tmp/modes" < "$tmp/values"

@@ -778,3 +778,22 @@ test "fixed res24 input filters" {
     fixed_enc_hp24(x,mut y,60,mut mem,1,16000)
     for v in y {assert v==0}
 }
+
+test "fixed opus res24 encoding" {
+    if OpusFixedEncoder.new_res24(48000,1,.LowDelay) is .Some(e) {
+        if OpusFixedDecoder.new_res24(48000,1) is .Some(d) {
+            let ek=OpusFixedEncScratch.new()
+            let dk=OpusFixedScratch.new()
+            let pcm=[0i32;480]
+            let packet=[0u8;1276]
+            let seed:u32=1532
+            for i in 0..480u64 {seed=celt_rand(seed);pcm[i]=(seed>>9).to_i32()-4194304}
+            if e.encode24(mut ek,pcm,mut packet) is .Some(n) {
+                assert d.decode24(mut dk,packet[..n],mut pcm)==.Some(480)
+                assert d.final_range()==e.final_range()
+                e.reset()
+                assert e.res24
+            } else {assert false}
+        } else {assert false}
+    } else {assert false}
+}

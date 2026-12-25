@@ -46,7 +46,13 @@ int main(void)
             pcm[i]=(mode==5&&trial>=8&&trial<24)?0:mode==6&&trial>=4&&trial<84?(trial<44?v>>11:0):v;
         }
         unsigned char bytes[7664]={0};
+        #ifdef ENABLE_RES24
+        int32_t input[11520];
+        for(int i=0;i<len*ch;i++)input[i]=(int32_t)pcm[i]*256+(pcm[i]==0?0:(i*137+trial*19)%256);
+        int n=opus_encode24(st,input,len,bytes,sizeof(bytes));
+#else
         int n=opus_encode(st,pcm,len,bytes,sizeof(bytes));
+#endif
         if(n<0){fprintf(stderr,"encode rc=%d\n",n);return 4;}
         uint32_t range=0;opus_encoder_ctl(st,OPUS_GET_FINAL_RANGE(&range));
         int32_t v[7664];uint64_t h=UINT64_C(14695981039346656037);
