@@ -534,3 +534,28 @@ fn projection_matrix(channels: u64) -> Option<Vec<i16>> {
     .Some(out)
 }
 
+
+pub fn OpusProjectionEncoder.with_stream<R>(mut e:OpusProjectionEncoder,stream:u64,f:(mut OpusEncoder)->R) -> Option<R> {
+    e.multistream.with_stream(stream,f)
+}
+
+pub fn OpusProjectionDecoder.with_stream<R>(mut d:OpusProjectionDecoder,stream:u64,f:(mut OpusDecoder)->R) -> Option<R> {
+    d.decoder.with_stream(stream,f)
+}
+
+pub fn OpusProjectionEncoder.demixing_matrix_size(e:OpusProjectionEncoder) -> u64 {2*e.channels*e.channels}
+pub fn OpusProjectionEncoder.demixing_matrix_gain(e:OpusProjectionEncoder) -> i32 {0}
+
+pub fn OpusProjectionEncoder.application(e:OpusProjectionEncoder) -> OpusApplication {e.multistream.application()}
+pub fn OpusProjectionEncoder.set_application(mut e:OpusProjectionEncoder,application:OpusApplication) -> bool {e.multistream.set_application(application)}
+pub fn OpusProjectionEncoder.lookahead(e:OpusProjectionEncoder) -> u64 {e.multistream.lookahead()}
+pub fn OpusProjectionEncoder.frame_duration(e:OpusProjectionEncoder) -> u64 {e.multistream.frame_duration()}
+pub fn OpusProjectionEncoder.set_frame_duration(mut e:OpusProjectionEncoder,units:u64) -> bool {e.multistream.set_frame_duration(units)}
+pub fn OpusProjectionEncoder.phase_inversion_disabled(e:OpusProjectionEncoder) -> bool {e.multistream.phase_inversion_disabled()}
+pub fn OpusProjectionEncoder.set_phase_inversion_disabled(mut e:OpusProjectionEncoder,value:bool) {e.multistream.set_phase_inversion_disabled(value)}
+pub fn OpusProjectionEncoder.inband_fec(e:OpusProjectionEncoder) -> i32 {e.multistream.inband_fec()}
+pub fn OpusProjectionEncoder.set_inband_fec(mut e:OpusProjectionEncoder,mode:i32) -> bool {e.multistream.set_inband_fec(mode)}
+pub fn OpusProjectionEncoder.lsb_depth(e:OpusProjectionEncoder) -> i32 {e.multistream.lsb_depth()}
+pub fn OpusProjectionEncoder.set_lsb_depth(mut e:OpusProjectionEncoder,depth:i32) -> bool {e.multistream.set_lsb_depth(depth)}
+pub fn OpusProjectionEncoder.prediction_disabled(e:OpusProjectionEncoder) -> bool {e.multistream.prediction_disabled()}
+pub fn OpusProjectionEncoder.set_prediction_disabled(mut e:OpusProjectionEncoder,value:bool) {e.multistream.set_prediction_disabled(value)}

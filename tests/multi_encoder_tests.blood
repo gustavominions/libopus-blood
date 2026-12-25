@@ -171,3 +171,68 @@ test "multistream float input preserves headroom" {
         } else {assert false}
     } else {assert false}
 }
+
+test "multistream controls individual decoder and encoder states" {
+    let e=match OpusMultiEncoder.new(48000,2,2,0,[0u8,1],.Audio) {.Some(v)=>v,_=>{assert false;return}}
+    let d=match OpusMultiDecoder.new(2,2,0,[0u8,1]) {.Some(v)=>v,_=>{assert false;return}}
+    assert e.with_stream(0,{(mut s:OpusEncoder)->bool=>s.set_lsb_depth(12)})==.Some(true)
+    assert e.with_stream(0,{(mut s:OpusEncoder)->i32=>s.lsb_depth()})==.Some(12)
+    assert e.with_stream(1,{(mut s:OpusEncoder)->i32=>s.lsb_depth()})==.Some(24)
+    assert e.with_stream(2,{(mut s:OpusEncoder)->i32=>s.lsb_depth()}) is .None
+    assert d.with_stream(1,{(mut s:OpusDecoder)->bool=>s.set_gain(512)})==.Some(true)
+    assert d.with_stream(0,{(mut s:OpusDecoder)->i32=>s.gain()})==.Some(0)
+    assert d.with_stream(1,{(mut s:OpusDecoder)->i32=>s.gain()})==.Some(512)
+    assert d.with_stream(2,{(mut s:OpusDecoder)->i32=>s.gain()}) is .None
+}
+
+test "fixed multistream controls individual states" {
+    let e=match OpusFixedMultiEncoder.new(48000,2,2,0,[0u8,1],.Audio) {.Some(v)=>v,_=>{assert false;return}}
+    let d=match OpusFixedMultiDecoder.new(2,2,0,[0u8,1]) {.Some(v)=>v,_=>{assert false;return}}
+    assert e.with_stream(0,{(mut s:OpusFixedEncoder)->bool=>s.set_lsb_depth(12)})==.Some(true)
+    assert e.with_stream(0,{(mut s:OpusFixedEncoder)->i32=>s.lsb_depth()})==.Some(12)
+    assert e.with_stream(1,{(mut s:OpusFixedEncoder)->i32=>s.lsb_depth()})==.Some(24)
+    assert e.with_stream(2,{(mut s:OpusFixedEncoder)->i32=>s.lsb_depth()}) is .None
+    assert d.with_stream(1,{(mut s:OpusFixedDecoder)->bool=>s.set_gain(512)})==.Some(true)
+    assert d.with_stream(0,{(mut s:OpusFixedDecoder)->i32=>s.gain()})==.Some(0)
+    assert d.with_stream(1,{(mut s:OpusFixedDecoder)->i32=>s.gain()})==.Some(512)
+    assert d.with_stream(2,{(mut s:OpusFixedDecoder)->i32=>s.gain()}) is .None
+}
+
+test "projection stream controls and matrix metadata" {
+    let e=match OpusProjectionEncoder.new(48000,4,.Audio) {.Some(v)=>v,_=>{assert false;return}}
+    let d=match OpusProjectionDecoder.new(4) {.Some(v)=>v,_=>{assert false;return}}
+    let fe=match OpusFixedProjectionEncoder.new(48000,4,.Audio) {.Some(v)=>v,_=>{assert false;return}}
+    let fd=match OpusFixedProjectionDecoder.new(4) {.Some(v)=>v,_=>{assert false;return}}
+    assert e.demixing_matrix_size()==32
+    assert e.demixing_matrix_gain()==0
+    assert fe.demixing_matrix_size()==32
+    assert fe.demixing_matrix_gain()==0
+    assert e.with_stream(1,{(mut s:OpusEncoder)->bool=>s.set_lsb_depth(16)})==.Some(true)
+    assert e.with_stream(1,{(mut s:OpusEncoder)->i32=>s.lsb_depth()})==.Some(16)
+    assert d.with_stream(1,{(mut s:OpusDecoder)->bool=>s.set_gain(128)})==.Some(true)
+    assert d.with_stream(1,{(mut s:OpusDecoder)->i32=>s.gain()})==.Some(128)
+    assert fe.with_stream(1,{(mut s:OpusFixedEncoder)->bool=>s.set_lsb_depth(16)})==.Some(true)
+    assert fe.with_stream(1,{(mut s:OpusFixedEncoder)->i32=>s.lsb_depth()})==.Some(16)
+    assert fd.with_stream(1,{(mut s:OpusFixedDecoder)->bool=>s.set_gain(128)})==.Some(true)
+    assert fd.with_stream(1,{(mut s:OpusFixedDecoder)->i32=>s.gain()})==.Some(128)
+}
+
+test "projection controls apply to every stream" {
+    let e=match OpusProjectionEncoder.new(48000,4,.Audio) {.Some(v)=>v,_=>{assert false;return}}
+    assert e.set_application(.LowDelay)
+    assert e.lookahead()==120
+    assert !e.set_application(.SilkOnly)
+    assert e.set_frame_duration(4)
+    assert e.frame_duration()==4
+    assert e.set_lsb_depth(16)
+    e.set_phase_inversion_disabled(true)
+    e.set_prediction_disabled(true)
+    assert e.set_inband_fec(1)
+    for i in 0..e.streams() {
+        assert e.with_stream(i,{(mut s:OpusEncoder)->bool=>s.application()==.LowDelay&&s.lsb_depth()==16&&s.phase_inversion_disabled()&&s.prediction_disabled()&&s.inband_fec()==1})==.Some(true)
+    }
+    assert e.encode([0i16;1920]) is .Some(_)
+    assert !e.set_application(.Audio)
+    e.reset()
+    assert e.set_application(.Audio)
+}

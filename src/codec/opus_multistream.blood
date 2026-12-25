@@ -654,3 +654,28 @@ fn write_self_delimited_size(mut out: Vec<u8>, size: u64) {
         out.push(((size - 252) / 4).to_u8())
     }
 }
+
+pub fn OpusMultiEncoder.with_stream<R>(mut e:OpusMultiEncoder,stream:u64,f:(mut OpusEncoder)->R) -> Option<R> {
+    if stream>=e.streams {return .None}
+    .Some(f(mut e.encoders[stream]))
+}
+
+pub fn OpusMultiDecoder.with_stream<R>(mut d:OpusMultiDecoder,stream:u64,f:(mut OpusDecoder)->R) -> Option<R> {
+    if stream>=d.streams {return .None}
+    .Some(f(mut d.decoders[stream]))
+}
+
+pub fn OpusMultiEncoder.application(e:OpusMultiEncoder) -> OpusApplication {e.encoders[0].application()}
+pub fn OpusMultiEncoder.lookahead(e:OpusMultiEncoder) -> u64 {e.encoders[0].lookahead()}
+pub fn OpusMultiEncoder.frame_duration(e:OpusMultiEncoder) -> u64 {e.encoders[0].frame_duration()}
+pub fn OpusMultiEncoder.phase_inversion_disabled(e:OpusMultiEncoder) -> bool {e.encoders[0].phase_inversion_disabled()}
+
+pub fn OpusMultiEncoder.set_application(mut e:OpusMultiEncoder,application:OpusApplication) -> bool {
+    if application==.SilkOnly||application==.CeltOnly {return false}
+    for s in e.encoders {
+        if s.application==.SilkOnly||s.application==.CeltOnly||!s.s.first&&s.application!=application {return false}
+    }
+    for i in 0..e.streams {e.encoders[i].set_application(application)}
+    e.application=application
+    true
+}

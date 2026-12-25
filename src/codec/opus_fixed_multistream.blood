@@ -485,3 +485,28 @@ priv fn fixed_multi_encode_input(mut e:OpusFixedMultiEncoder,pcm:[i16],res:[i32]
     .Some(out)
 }
 
+
+pub fn OpusFixedMultiEncoder.with_stream<R>(mut e:OpusFixedMultiEncoder,stream:u64,f:(mut OpusFixedEncoder)->R) -> Option<R> {
+    if stream>=e.streams {return .None}
+    .Some(f(mut e.encoders[stream]))
+}
+
+pub fn OpusFixedMultiDecoder.with_stream<R>(mut d:OpusFixedMultiDecoder,stream:u64,f:(mut OpusFixedDecoder)->R) -> Option<R> {
+    if stream>=d.streams {return .None}
+    .Some(f(mut d.decoders[stream]))
+}
+
+pub fn OpusFixedMultiEncoder.application(e:OpusFixedMultiEncoder) -> OpusApplication {e.encoders[0].application()}
+pub fn OpusFixedMultiEncoder.lookahead(e:OpusFixedMultiEncoder) -> u64 {e.encoders[0].lookahead()}
+pub fn OpusFixedMultiEncoder.frame_duration(e:OpusFixedMultiEncoder) -> u64 {e.encoders[0].frame_duration()}
+pub fn OpusFixedMultiEncoder.phase_inversion_disabled(e:OpusFixedMultiEncoder) -> bool {e.encoders[0].phase_inversion_disabled()}
+
+pub fn OpusFixedMultiEncoder.set_application(mut e:OpusFixedMultiEncoder,application:OpusApplication) -> bool {
+    if application==.SilkOnly||application==.CeltOnly {return false}
+    for s in e.encoders {
+        if s.application==.SilkOnly||s.application==.CeltOnly||!s.s.first&&s.application!=application {return false}
+    }
+    for i in 0..e.streams {e.encoders[i].set_application(application)}
+    e.application=application
+    true
+}

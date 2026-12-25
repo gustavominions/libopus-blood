@@ -153,3 +153,28 @@ pub fn OpusFixedProjectionEncoder.encode24(mut e:OpusFixedProjectionEncoder,pcm:
 pub fn OpusFixedProjectionEncoder.encode_float(mut e:OpusFixedProjectionEncoder,pcm:[f32]) -> Option<Vec<u8>> {
     fixed_multi_encode_input(mut e.multistream,[],[],pcm,e.matrix,e.dimension)
 }
+
+pub fn OpusFixedProjectionEncoder.with_stream<R>(mut e:OpusFixedProjectionEncoder,stream:u64,f:(mut OpusFixedEncoder)->R) -> Option<R> {
+    e.multistream.with_stream(stream,f)
+}
+
+pub fn OpusFixedProjectionDecoder.with_stream<R>(mut d:OpusFixedProjectionDecoder,stream:u64,f:(mut OpusFixedDecoder)->R) -> Option<R> {
+    d.decoder.with_stream(stream,f)
+}
+
+pub fn OpusFixedProjectionEncoder.demixing_matrix_size(e:OpusFixedProjectionEncoder) -> u64 {2*e.channels*e.channels}
+pub fn OpusFixedProjectionEncoder.demixing_matrix_gain(e:OpusFixedProjectionEncoder) -> i32 {0}
+
+pub fn OpusFixedProjectionEncoder.application(e:OpusFixedProjectionEncoder) -> OpusApplication {e.multistream.application()}
+pub fn OpusFixedProjectionEncoder.set_application(mut e:OpusFixedProjectionEncoder,application:OpusApplication) -> bool {e.multistream.set_application(application)}
+pub fn OpusFixedProjectionEncoder.lookahead(e:OpusFixedProjectionEncoder) -> u64 {e.multistream.lookahead()}
+pub fn OpusFixedProjectionEncoder.frame_duration(e:OpusFixedProjectionEncoder) -> u64 {e.multistream.frame_duration()}
+pub fn OpusFixedProjectionEncoder.set_frame_duration(mut e:OpusFixedProjectionEncoder,units:u64) -> bool {e.multistream.set_frame_duration(units)}
+pub fn OpusFixedProjectionEncoder.phase_inversion_disabled(e:OpusFixedProjectionEncoder) -> bool {e.multistream.phase_inversion_disabled()}
+pub fn OpusFixedProjectionEncoder.set_phase_inversion_disabled(mut e:OpusFixedProjectionEncoder,value:bool) {e.multistream.set_phase_inversion_disabled(value)}
+pub fn OpusFixedProjectionEncoder.inband_fec(e:OpusFixedProjectionEncoder) -> i32 {e.multistream.inband_fec()}
+pub fn OpusFixedProjectionEncoder.set_inband_fec(mut e:OpusFixedProjectionEncoder,mode:i32) -> bool {e.multistream.set_inband_fec(mode)}
+pub fn OpusFixedProjectionEncoder.lsb_depth(e:OpusFixedProjectionEncoder) -> i32 {e.multistream.lsb_depth()}
+pub fn OpusFixedProjectionEncoder.set_lsb_depth(mut e:OpusFixedProjectionEncoder,depth:i32) -> bool {e.multistream.set_lsb_depth(depth)}
+pub fn OpusFixedProjectionEncoder.prediction_disabled(e:OpusFixedProjectionEncoder) -> bool {e.multistream.prediction_disabled()}
+pub fn OpusFixedProjectionEncoder.set_prediction_disabled(mut e:OpusFixedProjectionEncoder,value:bool) {e.multistream.set_prediction_disabled(value)}
