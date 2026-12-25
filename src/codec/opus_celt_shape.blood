@@ -67,7 +67,7 @@ priv fn shape_search(mut x: [f32], mut y: [f32], mut iy: [i32], k: i32) -> f32 {
     }
     for _ in 0..left {
         yy += 1.0
-        let best = shape_best(x, y, xy, yy)
+        let best = if n==8 {shape_best8(x,y,xy,yy)} else if n>=8 {shape_best_div(x,y,xy,yy)} else {shape_best(x,y,xy,yy)}
         xy += x[best]
         yy += y[best]
         y[best] += 2.0
@@ -92,6 +92,80 @@ priv fn shape_best(x: [f32], y: [f32], xy: f32, yy: f32) -> u64 {
             num = r * r
             best = j
         }
+    }
+    best
+}
+
+@inline
+@overflow(wrap)
+priv fn shape_best8(x:[f32],y:[f32],xy:f32,yy:f32) -> u64 {
+    let r=std.simd.f32x8.splat(xy)+std.simd.f32x8.load_slice(x,0)
+    let e=std.simd.f32x8.splat(yy)+std.simd.f32x8.load_slice(y,0)
+    let q=r*r
+    let scores=q/e
+    let top=std.simd.f32x8.reduce_max(scores)
+    let mask=(scores==std.simd.f32x8.splat(top)).bitmask()
+    if mask==0 {return shape_best(x,y,xy,yy)}
+    let best=mask.trailing_zeros().to_u64()
+    let a=q*std.simd.f32x8.splat(std.simd.f32x8.lane(e,best))
+    let b=e*std.simd.f32x8.splat(std.simd.f32x8.lane(q,best))
+    if (a>b).any() || ((a==b).bitmask()&((1u32<<best.to_u32())-1))!=0 {
+        return shape_best(x,y,xy,yy)
+    }
+    best
+}
+
+@overflow(wrap)
+priv fn shape_best_div(x:[f32],y:[f32],xy:f32,yy:f32) -> u64 {
+    let xx=std.simd.f32x8.splat(xy)
+    let ee=std.simd.f32x8.splat(yy)
+    let j=0u64
+    let best=0u64
+    let num:f32=-1.0
+    let den:f32=1.0
+    while j+8<=x.len() {
+        let r=xx+std.simd.f32x8.load_slice(x,j)
+        let e=ee+std.simd.f32x8.load_slice(y,j)
+        let q=r*r
+        let ratio=q/e
+        let top=std.simd.f32x8.reduce_max(ratio)
+        let mask=(ratio==std.simd.f32x8.splat(top)).bitmask()
+        if mask==0 {return shape_best(x,y,xy,yy)}
+        let i=mask.trailing_zeros().to_u64()+j
+        let r0=xy+x[i]
+        let n0=r0*r0
+        let d0=yy+y[i]
+        if den*n0>d0*num {num=n0;den=d0;best=i}
+        j+=8
+    }
+    while j<x.len() {
+        let r=xy+x[j]
+        let n0=r*r
+        let d0=yy+y[j]
+        if den*n0>d0*num {num=n0;den=d0;best=j}
+        j+=1
+    }
+
+    let nn=std.simd.f32x8.splat(num)
+    let dd=std.simd.f32x8.splat(den)
+    j=0
+    while j+8<=x.len() {
+        let r=xx+std.simd.f32x8.load_slice(x,j)
+        let a=dd*(r*r)
+        let b=nn*(ee+std.simd.f32x8.load_slice(y,j))
+        if (a>b).any() {return shape_best(x,y,xy,yy)}
+        if j<best {
+            let before=if best-j>=8 {255u32} else {(1u32<<(best-j).to_u32())-1}
+            if ((a==b).bitmask()&before)!=0 {return shape_best(x,y,xy,yy)}
+        }
+        j+=8
+    }
+    while j<x.len() {
+        let r=xy+x[j]
+        let a=den*(r*r)
+        let b=num*(yy+y[j])
+        if a>b||(j<best&&a==b) {return shape_best(x,y,xy,yy)}
+        j+=1
     }
     best
 }
