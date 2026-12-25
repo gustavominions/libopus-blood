@@ -1,0 +1,129 @@
+// Copyright (c) 2006-2011, Skype Limited.
+// See LICENSE.
+namespace opus
+
+priv struct SilkFixedLpc {
+    nlsf:[i16;16]
+    part:i32
+}
+
+@overflow(wrap)
+priv fn silk_fixed_find_lpc(x:[i16],prev:[i16;16],min_inv:i32,len:u64,parts:u64,order:u64,interp:bool) -> SilkFixedLpc {
+    let row=len+order
+    let a=[0i32;16]
+    let (nrg,q)=silk_fixed_burg(x[..parts*row],min_inv,row,parts,mut a[..order])
+    let part:i32=4
+    let nlsf=[0i16;16]
+    if interp && parts==4 {
+        let b=[0i32;16]
+        let (e,qb)=silk_fixed_burg(x[2*row..4*row],min_inv,row,2,mut b[..order])
+        let shift=qb-q
+        if shift>=0 {
+            if shift<32 {nrg-=e>>shift}
+        } else {
+            nrg=(nrg>>-shift)-e
+            q=qb
+        }
+        nlsf=nlsf_from_lpc(mut b,order)
+        let res=[0i16;192]
+        let k:i32=4
+        while k>0 {
+            k-=1
+            let mid=silk_nlsf_to_lpc(nlsf_between(prev,nlsf,k,order),order)
+            silk_fixed_lpc_filter(x[..2*row],mid[..order],mut res[..2*row])
+            let (n0,s0)=fix_energy(res[order..row])
+            let (n1,s1)=fix_energy(res[row+order..2*row])
+            let s=fix_max(s0,s1)
+            let v=(n0>>(s-s0))+(n1>>(s-s1))
+            let qi=-s
+            let d=qi-q
+            let lower=if d>=0 {v>>d<nrg} else {-d<32 && v<nrg>>-d}
+            if lower {
+                nrg=v
+                q=qi
+                part=k
+            }
+        }
+    }
+    if part==4 {nlsf=nlsf_from_lpc(mut a,order)}
+    SilkFixedLpc {nlsf,part}
+}
+
+priv struct SilkFixedPredConfig {
+    len:u64
+    parts:u64
+    order:u64
+    voiced:bool
+    signal:i32
+    first:bool
+    interp:bool
+    survivors:u64
+    activity:i32
+    quality:i32
+    loss:i32
+    frames:i32
+    lbrr:bool
+    snr:i32
+    independent:bool
+}
+
+priv struct SilkFixedPrediction {
+    ltp:SilkFixedLtp
+    scale:i32
+    scale_q14:i32
+    nlsf:[i16;16]
+    indices:[i32;17]
+    part:i32
+    a0:[i16;16]
+    a1:[i16;16]
+    res:SilkFixedResidual
+}
+
+@overflow(wrap)
+priv fn silk_fixed_find_prediction(x:[i16],pitch_res:[i16],at:u64,lags:[i32;4],gains:[i32;4],prev:[i16;16],sum_log:i32,p:SilkFixedPredConfig) -> SilkFixedPrediction {
+    let min_gain:i32=2147483647>>6
+    for j in 0..p.parts {min_gain=fix_min(min_gain,gains[j])}
+    let inv=[0i32;4]
+    let local=[0i32;4]
+    for j in 0..p.parts {
+        inv[j]=fix_max(100,fix_div(min_gain,gains[j],14))
+        local[j]=65536/inv[j]
+    }
+    let input=[0i16;384]
+    let row=p.len+p.order
+    let ltp=SilkFixedLtp {}
+    let scale:i32=0
+    let scale_q14:i32=0
+    if p.voiced {
+        let xx=[[0i32;25];4]
+        let xy=[[0i32;5];4]
+        for j in 0..p.parts {silk_fixed_ltp_correlate(mut xx[j],mut xy[j],pitch_res,at+j*p.len,lags[j].to_u64(),p.len)}
+        ltp=silk_fixed_ltp_quantize(xx,xy,p.len,p.parts,sum_log)
+        scale=silk_fixed_ltp_scale(ltp.gain,p.loss,p.frames,p.lbrr,p.snr,p.independent)
+        scale_q14=SILK_LTPSCALES_TABLE_Q14[scale.to_u64()].to_i32()
+        silk_fixed_ltp_filter(mut input,x,at-p.order,ltp.taps,lags,inv,p.len,p.parts,p.order)
+    } else {
+        for j in 0..p.parts {
+            for i in 0..row {input[j*row+i]=fix_mulwb(inv[j],x[at-p.order+j*p.len+i].to_i32()).to_i16()}
+        }
+    }
+    let min_inv=if p.first {10737418} else {
+        fix_div(fix_log2lin(fix_mlawb(2048,ltp.gain,21845)),fix_mulww(10000,fix_mlawb(65536,196608,p.quality)),14)
+    }
+    let lpc=silk_fixed_find_lpc(input,prev,min_inv,p.len,p.parts,p.order,p.interp && !p.first)
+    let nlsf=lpc.nlsf
+    let part=lpc.part
+    let mu=fix_mlawb(3146,-268434,p.activity)
+    if p.parts==2 {mu+=mu>>1}
+    let w=nlsf_weights(nlsf,p.order)
+    if part<4 {
+        let w0=nlsf_weights(nlsf_between(prev,nlsf,part,p.order),p.order)
+        let sq=part*part<<11
+        for i in 0..p.order {w[i]=(w[i]>>1)+(fix_mulbb(w0[i],sq)>>16)}
+    }
+    let indices=nlsf_quantize(mut nlsf,w,mu,p.survivors,p.signal,p.order)
+    let a1=silk_nlsf_to_lpc(nlsf,p.order)
+    let a0=if part<4 {silk_nlsf_to_lpc(nlsf_between(prev,nlsf,part,p.order),p.order)} else {a1}
+    let res=silk_fixed_residual_energy(input,a0,a1,local,p.len,p.parts,p.order)
+    SilkFixedPrediction {ltp,scale,scale_q14,nlsf,indices,part,a0,a1,res}
+}

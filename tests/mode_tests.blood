@@ -425,3 +425,17 @@ test "fixed silk ltp prediction" {
     assert e>0
     assert silk_fixed_ltp_scale(p.gain,10,2,false,3000,false)==0
 }
+
+test "fixed silk prediction coefficients" {
+    let x=[0i16;645]
+    for i in 0..645u64 {x[i]=(((i%43)*137%1009).to_i32()-504).to_i16()}
+    let p=SilkFixedPredConfig {len:80,parts:4,order:16,voiced:true,signal:2,first:true,interp:true,survivors:8,
+        activity:128,quality:8192,loss:10,frames:1,lbrr:false,snr:3000,independent:true}
+    let prev=[0i16;16]
+    for j in 0..16u64 {prev[j]=(1927*(j+1)).to_i16()}
+    let r=silk_fixed_find_prediction(x,x,320,[43;4],[65536;4],prev,0,p)
+    assert r.ltp.gain>0
+    assert r.part==4
+    for j in 1..16u64 {assert r.nlsf[j]>r.nlsf[j-1]}
+    for j in 0..4u64 {assert r.res.energy[j]>0}
+}
