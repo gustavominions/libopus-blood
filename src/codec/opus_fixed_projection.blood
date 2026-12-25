@@ -125,3 +125,19 @@ pub fn OpusFixedProjectionEncoder.encode(mut e: OpusFixedProjectionEncoder, pcm:
     fixed_multi_encode(mut e.multistream,pcm,e.matrix,e.dimension)
 }
 
+
+pub fn OpusFixedProjectionEncoder.new_res24(rate:u64,channels:u64,application:OpusApplication) -> Option<OpusFixedProjectionEncoder> {
+    if projection_dimension(channels)>38 {return .None}
+    OpusFixedProjectionEncoder.new_extended_res24(rate,channels,application)
+}
+
+pub fn OpusFixedProjectionEncoder.new_extended_res24(rate:u64,channels:u64,application:OpusApplication) -> Option<OpusFixedProjectionEncoder> {
+    let e=OpusFixedProjectionEncoder.new_extended(rate,channels,application)?
+    e.multistream.res24=true
+    for i in 0..e.multistream.streams {e.multistream.encoders[i].res24=true}
+    .Some(e)
+}
+
+pub fn OpusFixedProjectionEncoder.encode24(mut e:OpusFixedProjectionEncoder,pcm:[i32]) -> Option<Vec<u8>> {
+    fixed_multi_encode_input(mut e.multistream,[],pcm,e.matrix,e.dimension)
+}

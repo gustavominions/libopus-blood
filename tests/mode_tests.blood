@@ -797,3 +797,17 @@ test "fixed opus res24 encoding" {
         } else {assert false}
     } else {assert false}
 }
+
+test "fixed res24 multistream encoding" {
+    if OpusFixedMultiEncoder.new_surround_res24(16000,4,1,.Audio) is .Some(e) {
+        if OpusFixedMultiDecoder.new_surround_res24(16000,4,1) is .Some(d) {
+            let pcm=[0i32;1280]
+            let seed:u32=4879
+            for i in 0..pcm.len() {seed=celt_rand(seed);pcm[i]=(seed>>10).to_i32()-2097152}
+            if e.encode24(pcm) is .Some(p) {
+                assert d.decode24(p,mut pcm)==.Some(320)
+                assert e.final_range()==d.final_range()
+            } else {assert false}
+        } else {assert false}
+    } else {assert false}
+}
