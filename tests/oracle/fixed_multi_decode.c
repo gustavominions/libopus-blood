@@ -1,0 +1,107 @@
+#include <stdint.h>
+#include <inttypes.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include "opus_multistream.h"
+#include "opus_projection.h"
+
+static uint32_t next(uint32_t *s){return *s=1664525u*(*s)+1013904223u;}
+static uint64_t digest(const int16_t *pcm,int n)
+{
+    uint64_t h=UINT64_C(14695981039346656037);
+    for(int i=0;i<n;i++)h=(h^(uint32_t)(int32_t)pcm[i])*UINT64_C(1099511628211);
+    return h;
+}
+static void bytes(const unsigned char *x,int n)
+{
+    putchar('[');
+    for(int i=0;i<n;i++)printf("%s%uu8",i?",":"",x[i]);
+    putchar(']');
+}
+static void emit(int rate,int channels,int family,int ms,int fec,int projection)
+{
+    int err,streams,coupled;
+    unsigned char mapping[255],matrix[65004];
+    int matrix_size=0;
+    OpusMSEncoder *e=NULL;
+    OpusMSDecoder *d=NULL;
+    OpusProjectionEncoder *pe=NULL;
+    OpusProjectionDecoder *pd=NULL;
+    if(projection){
+        pe=opus_projection_ambisonics_encoder_create(rate,channels,3,&streams,&coupled,OPUS_APPLICATION_AUDIO,&err);
+        if(!pe||err)abort();
+        if(opus_projection_encoder_ctl(pe,OPUS_PROJECTION_GET_DEMIXING_MATRIX_SIZE(&matrix_size))||opus_projection_encoder_ctl(pe,OPUS_PROJECTION_GET_DEMIXING_MATRIX(matrix,matrix_size)))abort();
+        pd=opus_projection_decoder_create(rate,channels,streams,coupled,matrix,matrix_size,&err);
+        if(!pd||err)abort();
+        opus_projection_encoder_ctl(pe,OPUS_SET_BITRATE(channels*28000));
+        opus_projection_encoder_ctl(pe,OPUS_SET_INBAND_FEC(fec));
+        opus_projection_encoder_ctl(pe,OPUS_SET_PACKET_LOSS_PERC(fec?25:0));
+        opus_projection_decoder_ctl(pd,OPUS_SET_GAIN(128));
+    }else{
+        if(family==99){
+            streams=2;coupled=1;channels=5;
+            unsigned char m[]={2,1,0,0,255};
+            for(int i=0;i<5;i++)mapping[i]=m[i];
+            e=opus_multistream_encoder_create(rate,channels,streams,coupled,mapping,OPUS_APPLICATION_VOIP,&err);
+        }else{
+            e=opus_multistream_surround_encoder_create(rate,channels,family,&streams,&coupled,mapping,OPUS_APPLICATION_VOIP,&err);
+        }
+        if(!e||err)abort();
+        d=opus_multistream_decoder_create(rate,channels,streams,coupled,mapping,&err);
+        if(!d||err)abort();
+        opus_multistream_encoder_ctl(e,OPUS_SET_BITRATE((streams+coupled)*22000));
+        opus_multistream_encoder_ctl(e,OPUS_SET_INBAND_FEC(fec));
+        opus_multistream_encoder_ctl(e,OPUS_SET_PACKET_LOSS_PERC(fec?25:0));
+        opus_multistream_decoder_ctl(d,OPUS_SET_GAIN(128));
+    }
+    int n=rate*ms/1000;
+    int16_t *pcm=calloc(n*channels,sizeof(*pcm));
+    unsigned char *packet=malloc(65004);
+    int16_t *out=calloc(n*channels,sizeof(*out));
+    printf("test \"native fixed multi %d %d %d %d %d %d\" {\n",rate,channels,family,ms,fec,projection);
+    printf("    let d=match %s.new_rate(%d,%d,%d,%d,",projection?"OpusFixedProjectionDecoder":"OpusFixedMultiDecoder",rate,channels,streams,coupled);
+    bytes(projection?matrix:mapping,projection?matrix_size:channels);
+    printf(") {.Some(v)=>v,_=>{assert false;return}}\n");
+    printf("    let pcm=[0i16;%d]\n    assert d.set_gain(128)\n",n*channels);
+    uint32_t seed=0x71d1a541;int left=0;
+    for(int f=0;f<6;f++){
+        for(int i=0;i<n*channels;i++){left=(3*left+(int)(next(&seed)&65535)-32768)/4;pcm[i]=left/2;}
+        int len=projection?opus_projection_encode(pe,pcm,n,packet,65004):opus_multistream_encode(e,pcm,n,packet,65004);
+        if(len<=0)abort();
+        if(f==2){
+            int got=projection?opus_projection_decode(pd,NULL,0,out,n,0):opus_multistream_decode(d,NULL,0,out,n,0);
+            if(got!=n)abort();
+            printf("    assert d.conceal(%d,mut pcm)==%d\n    assert fixed_opus_digest(pcm)==%" PRIu64 "u64\n",n,n,digest(out,n*channels));
+            continue;
+        }
+        if(f==3)continue;
+        printf("    let p%d=",f);bytes(packet,len);printf("\n");
+        if(f==4){
+            int got=projection?opus_projection_decode(pd,packet,len,out,n,1):opus_multistream_decode(d,packet,len,out,n,1);
+            uint32_t range=0;
+            if(projection)opus_projection_decoder_ctl(pd,OPUS_GET_FINAL_RANGE(&range));else opus_multistream_decoder_ctl(d,OPUS_GET_FINAL_RANGE(&range));
+            if(got!=n)abort();
+            printf("    assert d.decode_fec(p%d,%d,mut pcm)==.Some(%d)\n    assert fixed_opus_digest(pcm)==%" PRIu64 "u64\n    assert d.final_range()==%uu32\n",f,n,n,digest(out,n*channels),range);
+        }
+        int got=projection?opus_projection_decode(pd,packet,len,out,n,0):opus_multistream_decode(d,packet,len,out,n,0);
+        uint32_t range=0;
+        if(projection)opus_projection_decoder_ctl(pd,OPUS_GET_FINAL_RANGE(&range));else opus_multistream_decoder_ctl(d,OPUS_GET_FINAL_RANGE(&range));
+        if(got!=n)abort();
+        printf("    assert d.decode(p%d,mut pcm)==.Some(%d)\n    assert fixed_opus_digest(pcm)==%" PRIu64 "u64\n    assert d.final_range()==%uu32\n",f,n,digest(out,n*channels),range);
+    }
+    printf("}\n");
+    if(projection){opus_projection_encoder_destroy(pe);opus_projection_decoder_destroy(pd);}else{opus_multistream_encoder_destroy(e);opus_multistream_decoder_destroy(d);}
+    free(pcm);free(packet);free(out);
+}
+int main(void)
+{
+    int rates[]={8000,12000,16000,24000,48000},ch[]={4,6,9,11};
+    for(int r=0;r<5;r++)for(int fec=0;fec<2;fec++)for(int ms=10;ms<=20;ms+=10){
+        emit(rates[r],5,99,ms,fec,0);
+        emit(rates[r],2,0,ms,fec,0);
+        emit(rates[r],6,1,ms,fec,0);
+        emit(rates[r],4,2,ms,fec,0);
+        for(int i=0;i<4;i++)emit(rates[r],ch[i],3,ms,fec,1);
+    }
+    return 0;
+}

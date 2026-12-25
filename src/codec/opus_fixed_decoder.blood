@@ -91,8 +91,16 @@ pub fn OpusFixedDecoder.final_range(d:OpusFixedDecoder) -> u32 {d.range}
 pub fn OpusFixedDecoder.decode(mut d:OpusFixedDecoder,mut k:OpusFixedScratch,packet:[u8],mut pcm:[i16]) -> Option<u64> {
     let p=opus_parse_packet(packet)?
     let count=p.count*p.frame/d.downsample
+    if pcm.len()<count*d.channels {return .None}
+    let n=opus_fixed_decode_packet(mut d,mut k,packet,p)?
+    for i in 0..n*d.channels {pcm[i]=k.pcm[i]}
+    .Some(n)
+}
+
+@overflow(wrap)
+priv fn opus_fixed_decode_packet(mut d:OpusFixedDecoder,mut k:OpusFixedScratch,packet:[u8],p:OpusPacket) -> Option<u64> {
+    let count=p.count*p.frame/d.downsample
     let ch=d.channels
-    if pcm.len()<count*ch {return .None}
     d.packet_mode=p.mode
     d.bandwidth=opus_decoder_bandwidth(packet[0])
     d.frame_size=p.frame
@@ -109,7 +117,6 @@ pub fn OpusFixedDecoder.decode(mut d:OpusFixedDecoder,mut k:OpusFixedScratch,pac
         at=end
     }
     d.last_duration=count
-    for i in 0..count*ch {pcm[i]=k.pcm[i]}
     .Some(count)
 }
 
@@ -119,23 +126,34 @@ pub fn OpusFixedDecoder.conceal(mut d:OpusFixedDecoder,mut k:OpusFixedScratch,sa
     let n=samples/unit*unit
     if n>OPUS_MAX_SAMPLES/d.downsample || n*d.channels>pcm.len() {return 0}
     if n==0 {return 0}
-    let count=n*d.channels
-    let frame=n*d.downsample
-    opus_fixed_conceal(mut d,mut k.work,mut k.pcm[..count],frame)
+    opus_fixed_conceal_packet(mut d,mut k,n)
+    for i in 0..n*d.channels {pcm[i]=k.pcm[i]}
+    n
+}
+
+@overflow(wrap)
+priv fn opus_fixed_conceal_packet(mut d:OpusFixedDecoder,mut k:OpusFixedScratch,n:u64) {
+    opus_fixed_conceal(mut d,mut k.work,mut k.pcm[..n*d.channels],n*d.downsample)
     d.range=0
     d.last_duration=n
-    for i in 0..count {pcm[i]=k.pcm[i]}
-    n
 }
 
 @overflow(wrap)
 pub fn OpusFixedDecoder.decode_fec(mut d:OpusFixedDecoder,mut k:OpusFixedScratch,packet:[u8],samples:u64,mut pcm:[i16]) -> Option<u64> {
     let ch=d.channels
     if samples==0||samples>OPUS_MAX_SAMPLES/d.downsample||samples%(120/d.downsample)!=0||pcm.len()<samples*ch {return .None}
-    let n=samples*d.downsample
     if packet.len()==0 {return .Some(d.conceal(mut k,samples,mut pcm))}
     let p=opus_parse_packet(packet)?
-    if n<p.frame||p.mode==.Celt||d.packet_mode==.Celt {return .Some(d.conceal(mut k,samples,mut pcm))}
+    let got=opus_fixed_decode_fec_packet(mut d,mut k,packet,p,samples)?
+    for i in 0..got*ch {pcm[i]=k.pcm[i]}
+    .Some(got)
+}
+
+@overflow(wrap)
+priv fn opus_fixed_decode_fec_packet(mut d:OpusFixedDecoder,mut k:OpusFixedScratch,packet:[u8],p:OpusPacket,samples:u64) -> Option<u64> {
+    let ch=d.channels
+    let n=samples*d.downsample
+    if n<p.frame||p.mode==.Celt||d.packet_mode==.Celt {opus_fixed_conceal_packet(mut d,mut k,samples);return .Some(samples)}
     let prefix=n-p.frame
     let at=prefix/d.downsample*ch
     if prefix>0 {opus_fixed_conceal(mut d,mut k.work,mut k.pcm[..at],prefix)}
@@ -149,7 +167,6 @@ pub fn OpusFixedDecoder.decode_fec(mut d:OpusFixedDecoder,mut k:OpusFixedScratch
         d.range=0
     } else if !opus_fixed_frame(mut d,mut k.work,packet[p.offset..end],p,mut k.pcm[at..samples*ch],true) {return .None}
     d.last_duration=samples
-    for i in 0..samples*ch {pcm[i]=k.pcm[i]}
     .Some(samples)
 }
 

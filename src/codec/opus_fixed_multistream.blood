@@ -1,0 +1,139 @@
+namespace opus
+
+pub struct OpusFixedMultiDecoder {
+    downsample: u64
+    channels: u64
+    streams: u64
+    coupled: u64
+    mapping: Vec<u8>
+    decoders: Vec<OpusFixedDecoder>
+    scratch: Vec<OpusFixedScratch>
+}
+
+pub fn OpusFixedMultiDecoder.new_surround(rate: u64, channels: u64, family: u64) -> Option<OpusFixedMultiDecoder> {
+    let layout = opus_multistream_layout(channels, family)?
+    OpusFixedMultiDecoder.new_rate(rate, channels, layout.streams, layout.coupled, layout.mapping)
+}
+
+pub fn OpusFixedMultiDecoder.new(channels: u64, streams: u64, coupled: u64, mapping: [u8]) -> Option<OpusFixedMultiDecoder> {
+    OpusFixedMultiDecoder.new_rate(48000, channels, streams, coupled, mapping)
+}
+
+pub fn OpusFixedMultiDecoder.new_rate(rate: u64, channels: u64, streams: u64, coupled: u64, mapping: [u8]) -> Option<OpusFixedMultiDecoder> {
+    if channels == 0 || channels > 255 || streams == 0 || streams > 255 || coupled > streams { return .None }
+    if mapping.len() != channels || streams + coupled > 255 { return .None }
+    let decoders = Vec.new<OpusFixedDecoder>()
+    let scratch = Vec.new<OpusFixedScratch>()
+    for i in 0..streams {
+        decoders.push(OpusFixedDecoder.new_rate(rate, if i < coupled { 2 } else { 1 })?)
+        scratch.push(OpusFixedScratch.new())
+    }
+    for channel in mapping {
+        if channel != 255 && channel.to_u64() >= streams + coupled { return .None }
+    }
+    .Some(OpusFixedMultiDecoder { downsample: 48000 / rate, channels, streams, coupled, mapping: mapping.to_vec(), decoders, scratch })
+}
+
+pub fn OpusFixedMultiDecoder.reset(mut d: OpusFixedMultiDecoder) {
+    for stream in 0..d.streams { d.decoders[stream].reset() }
+}
+
+pub fn OpusFixedMultiDecoder.sample_rate(d: OpusFixedMultiDecoder) -> u64 { d.decoders[0].sample_rate() }
+pub fn OpusFixedMultiDecoder.bandwidth(d: OpusFixedMultiDecoder) -> OpusBandwidth { d.decoders[0].bandwidth() }
+pub fn OpusFixedMultiDecoder.last_packet_duration(d: OpusFixedMultiDecoder) -> u64 { d.decoders[0].last_packet_duration() }
+pub fn OpusFixedMultiDecoder.gain(d: OpusFixedMultiDecoder) -> i32 { d.decoders[0].gain() }
+pub fn OpusFixedMultiDecoder.complexity(d: OpusFixedMultiDecoder) -> i32 { d.decoders[0].complexity() }
+pub fn OpusFixedMultiDecoder.phase_inversion_disabled(d: OpusFixedMultiDecoder) -> bool { d.decoders[0].phase_inversion_disabled() }
+
+pub fn OpusFixedMultiDecoder.set_gain(mut d: OpusFixedMultiDecoder, gain: i32) -> bool {
+    if gain < -32768 || gain > 32767 { return false }
+    for stream in 0..d.streams { d.decoders[stream].set_gain(gain) }
+    true
+}
+
+pub fn OpusFixedMultiDecoder.set_complexity(mut d: OpusFixedMultiDecoder, complexity: i32) -> bool {
+    if complexity < 0 || complexity > 10 { return false }
+    for stream in 0..d.streams { d.decoders[stream].set_complexity(complexity) }
+    true
+}
+
+pub fn OpusFixedMultiDecoder.set_phase_inversion_disabled(mut d: OpusFixedMultiDecoder, disabled: bool) {
+    for stream in 0..d.streams { d.decoders[stream].set_phase_inversion_disabled(disabled) }
+}
+
+pub fn OpusFixedMultiDecoder.final_range(d: OpusFixedMultiDecoder) -> u32 {
+    let range: u32 = 0
+    for dec in d.decoders { range ^= dec.final_range() }
+    range
+}
+
+pub fn OpusFixedMultiDecoder.decode(mut d: OpusFixedMultiDecoder, packet: [u8], mut pcm: [i16]) -> Option<u64> {
+    let samples = opus_fixed_multi_run(mut d, packet, pcm.len() / d.channels, 0)?
+    opus_fixed_multi_write(d, samples, mut pcm)
+    .Some(samples)
+}
+
+pub fn OpusFixedMultiDecoder.decode_fec(mut d: OpusFixedMultiDecoder, packet: [u8], samples: u64, mut pcm: [i16]) -> Option<u64> {
+    if samples == 0 || samples > pcm.len() / d.channels { return .None }
+    let n = opus_fixed_multi_run(mut d, packet, samples, samples)?
+    opus_fixed_multi_write(d, n, mut pcm)
+    .Some(n)
+}
+
+pub fn OpusFixedMultiDecoder.conceal(mut d: OpusFixedMultiDecoder, samples: u64, mut pcm: [i16]) -> u64 {
+    let unit = 120 / d.downsample
+    let n = samples / unit * unit
+    match d.decode_fec([], n, mut pcm) { .Some(n) => n, .None => 0 }
+}
+
+@overflow(wrap)
+priv fn opus_fixed_multi_run(mut d: OpusFixedMultiDecoder, packet: [u8], capacity: u64, fec: u64) -> Option<u64> {
+    if fec != 0 && (fec > OPUS_MAX_SAMPLES / d.downsample || fec % (120 / d.downsample) != 0) { return .None }
+    if packet.len() == 0 {
+        if fec == 0 { return .None }
+        for stream in 0..d.streams {
+            opus_fixed_conceal_packet(mut d.decoders[stream],mut d.scratch[stream],fec)
+        }
+        return .Some(fec)
+    }
+    let at: u64 = 0
+    let samples: u64 = 0
+    let packets = Vec.with_capacity<OpusPacket>(d.streams)
+    for stream in 0..d.streams {
+        if at >= packet.len() { return .None }
+        let p = opus_parse_framed_packet(packet[at..], stream + 1 < d.streams)?
+        let count = p.count * p.frame / d.downsample
+        if samples != 0 && count != samples { return .None }
+        samples = count
+        at += p.consumed
+        packets.push(p)
+    }
+    if at != packet.len() || samples > capacity { return .None }
+
+    at = 0
+    for stream in 0..d.streams {
+        let p = packets[stream]
+        let end = at + p.consumed
+        if fec==0 {
+            let _=opus_fixed_decode_packet(mut d.decoders[stream],mut d.scratch[stream],packet[at..end],p)?
+        } else {
+            let _=opus_fixed_decode_fec_packet(mut d.decoders[stream],mut d.scratch[stream],packet[at..end],p,fec)?
+        }
+        at = end
+    }
+    .Some(if fec == 0 { samples } else { fec })
+}
+
+@inline(always)
+priv fn opus_fixed_multi_sample(d:OpusFixedMultiDecoder,map:u64,i:u64) -> i16 {
+    if map==255 {return 0}
+    if map<2*d.coupled {d.scratch[map/2].pcm[2*i+(map&1)]}
+    else {d.scratch[map-d.coupled].pcm[i]}
+}
+
+priv fn opus_fixed_multi_write(d:OpusFixedMultiDecoder,samples:u64,mut pcm:[i16]) {
+    for channel in 0..d.channels {
+        let map=d.mapping[channel].to_u64()
+        for i in 0..samples {pcm[i*d.channels+channel]=opus_fixed_multi_sample(d,map,i)}
+    }
+}

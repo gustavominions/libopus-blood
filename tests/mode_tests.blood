@@ -511,3 +511,16 @@ test "fixed opus encode and decode" {
         }
     }
 }
+
+test "fixed multistream and projection loss" {
+    if OpusFixedMultiDecoder.new_rate(16000,5,2,1,[2u8,1,0,0,255]) is .Some(d) {
+        let pcm=[1i16;800]
+        assert d.conceal(160,mut pcm)==160
+        for v in pcm {assert v==0}
+    } else {assert false}
+    if OpusFixedProjectionDecoder.new_extended(16000,4) is .Some(d) {
+        let pcm=[1i16;640]
+        assert d.conceal(160,mut pcm)==160
+        for v in pcm {assert v==0}
+    } else {assert false}
+}
