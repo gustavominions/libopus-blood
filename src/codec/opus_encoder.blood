@@ -139,11 +139,11 @@ priv struct OpusWidth {
 
 /// Scratch memory, one per thread of execution: nothing is kept in it between calls.
 pub struct OpusEncScratch {
-    input: [f32; 23040] = [0.0; 23040]
-    pcm: [f32; 12288] = [0.0; 12288]
+    input:Vec<f32>=Vec.new<f32>()
+    pcm:Vec<f32>=Vec.new<f32>()
     /// Input of the 2.5 ms frame that warms up CELT.
     warm: [f32; 480] = [0.0; 480]
-    pcm16: [i16; 11520] = [0; 11520]
+    pcm16:Vec<i16>=Vec.new<i16>()
     range: OpusRangeEnc = OpusRangeEnc.new(1275)
     redundant: OpusRangeEnc = OpusRangeEnc.new(257)
     /// Frames of the packet, one after another.
@@ -346,6 +346,7 @@ priv fn enc_analysis_active(e:OpusEncoder) -> bool {
 /// 1276 bytes are enough for a packet of up to 20 ms, `OPUS_MAX_PACKET` for any.
 pub fn OpusEncoder.encode(mut e: OpusEncoder, mut k: OpusEncScratch, pcm: [i16], mut out: [u8]) -> Option<u64> {
     let n = enc_frame_size(e, pcm.len(), out.len())?
+    enc_input_prepare(mut k,n*e.channels)
     for i in 0..n * e.channels { k.input[i] = pcm[i].to_f32() * (1.0 / 32768.0) }
     k.analysis_input.clear()
     if pcm.len()>n*e.channels&&enc_analysis_active(e) {
@@ -356,6 +357,7 @@ pub fn OpusEncoder.encode(mut e: OpusEncoder, mut k: OpusEncScratch, pcm: [i16],
 
 pub fn OpusEncoder.encode_float(mut e: OpusEncoder, mut k: OpusEncScratch, pcm: [f32], mut out: [u8]) -> Option<u64> {
     let n = enc_frame_size(e, pcm.len(), out.len())?
+    enc_input_prepare(mut k,n*e.channels)
     for i in 0..n * e.channels {
         let sample = pcm[i]
         if !sample.is_finite() { return .None }
@@ -370,12 +372,18 @@ pub fn OpusEncoder.encode_float(mut e: OpusEncoder, mut k: OpusEncScratch, pcm: 
 
 pub fn OpusEncoder.encode24(mut e: OpusEncoder, mut k: OpusEncScratch, pcm: [i32], mut out: [u8]) -> Option<u64> {
     let n = enc_frame_size(e, pcm.len(), out.len())?
+    enc_input_prepare(mut k,n*e.channels)
     for i in 0..n * e.channels { k.input[i] = pcm[i].to_f32() * (1.0 / 8388608.0) }
     k.analysis_input.clear()
     if pcm.len()>n*e.channels&&enc_analysis_active(e) {
         for i in 0..std.num.min(pcm.len(),95*e.rate/50*e.channels) {k.analysis_input.push(pcm[i].to_f32()*(1.0/8388608.0))}
     }
     enc_packet(mut e, mut k, n, 24, mut out)
+}
+
+@inline(always)
+priv fn enc_input_prepare(mut k:OpusEncScratch,n:u64) {
+    if k.input.len()<n {k.input=Vec.filled(n,0.0f32)}
 }
 
 priv fn enc_frame_size(e: OpusEncoder, samples: u64, capacity: u64) -> Option<u64> {
@@ -1129,6 +1137,7 @@ priv fn enc_frame(
     let room = j.limit - 1
     k.range.start(room.to_u64())
 
+    if k.pcm.len()<(n+ahead)*chans {k.pcm=Vec.filled((n+ahead)*chans,0.0f32)}
     opus_copy(mut k.pcm[..ahead * chans], e.s.delay[(kept - ahead) * chans..kept * chans])
     let smooth = if e.s.mode == .Celt { 193536 } else { e.silk.cutoff() }
     e.s.hp_smooth = fix_mlawb(e.s.hp_smooth, smooth - e.s.hp_smooth, 983)
@@ -1158,6 +1167,8 @@ priv fn enc_frame(
     }
     let gain: f32 = 1.0
     if e.s.mode != .Celt {
+        let pcm16_len=std.num.max(n,kept)*chans
+        if k.pcm16.len()<pcm16_len {k.pcm16=Vec.filled(pcm16_len,0i16)}
         gain = enc_silk_control(mut e, target * sixth / 6, j.limit, size, redundancy, extra)
         if prefill != 0&&e.application!=.SilkOnly {
             // SILK starts from the last 10 ms, faded in.

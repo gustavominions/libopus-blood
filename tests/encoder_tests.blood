@@ -512,3 +512,26 @@ test "celt quiet stereo selects the stronger channel" {
 test "celt spreading resets when no flag fits" {
     assert transition_check(8000,2,.CeltOnly,0x4ea2b40f,35,[[34u64,150,4726388341380883633]])
 }
+
+test "encoder scratch grows with frame size and reuses storage" {
+    let a=match OpusEncoder.new(48000,2,.CeltOnly) {.Some(v)=>v,_=>{assert false;return}}
+    let b=match OpusEncoder.new(48000,2,.CeltOnly) {.Some(v)=>v,_=>{assert false;return}}
+    let k=OpusEncScratch.new()
+    let pcm=Vec.filled(11520,0i16)
+    let p=[0u8;7664]
+    let q=[0u8;7664]
+    let seed:u32=0x729cfd83
+    for i in 0..pcm.len() {seed=celt_rand(seed);pcm[i]=seed.to_i16()>>3}
+    assert k.input.is_empty()&&k.pcm.is_empty()&&k.pcm16.is_empty()
+    for n in [120u64,960,2880,5760,240,960] {
+        let other=OpusEncScratch.new()
+        let m=match a.encode(mut k,pcm[..2*n],mut p) {.Some(v)=>v,_=>{assert false;return}}
+        let l=match b.encode(mut other,pcm[..2*n],mut q) {.Some(v)=>v,_=>{assert false;return}}
+        assert m==l && a.final_range()==b.final_range()
+        for i in 0..m {assert p[i]==q[i]}
+    }
+    assert k.input.len()==11520&&k.pcm16.is_empty()
+    let s=match OpusEncoder.new(16000,1,.SilkOnly) {.Some(v)=>v,_=>{assert false;return}}
+    assert s.encode(mut k,pcm[..320],mut p) is .Some(_)
+    assert k.input.len()==11520&&k.pcm16.len()>=320
+}

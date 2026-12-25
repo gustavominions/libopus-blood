@@ -468,6 +468,7 @@ priv fn multi_encode(mut e: OpusMultiEncoder, pcm16: [i16], pcmf: [f32], pcm24: 
     for stream in 0..e.streams {
         let coded: u64 = if stream < e.coupled { 2 } else { 1 }
         let first = if stream < e.coupled { 2 * stream } else { stream + e.coupled }
+        enc_input_prepare(mut e.scratch,samples*coded)
         if mixed {
             for channel in 0..coded {
                 let source=e.sources[first+channel]
