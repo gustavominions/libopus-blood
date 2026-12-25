@@ -1,0 +1,38 @@
+namespace opus
+@overflow(wrap)
+pub fn main() -> u8 needs {std.sys.Stdio,std.sys.Fs} fails {std.sys.IoError} {
+    let res24=true
+    let data=std.sys.Fs.read("records.bin")?
+    let mapping=[2u8,1,0,0,255]
+    let d=match if res24 {OpusFixedMultiDecoder.new_res24(96000,5,2,1,mapping)} else {OpusFixedMultiDecoder.new_rate(96000,5,2,1,mapping)} {.Some(v)=>v,_=>return 1}
+    let pcm=[0i32;57600]
+    let at:u64=0
+    let count:u64=0
+    let last:u32=0
+    let max:f32=0.0
+    while at<data.len() {
+        let id=neural_u32(data,at)
+        let rate=neural_u32(data,at+4)
+        let n=neural_u32(data,at+8).to_u64()
+        let len=neural_u32(data,at+12).to_u64()
+        let range=neural_u32(data,at+16)
+        at+=20
+        let p=data[at..at+len]
+        at+=len
+        if id!=last {
+            d=match if res24 {OpusFixedMultiDecoder.new_res24(96000,5,2,1,mapping)} else {OpusFixedMultiDecoder.new_rate(96000,5,2,1,mapping)} {.Some(v)=>v,_=>return 1}
+            last=id
+        }
+        let got:Option<u64>=if len==0 {.Some(d.conceal24(n,mut pcm))} else {d.decode24(p,mut pcm)}
+        if got!=.Some(n)||d.final_range()!=range {return 2}
+        for i in 0..5*n {
+            let ref=neural_u32(data,at).to_i32()
+            at+=4
+            max=std.f32.max(max,(ref-pcm[i]).to_f32().abs())
+        }
+        count+=1
+    }
+    std.sys.Stdio.write_out(std.bytes.of_str("$count multistream packets max $max\n"))?
+    if count!=96||max!=0.0 {return 3}
+    0
+}

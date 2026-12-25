@@ -1253,3 +1253,32 @@ test "standard opus and multistream accept 96k" {
         } else {assert false}
     } else {assert false}
 }
+
+test "fixed standard opus and multistream accept 96k" {
+    if OpusFixedDecoder.new_qext(96000,2,true) is .Some(d) {
+        if OpusFixedQext96Encoder.new(2,true) is .Some(e) {
+            e.config.bitrate=1024000
+            e.config.vbr=false
+            let k=OpusFixedScratch.new()
+            let pcm=[0i32;3840]
+            let seed:u32=123
+            for i in 0..pcm.len() {seed=celt_rand(seed);pcm[i]=((seed>>8).to_i32()-8388608)/2}
+            let packet=[0u8;3826]
+            if e.encode24(pcm,mut packet) is .Some(n) {
+                assert d.decode24(mut k,packet[..n],mut pcm)==.Some(1920)
+                assert d.final_range()==e.final_range()
+                assert d.last_packet_duration()==1920
+                if OpusFixedMultiDecoder.new_res24(96000,3,1,1,[0u8,1,255]) is .Some(ms) {
+                    let multi=[0i32;5760]
+                    assert ms.decode24(packet[..n],mut multi)==.Some(1920)
+                    assert ms.final_range()==d.final_range()
+                    for i in 0..1920u64 {
+                        assert multi[3*i]==pcm[2*i]
+                        assert multi[3*i+1]==pcm[2*i+1]
+                        assert multi[3*i+2]==0
+                    }
+                } else {assert false}
+            } else {assert false}
+        } else {assert false}
+    } else {assert false}
+}
