@@ -196,3 +196,16 @@ priv fn projection_roundtrip() -> bool {
     }
     packet.len() > 0
 }
+
+test "multistream accepts self delimited frame codes" {
+    let decoder = OpusMultiDecoder.new(2, 2, 0, [0u8, 1])
+    if decoder is .Some(d) {
+        let pcm = [0i16; 3840]
+        assert d.decode([0xf8u8, 0, 0xf8], mut pcm) is .Some(960)
+        assert d.decode([0xf9u8, 0, 0xf9], mut pcm) is .Some(1920)
+        assert d.decode([0xfau8, 0, 0, 0xf9], mut pcm) is .Some(1920)
+        assert d.decode([0xfbu8, 2, 0, 0xf9], mut pcm) is .Some(1920)
+        assert d.decode([0xfbu8, 130, 0, 0, 0xf9], mut pcm) is .Some(1920)
+        assert d.decode([0xfbu8, 66, 1, 0, 99, 0xf9], mut pcm) is .Some(1920)
+    } else { assert false }
+}
