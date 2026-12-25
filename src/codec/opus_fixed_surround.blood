@@ -3,7 +3,7 @@
 namespace opus
 
 priv struct FixedSurroundState {
-    overlap:[i32;960]=[0;960]
+    overlap:[i32;1920]=[0;1920]
     preemph:[i32;8]=[0;8]
     mask:[i32;168]=[0;168]
 }
@@ -28,21 +28,23 @@ priv fn fixed_surround_analysis(mut s:FixedSurroundState,mode:CeltMode,m:CeltFix
 priv fn fixed_surround_input(mut s:FixedSurroundState,mode:CeltMode,m:CeltFixedMdct,channels:u64,rate:u64,samples:u64,pcm:[i16],res:[i32]) {
 
     let pos:[u64;8]=match channels {4=>[1,3,1,3,0,0,0,0],7=>[1,2,3,1,3,2,0,0],8=>[1,2,3,1,3,1,3,0],_=>[1,2,3,1,3,0,0,0]}
-    let up=48000/rate
+    let scale=if rate==96000 {2u64} else {1u64}
+    let up=48000*scale/rate
     let n=samples*up
-    let size=std.num.min(n,960)
-    let lm:u64=match size {120=>0,240=>1,480=>2,_=>3}
-    let x=[0i32;5880]
-    let freq=[0i32;960]
+    let overlap=120*scale
+    let size=std.num.min(n,960*scale)
+    let lm:u64=match size/scale {120=>0,240=>1,480=>2,_=>3}
+    let x=[0i32;11760]
+    let freq=[0i32;1920]
     let k=CeltFixedMdctScratch {}
     let mask=[-28*CELT_FIX_UNIT;63]
     for c in 0..channels {
-        for i in 0..120u64 {x[i]=s.overlap[c*120+i]}
-        s.preemph[c]=if res.is_empty() {celt_fixed_preemphasis(48000,pcm[c..],mut x[120..n+120],channels,up,s.preemph[c])}
-            else {celt_fixed_preemphasis24(48000,res[c..],mut x[120..n+120],channels,up,s.preemph[c])}
+        for i in 0..overlap {x[i]=s.overlap[c*overlap+i]}
+        s.preemph[c]=if res.is_empty() {celt_fixed_preemphasis_mode(mode.rate,m.qext,pcm[c..],mut x[overlap..n+overlap],channels,up,s.preemph[c])}
+            else {celt_fixed_preemphasis24_mode(mode.rate,m.qext,res[c..],mut x[overlap..n+overlap],channels,up,s.preemph[c])}
         let energy=[0i32;21]
         for frame in 0..n/size {
-            let _=celt_fixed_mdct_forward(m,mut k,x[frame*size..frame*size+size+120],lm,mut freq[..size])
+            let _=celt_fixed_mdct_forward(m,mut k,x[frame*size..frame*size+size+overlap],lm,mut freq[..size])
             if up!=1 {
                 for i in 0..size/up {freq[i]*=up.to_i32()}
                 for i in size/up..size {freq[i]=0}
@@ -52,7 +54,7 @@ priv fn fixed_surround_input(mut s:FixedSurroundState,mode:CeltMode,m:CeltFixedM
             for i in 0..21u64 {energy[i]=fix_max(energy[i],temp[i])}
         }
         let log=[0i32;21]
-        celt_fixed_amp_log(energy,mut log,21,21,21,1)
+        celt_fixed_amp_log_mode(energy,mut log,21,21,21,1,m.qext)
         for i in 1..21u64 {log[i]=fix_max(log[i],log[i-1]-CELT_FIX_UNIT)}
         let i:u64=20
         while i>0 {i-=1;log[i]=fix_max(log[i],log[i+1]-2*CELT_FIX_UNIT)}
@@ -65,7 +67,7 @@ priv fn fixed_surround_input(mut s:FixedSurroundState,mode:CeltMode,m:CeltFixedM
                 mask[42+i]=fixed_surround_logsum(mask[42+i],log[i]-(CELT_FIX_UNIT>>1))
             }
         }
-        for i in 0..120u64 {s.overlap[c*120+i]=x[n+i]}
+        for i in 0..overlap {s.overlap[c*overlap+i]=x[n+i]}
     }
     for i in 0..21u64 {mask[21+i]=fix_min(mask[i],mask[42+i])}
     let offset=celt_fix_log2(32768/(channels-1).to_i32())>>1

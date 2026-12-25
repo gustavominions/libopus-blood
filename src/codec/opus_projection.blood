@@ -454,6 +454,8 @@ pub fn OpusProjectionEncoder.final_range(e: OpusProjectionEncoder) -> u32 { e.mu
 pub fn OpusProjectionEncoder.bitrate(e: OpusProjectionEncoder) -> i32 { e.multistream.bitrate() }
 pub fn OpusProjectionEncoder.set_bitrate(mut e: OpusProjectionEncoder, rate: i32) -> bool { e.multistream.set_bitrate(rate) }
 pub fn OpusProjectionEncoder.configure_checked(mut e: OpusProjectionEncoder, config: OpusConfig) -> bool { e.multistream.configure_checked(config) }
+pub fn OpusProjectionEncoder.set_qext(mut e:OpusProjectionEncoder,enabled:bool) {e.multistream.set_qext(enabled)}
+pub fn OpusProjectionEncoder.qext(e:OpusProjectionEncoder) -> bool {e.multistream.qext()}
 pub fn OpusProjectionEncoder.reset(mut e: OpusProjectionEncoder) { e.multistream.reset() }
 
 @overflow(wrap)

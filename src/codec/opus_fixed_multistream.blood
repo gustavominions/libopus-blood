@@ -230,6 +230,13 @@ pub fn OpusFixedMultiEncoder.configure_checked(mut e: OpusFixedMultiEncoder, con
     true
 }
 
+pub fn OpusFixedMultiEncoder.set_qext(mut e:OpusFixedMultiEncoder,enabled:bool) -> bool {
+    for i in 0..e.streams {if !e.encoders[i].set_qext(enabled) {return false}}
+    true
+}
+
+pub fn OpusFixedMultiEncoder.qext(e:OpusFixedMultiEncoder) -> bool {e.encoders[0].qext()}
+
 pub fn OpusFixedMultiEncoder.reset(mut e: OpusFixedMultiEncoder) {
     for i in 0..e.streams { e.encoders[i].reset() }
     e.surround=FixedSurroundState {}
@@ -364,7 +371,8 @@ priv fn fixed_multi_encode_input(mut e:OpusFixedMultiEncoder,pcm:[i16],res:[i32]
     }
     let total_rate = fixed_multi_alloc_rates(mut e, samples)
     let cbr = !e.encoders[0].config.vbr
-    let budget = (7656 + 2) * e.streams
+    let cap=if e.qext() {22956u64} else {7656u64}
+    let budget=(cap+2)*e.streams
     let long = e.rate == samples * 10
     let minimum = 2 * e.streams - 1 + if long { e.streams } else { 0 }
     if cbr && e.bitrate != -1 {
@@ -400,18 +408,18 @@ priv fn fixed_multi_encode_input(mut e:OpusFixedMultiEncoder,pcm:[i16],res:[i32]
         let remaining = e.streams - stream - 1
         let reserve = if remaining == 0 { 0 } else { 2 * remaining - 1 + if long { remaining } else { 0 } }
         if out.len() + reserve >= budget { return .None }
-        let capacity = std.num.min(7656, budget - out.len() - reserve)
+        let capacity = std.num.min(cap,budget-out.len()-reserve)
         if remaining != 0 { capacity -= if capacity > 253 { 2 } else { 1 } }
         if capacity == 0 { return .None }
         if cbr && remaining == 0 { e.encoders[stream].set_bitrate((capacity * 8 * e.rate / samples).to_i32()) }
-        let packet = [0u8; 7664]
+        let packet = [0u8; 22956]
         e.scratch[stream].depth=if e.res24&&!res.is_empty() {24} else {16}
         let size = fixed_enc_packet(mut e.encoders[stream], mut e.scratch[stream], samples, mut packet[..capacity])?
         let parsed = opus_parse_packet(packet[..size])?
         let sizes=[0u64;48]
         for i in 0..parsed.count {sizes[i]=parsed.size[i].to_u64()}
-        let packed=[0u8;7664]
-        let n=enc_pack(packet[0]&0xfc,packet[parsed.offset..],sizes[..parsed.count],capacity,cbr&&remaining==0,mut packed)?
+        let packed=[0u8;22956]
+        let n=multi_repack(packet[..size],parsed,sizes[..parsed.count],capacity,cbr&&remaining==0,mut packed)?
         if remaining!=0 {
             let p=opus_parse_packet(packed[..n])?
             for byte in packed[..p.offset] {out.push(byte)}

@@ -1350,3 +1350,24 @@ test "fixed standard 96k encoder handles all opus modes" {
         } else {assert false}
     }
 }
+
+test "96k surround preserves qext in self delimited streams" {
+    if OpusMultiEncoder.new_surround(96000,6,1,.LowDelay) is .Some(e) {
+        if OpusMultiDecoder.new_surround(96000,6,1) is .Some(d) {
+            let pcm=Vec.filled(1920*6,0.0f32)
+            let seed:u32=17
+            for i in 0..pcm.len() {seed=celt_rand(seed);pcm[i]=((seed>>16).to_i32()-32768).to_f32()/65536.0}
+            assert e.configure_checked(OpusConfig {bitrate:1536000,vbr:false,complexity:5})
+            e.set_qext(true)
+            if e.encode_float(pcm) is .Some(p) {
+                assert d.decode_float(p,mut pcm)==.Some(1920)
+                assert d.final_range()==e.final_range()
+                let parsed=opus_parse_framed_packet(p,true)
+                if parsed is .Some(info) {
+                    let data=p[info.consumed-info.padding..info.consumed]
+                    if opus.packet.ExtensionIterator.new(data.len(),info.count) is .Some(it) {assert it.find(data,124) is .Some(_)} else {assert false}
+                } else {assert false}
+            } else {assert false}
+        } else {assert false}
+    } else {assert false}
+}

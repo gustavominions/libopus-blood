@@ -167,6 +167,12 @@ pub fn OpusMultiEncoder.configure_checked(mut e: OpusMultiEncoder, config: OpusC
     true
 }
 
+pub fn OpusMultiEncoder.set_qext(mut e:OpusMultiEncoder,enabled:bool) {
+    for i in 0..e.streams {e.encoders[i].set_qext(enabled)}
+}
+
+pub fn OpusMultiEncoder.qext(e:OpusMultiEncoder) -> bool {e.encoders[0].qext()}
+
 pub fn OpusMultiEncoder.reset(mut e: OpusMultiEncoder) {
     for i in 0..e.streams { e.encoders[i].reset() }
     e.surround = SurroundState {}
@@ -225,7 +231,7 @@ pub fn OpusMultiEncoder.encode24(mut e: OpusMultiEncoder, pcm: [i32]) -> Option<
 }
 
 priv struct SurroundState {
-    overlap: [f32; 960] = [0.0; 960]
+    overlap: [f32; 1920] = [0.0; 1920]
     preemph: [f32; 8] = [0.0; 8]
     mask: [f32; 168] = [0.0; 168]
 }
@@ -241,22 +247,35 @@ priv fn surround_logsum(a: f32, b: f32) -> f32 {
 
 @overflow(wrap)
 priv fn surround_analysis(mut s: SurroundState, channels: u64, rate: u64, samples: u64, pcm16: [i16], pcmf: [f32], pcm24: [i32]) {
+    let modes=Vec.new<CeltMode>()
+    if rate==96000 {
+        if celt_mode_new_qext(96000,1920) is .Some(m) {modes.push(m)} else {return}
+    }
+    surround_analysis_mode(mut s,modes,channels,rate,samples,pcm16,pcmf,pcm24)
+}
+
+@overflow(wrap)
+priv fn surround_analysis_mode(mut s:SurroundState,modes:Vec<CeltMode>,channels:u64,rate:u64,samples:u64,pcm16:[i16],pcmf:[f32],pcm24:[i32]) {
     let pos: [u64; 8] = match channels {
         4 => [1,3,1,3,0,0,0,0]
         7 => [1,2,3,1,3,2,0,0]
         8 => [1,2,3,1,3,1,3,0]
         _ => [1,2,3,1,3,0,0,0]
     }
-    let up = 48000/rate
-    let n = samples*up
-    let half = std.num.min(n,960)
-    let lm: u64 = match half { 120 => 0, 240 => 1, 480 => 2, _ => 3 }
-    let x = [0.0f32; 5880]
-    let freq = [0.0f32; 960]
-    let fft = CeltFft {}
+    let scale=if rate==96000 {2u64} else {1u64}
+    let up=48000*scale/rate
+    let n=samples*up
+    let overlap=120*scale
+    let half=std.num.min(n,960*scale)
+    let lm:u64=match half/scale {120=>0,240=>1,480=>2,_=>3}
+    let x=[0.0f32;11760]
+    let freq=[0.0f32;1920]
+    let fft=CeltFft {}
+    let transform=CeltTransform {}
+
     let mask = [-28.0f32; 63]
     for c in 0..channels {
-        opus_copy(mut x[..120],s.overlap[c*120..c*120+120])
+        opus_copy(mut x[..overlap],s.overlap[c*overlap..(c+1)*overlap])
         let m = s.preemph[c]
         for i in 0..n {
             let v: f32 = 0.0
@@ -264,17 +283,26 @@ priv fn surround_analysis(mut s: SurroundState, channels: u64, rate: u64, sample
                 let at = i/up*channels+c
                 v = if pcm16.len()!=0 { pcm16[at].to_f32() } else if pcm24.len()!=0 { pcm24[at].to_f32()/256.0 } else { pcmf[at]*32768.0 }
             }
-            x[120+i] = v-m
-            m = 0.85000610*v
+            if scale==2 {
+                let pre=modes[0].preemph
+                let t=pre[2]*std.f32.max(-65536.0,std.f32.min(65536.0,v))
+                x[overlap+i]=t+m
+                m=pre[1]*x[overlap+i]-pre[0]*t
+            } else {
+                x[overlap+i]=v-m
+                m=0.85000610*v
+            }
         }
-        if !(celt_energy(x[..n+120]) < 1.0e18) {
-            opus_zero(mut x[..n+120])
+        if !(celt_energy(x[..n+overlap]) < 1.0e18) {
+            opus_zero(mut x[..n+overlap])
             m = 0.0
         }
         s.preemph[c] = m
         let energy = [0.0f32; 21]
         for block in 0..n/half {
-            celt_mdct(mut fft,x[block*half..],half,mut freq,0,1)
+            if scale==2 {
+                let _=celt_transform_forward(modes[0],mut transform,x[block*half..block*half+half+overlap],lm,mut freq[..half])
+            } else {celt_mdct(mut fft,x[block*half..],half,mut freq,0,1)}
             if up != 1 {
                 celt_scale(mut freq[..half/up],up.to_f32())
                 opus_zero(mut freq[half/up..half])
@@ -302,7 +330,7 @@ priv fn surround_analysis(mut s: SurroundState, channels: u64, rate: u64, sample
                 mask[42+i] = surround_logsum(mask[42+i],log[i]-0.5)
             }
         }
-        opus_copy(mut s.overlap[c*120..c*120+120],x[n..n+120])
+        opus_copy(mut s.overlap[c*overlap..(c+1)*overlap],x[n..n+overlap])
     }
     for i in 0..21u64 { mask[21+i] = std.f32.min(mask[i],mask[42+i]) }
     let offset = 0.5*celt_log2(2.0/(channels-1).to_f32())
@@ -371,7 +399,7 @@ priv fn multi_encode(mut e: OpusMultiEncoder, pcm16: [i16], pcmf: [f32], pcm24: 
         if !pcmf[i].is_finite() { return .None }
     }
     if e.family == 1 && e.channels > 2 {
-        surround_analysis(mut e.surround, e.channels, e.rate, samples, pcm16, pcmf, pcm24)
+        surround_analysis_mode(mut e.surround,e.encoders[0].celt96,e.channels,e.rate,samples,pcm16,pcmf,pcm24)
         for stream in 0..e.streams {
             let first = if stream < e.coupled { 2*stream } else { stream + e.coupled }
             let coded: u64 = if stream < e.coupled { 2 } else { 1 }
@@ -384,7 +412,8 @@ priv fn multi_encode(mut e: OpusMultiEncoder, pcm16: [i16], pcmf: [f32], pcm24: 
     }
     let total_rate = multi_alloc_rates(mut e, samples)
     let cbr = !e.encoders[0].config.vbr
-    let budget = (7656 + 2) * e.streams
+    let cap=if e.qext() {22956u64} else {7656u64}
+    let budget=(cap+2)*e.streams
     let long = e.rate == samples * 10
     let minimum = 2 * e.streams - 1 + if long { e.streams } else { 0 }
     if cbr && e.bitrate != -1 {
@@ -414,11 +443,11 @@ priv fn multi_encode(mut e: OpusMultiEncoder, pcm16: [i16], pcmf: [f32], pcm24: 
         let remaining = e.streams - stream - 1
         let reserve = if remaining == 0 { 0 } else { 2 * remaining - 1 + if long { remaining } else { 0 } }
         if out.len() + reserve >= budget { return .None }
-        let capacity = std.num.min(7656, budget - out.len() - reserve)
+        let capacity = std.num.min(cap,budget-out.len()-reserve)
         if remaining != 0 { capacity -= if capacity > 253 { 2 } else { 1 } }
         if capacity == 0 { return .None }
         if cbr && remaining == 0 { e.encoders[stream].set_bitrate((capacity * 8 * e.rate / samples).to_i32()) }
-        let packet = [0u8; 7664]
+        let packet = [0u8; 22956]
         let size = enc_packet(mut e.encoders[stream], mut e.scratch[stream], samples, if pcm16.len() != 0 { 16 } else { 24 }, mut packet[..capacity])?
         let parsed = opus_parse_packet(packet[..size])?
         if stream + 1 < e.streams {
@@ -428,14 +457,24 @@ priv fn multi_encode(mut e: OpusMultiEncoder, pcm16: [i16], pcmf: [f32], pcm24: 
         } else if cbr && size < capacity {
             let sizes = [0u64; 48]
             for i in 0..parsed.count { sizes[i] = parsed.size[i].to_u64() }
-            let padded = [0u8; 7664]
-            let n = enc_pack(packet[0] & 0xfc, packet[parsed.offset..], sizes[..parsed.count], capacity, true, mut padded)?
+            let padded = [0u8; 22956]
+            let n=multi_repack(packet[..size],parsed,sizes[..parsed.count],capacity,true,mut padded)?
             for byte in padded[..n] { out.push(byte) }
         } else {
             for byte in packet[..size] { out.push(byte) }
         }
     }
     .Some(out)
+}
+
+priv fn multi_repack(packet:[u8],p:OpusPacket,sizes:[u64],capacity:u64,pad:bool,mut out:[u8]) -> Option<u64> {
+    let padding=packet[p.consumed-p.padding..p.consumed]
+    if !padding.is_empty() {
+        if opus.packet.parse_extensions(padding,p.count) is .Some(exts) {
+            if !exts.is_empty() {return enc_pack_extensions(packet[0]&0xfc,packet[p.offset..],sizes,capacity,pad,mut out,padding,exts)}
+        } else {return .None}
+    }
+    enc_pack(packet[0]&0xfc,packet[p.offset..],sizes,capacity,pad,mut out)
 }
 
 pub fn OpusMultiDecoder.reset(mut d: OpusMultiDecoder) {

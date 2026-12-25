@@ -1,0 +1,90 @@
+namespace opus
+
+priv const FIXED:bool=false
+priv const RES24:bool=false
+
+priv fn write_packet(id:u64,family:u64,ch:u64,n:u64,range:u32,data:[u8]) needs {std.sys.Stdio} fails {std.sys.IoError} {
+    let b=std.bytes.Bytes.with_capacity(data.len()*2)
+    for v in data {b.push_hex(v.to_u64(),2,.Lower)}
+    let hex=std.text.from_utf8_lossy(b.view_of())
+    std.sys.Stdio.write_out(std.bytes.of_str("$id $family $ch $n $range $hex\n"))?
+}
+
+@overflow(wrap)
+pub fn main() -> u8 needs {std.sys.Stdio} fails {std.sys.IoError} {
+    let id:u64=0
+    let seed:u32=0x49b237e1
+    for (family,ch) in [(0u64,2u64),(1,3),(1,6),(1,8),(2,6),(2,9),(255,3),(3,4),(3,6),(3,9)] {
+        for units in [1u64,4,8,24,48] {
+            for vbr in [false,true] {
+                for qext in [false,true] {
+                    id+=1
+                    let n=240*units
+                    let c=OpusConfig {bitrate:ch.to_i32()*if qext {256000} else {24000},vbr,complexity:5,signal:.Music,bandwidth:.Full}
+                    let pcm=Vec.filled(n*ch,0i16)
+                    let res=Vec.filled(n*ch,0i32)
+                    let fp=Vec.filled(n*ch,0.0f32)
+                    let packet=Vec.new<u8>()
+                    let range:u32=0
+                    let mode:OpusApplication=if qext {.LowDelay} else {.Audio}
+                    if family==3 {
+                        if FIXED {
+                            let e=match if RES24 {OpusFixedProjectionEncoder.new_res24(96000,ch,mode)} else {OpusFixedProjectionEncoder.new(96000,ch,mode)} {.Some(v)=>v,_=>return 1}
+                            let d=match if RES24 {OpusFixedProjectionDecoder.new_extended_res24(96000,ch)} else {OpusFixedProjectionDecoder.new_extended(96000,ch)} {.Some(v)=>v,_=>return 1}
+                            if !e.configure_checked(c)||!e.set_qext(qext) {return 2}
+                            for t in 0..3u64 {
+                                for i in 0..pcm.len() {seed=celt_rand(seed);pcm[i]=((seed>>16).to_i32()-32768).to_i16()/2;res[i]=pcm[i].to_i32()*256+((seed>>8)&255).to_i32()}
+                                packet=match if RES24 {e.encode24(res)} else {e.encode(pcm)} {.Some(v)=>v,_=>return 3}
+                                range=e.final_range()
+                                if d.decode24(packet,mut res)!=.Some(n)||d.final_range()!=range {return 4}
+                                write_packet(id,family,ch,n,range,packet)?
+                            }
+                        } else {
+                            let e=match OpusProjectionEncoder.new(96000,ch,mode) {.Some(v)=>v,_=>return 1}
+                            let d=match OpusProjectionDecoder.new_extended(96000,ch) {.Some(v)=>v,_=>return 1}
+                            if !e.configure_checked(c) {return 2}
+                            e.set_qext(qext)
+                            for t in 0..3u64 {
+                                for i in 0..pcm.len() {seed=celt_rand(seed);fp[i]=((seed>>8).to_i32()-8388608).to_f32()/16777216.0}
+                                packet=match e.encode_float(fp) {.Some(v)=>v,_=>return 3}
+                                range=e.final_range()
+                                if d.decode_float(packet,mut fp)!=.Some(n)||d.final_range()!=range {return 4}
+                                write_packet(id,family,ch,n,range,packet)?
+                            }
+                        }
+                    } else {
+                        if FIXED {
+                            let e=match if RES24 {OpusFixedMultiEncoder.new_surround_res24(96000,ch,family,mode)} else {OpusFixedMultiEncoder.new_surround(96000,ch,family,mode)} {.Some(v)=>v,_=>return 1}
+                            let d=match if RES24 {OpusFixedMultiDecoder.new_surround_res24(96000,ch,family)} else {OpusFixedMultiDecoder.new_surround(96000,ch,family)} {.Some(v)=>v,_=>return 1}
+                            if !e.configure_checked(c)||!e.set_qext(qext) {return 2}
+                            for t in 0..3u64 {
+                                for i in 0..pcm.len() {seed=celt_rand(seed);pcm[i]=((seed>>16).to_i32()-32768).to_i16()/2;res[i]=pcm[i].to_i32()*256+((seed>>8)&255).to_i32()}
+                                packet=match if RES24 {e.encode24(res)} else {e.encode(pcm)} {.Some(v)=>v,_=>{std.sys.Stdio.write_out(std.bytes.of_str("fail $id $family $ch $n $vbr $qext\n"))?;return 3}}
+                                range=e.final_range()
+                                if d.decode24(packet,mut res)!=.Some(n)||d.final_range()!=range {
+                                    std.sys.Stdio.write_out(std.bytes.of_str("decode $id $family $ch $n $vbr $qext ${d.final_range()} $range\n"))?;return 4
+                                }
+                                write_packet(id,family,ch,n,range,packet)?
+                            }
+                        } else {
+                            let e=match OpusMultiEncoder.new_surround(96000,ch,family,mode) {.Some(v)=>v,_=>return 1}
+                            let d=match OpusMultiDecoder.new_surround(96000,ch,family) {.Some(v)=>v,_=>return 1}
+                            if !e.configure_checked(c) {return 2}
+                            e.set_qext(qext)
+                            for t in 0..3u64 {
+                                for i in 0..pcm.len() {seed=celt_rand(seed);fp[i]=((seed>>8).to_i32()-8388608).to_f32()/16777216.0}
+                                packet=match e.encode_float(fp) {.Some(v)=>v,_=>{std.sys.Stdio.write_out(std.bytes.of_str("fail $id $family $ch $n $vbr $qext\n"))?;return 3}}
+                                range=e.final_range()
+                                if d.decode_float(packet,mut fp)!=.Some(n)||d.final_range()!=range {
+                                    std.sys.Stdio.write_out(std.bytes.of_str("decode $id $family $ch $n $vbr $qext ${d.final_range()} $range\n"))?;return 4
+                                }
+                                write_packet(id,family,ch,n,range,packet)?
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    0
+}
