@@ -1,0 +1,49 @@
+namespace opus
+
+@overflow(wrap)
+pub fn main() -> u8 needs { std.sys.Stdio } fails { std.sys.IoError } {
+    let id: u64 = 0
+    for rate in [8000u64, 12000, 16000, 24000, 48000] {
+        for channels in [1u64, 2] {
+            for ms in [10u64, 20, 40, 60] {
+                for fec in [0i32, 1, 2] {
+                    for voice in [false, true] {
+                        id += 1
+                        let frame = rate * ms / 1000
+                        let e = OpusEncoder.new(rate, channels, .Voip)
+                        if e is .Some(enc) {
+                            let target = channels.to_i32() * if voice { 24000 } else { 96000 }
+                            let signal = if voice { OpusSignal.Voice } else { OpusSignal.Music }
+                            enc.configure_checked(OpusConfig { bitrate: target, signal, loss: 30, vbr: false, complexity: 5 })
+                            if !enc.set_inband_fec(fec) || enc.inband_fec() != fec { return 1 }
+                            let scratch = OpusEncScratch.new()
+                            let pcm = Vec.filled(frame * channels, 0i16)
+                            let packet = [0u8; 7664]
+                            let seed: u32 = 0x43531312
+                            let filtered: i32 = 0
+                            for f in 0..8 {
+                                for i in 0..pcm.len() {
+                                    seed ^= seed << 13
+                                    seed ^= seed >> 17
+                                    seed ^= seed << 5
+                                    let x = (seed & 65535).to_i32() - 32768
+                                    filtered = (3*filtered+x)/4
+                                    pcm[i] = (filtered/2).to_i16()
+                                }
+                                if enc.encode(mut scratch, pcm, mut packet) is .Some(n) {
+                                    let b = std.bytes.Bytes.with_capacity(n*2)
+                                    for byte in packet[..n] { b.push_hex(byte.to_u64(),2,.Lower) }
+                                    let hex = std.text.from_utf8_lossy(b.view_of())
+                                    let rng = enc.final_range()
+                                    let speech: u64 = if voice { 1 } else { 0 }
+                                    std.sys.Stdio.write_out(std.bytes.of_str("$id $rate $channels $ms $fec $speech $rng $hex\n"))?
+                                } else { return 2 }
+                            }
+                        } else { return 3 }
+                    }
+                }
+            }
+        }
+    }
+    0
+}

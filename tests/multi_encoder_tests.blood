@@ -90,3 +90,19 @@ test "encoder dtx silence at low complexity" {
         assert !e.in_dtx()
     } else { assert false }
 }
+
+test "encoder inband fec modes" {
+    if OpusEncoder.new(48000, 1, .Audio) is .Some(e) {
+        assert e.inband_fec() == 0
+        assert e.set_inband_fec(1)
+        assert e.inband_fec() == 1
+        assert e.set_inband_fec(2)
+        assert e.inband_fec() == 2
+        assert !e.set_inband_fec(3)
+        assert !e.set_inband_fec(-1)
+        e.reset()
+        assert e.inband_fec() == 2
+        assert e.set_inband_fec(0)
+        assert e.inband_fec() == 0
+    } else { assert false }
+}

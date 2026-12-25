@@ -61,6 +61,7 @@ pub struct OpusConfig {
     pub dtx: bool = false
     /// Copies of important speech frames go into the next packet; needs `loss` above zero.
     pub fec: bool = false
+    pub fec_music: bool = false
     /// Expected packet loss, percent.
     pub loss: i32 = 0
 }
@@ -238,6 +239,17 @@ pub fn OpusEncoder.set_frame_duration(mut e: OpusEncoder, units: u64) -> bool {
 pub fn OpusEncoder.phase_inversion_disabled(e: OpusEncoder) -> bool { e.celt.no_inversion }
 pub fn OpusEncoder.set_phase_inversion_disabled(mut e: OpusEncoder, disabled: bool) {
     e.celt.no_inversion = disabled
+}
+
+pub fn OpusEncoder.inband_fec(e: OpusEncoder) -> i32 {
+    if !e.config.fec { 0 } else if e.config.fec_music { 2 } else { 1 }
+}
+
+pub fn OpusEncoder.set_inband_fec(mut e: OpusEncoder, mode: i32) -> bool {
+    if mode < 0 || mode > 2 { return false }
+    e.config.fec = mode != 0
+    e.config.fec_music = mode == 2
+    true
 }
 
 pub fn OpusEncoder.lsb_depth(e: OpusEncoder) -> i32 { e.lsb_depth }
@@ -661,9 +673,9 @@ priv fn enc_packet(mut e: OpusEncoder, mut k: OpusEncScratch, n: u64, depth: i32
     }
     let cbr: i32 = -1
     if !c.vbr {
-        let twelfth = 12 * rate / size
-        cbr = fix_min((12 * e.s.bitrate / 8 + twelfth / 2) / twelfth, limit)
-        e.s.bitrate = cbr * twelfth * 8 / 12
+        let sixth = 6 * rate / size
+        cbr = fix_min((e.s.bitrate * 6 / sixth + 4) / 8, limit)
+        e.s.bitrate = cbr * 8 * sixth / 6
         limit = fix_max(1, cbr)
     }
     if limit < 3 || e.s.bitrate < 3 * frames * 8 || (frames < 50 && (limit * frames < 300 || e.s.bitrate < 2400)) {
@@ -827,8 +839,9 @@ priv fn enc_choose_mode(e: OpusEncoder, voice: i32, width: f32, equiv: i32, fram
     if e.application == .Voip { threshold += 8000 }
     if e.s.prev_mode == .Celt { threshold -= 4000 } else if e.s.prev_mode != .None { threshold += 4000 }
     let mode: OpusMode = if equiv >= threshold { .Celt } else { .Silk }
-    if e.config.fec && e.config.loss > (128 - voice) >> 4 { mode = .Silk }
+    if e.config.fec && e.config.loss > (128 - voice) >> 4 && (!e.config.fec_music || voice > 25) { mode = .Silk }
     if e.control.dtx && voice > 100 { mode = .Silk }
+    if e.s.prev_mode != .None && e.s.idle >= 400 { mode = if e.s.prev_mode == .Celt { .Celt } else { .Silk } }
     if limit < (if frames > 50 { 9000 } else { 6000 }) * size / (e.rate.to_i32() * 8) { mode = .Celt }
     mode
 }
@@ -927,7 +940,8 @@ priv fn enc_frame(
         extra = enc_redundancy_bytes(j.limit, e.s.bitrate, frames, e.s.stream_channels)
         redundancy = extra != 0
     }
-    let target = fix_min(j.limit - extra, (e.s.bitrate.to_i64() * size.to_i64() / (rate.to_i64() * 8)).to_i32()) - 1
+    let sixth = 6 * rate.to_i32() / size
+    let target = fix_min(8 * (j.limit - extra), e.s.bitrate * 6 / sixth) - 8
     let room = j.limit - 1
     k.range.start(room.to_u64())
 
@@ -944,7 +958,7 @@ priv fn enc_frame(
 
     let gain: f32 = 1.0
     if e.s.mode != .Celt {
-        gain = enc_silk_control(mut e, 8 * target * frames, j.limit, size, redundancy, extra)
+        gain = enc_silk_control(mut e, target * sixth / 6, j.limit, size, redundancy, extra)
         if prefill != 0 {
             // SILK starts from the last 10 ms, faded in.
             let lead = (kept - rate / 250 - quarter) * chans
@@ -1120,7 +1134,7 @@ priv fn enc_silk_control(mut e: OpusEncoder, total: i32, limit: i32, size: i32, 
     e.control.min_khz = if hybrid { 16 } else { 8 }
     e.control.max_khz = 16
     if !hybrid {
-        let most = rate / size * limit * 8
+        let most = 8 * limit * (6 * rate / size) / 6
         if rate / size > 50 { most = most * 2 / 3 }
         if most < 8000 {
             e.control.max_khz = 12

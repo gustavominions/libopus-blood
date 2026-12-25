@@ -111,6 +111,13 @@ pub fn OpusMultiEncoder.set_phase_inversion_disabled(mut e: OpusMultiEncoder, di
     for stream in 0..e.streams { e.encoders[stream].set_phase_inversion_disabled(disabled) }
 }
 
+pub fn OpusMultiEncoder.inband_fec(e: OpusMultiEncoder) -> i32 { e.encoders[0].inband_fec() }
+pub fn OpusMultiEncoder.set_inband_fec(mut e: OpusMultiEncoder, mode: i32) -> bool {
+    if mode < 0 || mode > 2 { return false }
+    for stream in 0..e.streams { e.encoders[stream].set_inband_fec(mode) }
+    true
+}
+
 pub fn OpusMultiEncoder.lsb_depth(e: OpusMultiEncoder) -> i32 { e.encoders[0].lsb_depth() }
 pub fn OpusMultiEncoder.set_lsb_depth(mut e: OpusMultiEncoder, depth: i32) -> bool {
     if depth < 8 || depth > 24 { return false }
