@@ -236,3 +236,31 @@ test "projection controls apply to every stream" {
     e.reset()
     assert e.set_application(.Audio)
 }
+
+test "multistream scratch reuses decoded storage" {
+    let e=match OpusMultiEncoder.new(48000,3,2,1,[0u8,1,2],.LowDelay) {.Some(v)=>v,_=>{assert false;return}}
+    let d=match OpusMultiDecoder.new(3,2,1,[0u8,1,2]) {.Some(v)=>v,_=>{assert false;return}}
+    let fe=match OpusFixedMultiEncoder.new(48000,3,2,1,[0u8,1,2],.LowDelay) {.Some(v)=>v,_=>{assert false;return}}
+    let fd=match OpusFixedMultiDecoder.new(3,2,1,[0u8,1,2]) {.Some(v)=>v,_=>{assert false;return}}
+    let pcm=[0i16;5760]
+    let out=[0i16;5760]
+    let seed:u32=0x617d8b31
+    let cap=0u64
+    let fixed_cap=0u64
+    let high=0u64
+    for n in [960u64,120,1920,240,960,60u64*8] {
+        for i in 0..n*3 {seed=celt_rand(seed);pcm[i]=(seed>>16).to_i16()>>3}
+        let packet=match e.encode(pcm[..n*3]) {.Some(v)=>v,_=>{assert false;return}}
+        let fp=match fe.encode(pcm[..n*3]) {.Some(v)=>v,_=>{assert false;return}}
+        assert match d.decode(packet,mut out[..n*3]) {.Some(v)=>v==n,_=>false}
+        assert match fd.decode(fp,mut out[..n*3]) {.Some(v)=>v==n,_=>false}
+        assert d.final_range()==e.final_range()
+        assert fd.final_range()==fe.final_range()
+        if n<=high {assert d.pcm.cap()==cap;assert fd.pcm.cap()==fixed_cap}
+        else {high=n;cap=d.pcm.cap();fixed_cap=fd.pcm.cap()}
+    }
+    assert d.conceal(960,mut out) == 960
+    assert fd.conceal(960,mut out) == 960
+    assert d.pcm.cap()==cap
+    assert fd.pcm.cap()==fixed_cap
+}

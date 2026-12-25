@@ -104,8 +104,8 @@ pub fn OpusFixedMultiDecoder.new_surround_res24(rate:u64,channels:u64,family:u64
 
 priv fn opus_fixed_multi_sample24(d:OpusFixedMultiDecoder,map:u64,i:u64) -> i32 {
     if map==255 {return 0}
-    if map<2*d.coupled {opus_fixed_res24(d.scratch[map/2].pcm[2*i+(map&1)],d.decoders[map/2].res24)}
-    else {opus_fixed_res24(d.scratch[map-d.coupled].pcm[i],d.decoders[map-d.coupled].res24)}
+    let stream=if map<2*d.coupled {map/2} else {map-d.coupled}
+    opus_fixed_res24(d.pcm[map*d.pcm_stride+i],d.decoders[stream].res24)
 }
 
 priv fn opus_fixed_multi_write24(d:OpusFixedMultiDecoder,n:u64,mut pcm:[i32]) {
