@@ -504,3 +504,11 @@ test "celt redundancy keeps previous prediction" {
 test "celt pitch normalization preserves silent transitions" {
     assert transition_check(48000,2,.LowDelay,0xf5c7781f,68,[[43u64,716,17354157827722135998],[44,473,3501332942009967172],[67,169,8432786464029108901]])
 }
+
+test "celt quiet stereo selects the stronger channel" {
+    assert transition_check(48000,2,.Voip,0xab76825f,45,[[43u64,401,12756010784685826029],[44,736,12644382292775390500]])
+}
+
+test "celt spreading resets when no flag fits" {
+    assert transition_check(8000,2,.CeltOnly,0x4ea2b40f,35,[[34u64,150,4726388341380883633]])
+}

@@ -619,6 +619,8 @@ pub fn CeltEncoder.frame(
             enc_spreading(k.shape.w, mut s.s.spread, code != 0, end, chans, lm, CELT_RIGHT, boosts.spread_weight)
         }
         r.icdf(s.s.spread.spread, CELT_SPREAD_ICDF, 0, 5)
+    } else {
+        s.s.spread.spread=2
     }
 
     if s.lfe { boosts.offsets[0] = fix_min(8, effective / 3) }

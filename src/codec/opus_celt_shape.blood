@@ -592,12 +592,10 @@ priv fn shape_band_stereo_ext(mode: CeltBandView,
         if keep != CELT_NONE { s.w[keep] = s.w[x] }
         return 1
     }
-    if q.enabled {
-        let ex=s.energy[s.band.band]
-        let ey=s.energy[s.band.band+mode.logn.len()]
-        if ex<1e-10||ey<1e-10 {
-            if ex>ey {s.w.copy_within(y,x,n)} else {s.w.copy_within(x,y,n)}
-        }
+    let ex=s.energy[s.band.band]
+    let ey=s.energy[s.band.band+mode.logn.len()]
+    if ex<1e-10||ey<1e-10 {
+        if ex>ey {s.w.copy_within(y,x,n)} else {s.w.copy_within(x,y,n)}
     }
     let t = shape_theta_ext(mode,mut s,mut r,x,y,n,bits,blocks,blocks,lm,true,fill,mut q,mut extra)
     let cm: u32 = 0
