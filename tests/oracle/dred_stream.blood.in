@@ -1,0 +1,38 @@
+namespace opus
+@overflow(wrap)
+pub fn main() -> u8 needs {std.sys.Stdio,std.sys.Fs} fails {std.sys.IoError} {
+    let data=std.sys.Fs.read("weights_blob_dred_stream.bin")?
+    let w=match NeuralWeights.new(data) {.Some(v)=>v,_=>return 1}
+    let m=match DredStreamModel.new(w) {.Some(v)=>v,_=>return 2}
+    let rates=[8000u64,12000,16000,24000,48000,96000]
+    let durations=[1u64,2,4,8,16,24,48]
+    for trial in 0..84u64 {
+        let rate=rates[trial%6]
+        let channels=1+(trial/6)%2
+        let s=match DredStreamState.new(rate,channels) {.Some(v)=>v,_=>return 3}
+        let seed:u32=0x53a8f017+trial.to_u32()
+        let pcm=[0.0f32;23040]
+        let h:u64=14695981039346656037
+        for f in 0..24u64 {
+            let n=rate*durations[(trial/12+f)%7]/400
+            let active=if trial%3==0 {true} else if trial%3==1 {f%8<4} else {f%7>=4}
+            for i in 0..n*channels {seed=celt_rand(seed);pcm[i]=((seed>>16).to_i32()-32768).to_f32()/65536.0}
+            if !s.update(m,pcm[..n*channels],rate/100,active) {return 4}
+            h=(h^s.fill)*1099511628211
+            h=(h^s.offset.to_u32().to_u64())*1099511628211
+            h=(h^s.latent_offset)*1099511628211
+            if s.fill>0 {
+                for v in s.states[0] {h=(h^v.to_bits().to_u64())*1099511628211}
+                for v in s.latents[0] {h=(h^v.to_bits().to_u64())*1099511628211}
+            }
+            let q=DredQuantizer {initial:4+(f%10).to_i32(),increase:f%7,maximum:15}
+            let lim=8+(trial+f*73)%500
+            if s.payload(q,1+(trial+f)%26,lim) is .Some(p) {
+                h=(h^p.len())*1099511628211
+                for v in p {h=(h^v.to_u64())*1099511628211}
+            } else {h=h*1099511628211}
+        }
+        std.sys.Stdio.write_out(std.bytes.of_str("$trial $h\n"))?
+    }
+    0
+}

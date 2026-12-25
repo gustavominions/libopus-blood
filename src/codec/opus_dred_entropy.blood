@@ -136,6 +136,11 @@ pub fn DredLatentPacket.from_packet(packet:[u8],max_features:u64) -> Option<Dred
 
 @overflow(wrap)
 pub fn DredLatentPacket.encode_payload(p:DredLatentPacket,q:DredQuantizer,capacity:u64) -> Option<Vec<u8>> {
+    dred_encode_active(p,q,capacity,[true;26],false)
+}
+
+@overflow(wrap)
+priv fn dred_encode_active(p:DredLatentPacket,q:DredQuantizer,capacity:u64,active:[bool;26],extra:bool) -> Option<Vec<u8>> {
     if capacity==0||capacity>1000||p.count==0||p.count>DRED_LATENTS||q.initial<0||q.initial>15||q.increase>7||q.maximum<q.initial||q.maximum>15 {return .None}
     if q.increase>0&&((q.initial<14&&q.maximum==q.initial)||(q.initial==14&&q.maximum!=15)) {return .None}
     for v in p.state {if !v.is_finite()||v.abs()>1024.0 {return .None}}
@@ -159,15 +164,16 @@ pub fn DredLatentPacket.encode_payload(p:DredLatentPacket,q:DredQuantizer,capaci
     if r.tell()>(capacity*8).to_i32() {return .None}
     let saved=r.s
     let encoded:u64=0
+    let prev=false
     for i in 0..p.count {
         let level=dred_quantizer(q.initial,q.increase,q.maximum,i)
         let at=level.to_u64()*DRED_DIM
         dred_encode_vector(mut r,p.latents[i][..DRED_DIM],DRED_LATENT_QUANT_SCALES_Q8[at..at+DRED_DIM],DRED_LATENT_DEAD_ZONE_Q8[at..at+DRED_DIM],DRED_LATENT_R_Q8[at..at+DRED_DIM],DRED_LATENT_P0_Q8[at..at+DRED_DIM])
         if r.tell()>(capacity*8).to_i32() {break}
-        saved=r.s
-        encoded+=1
+        if active[i]||prev {saved=r.s;encoded=i+1}
+        prev=active[i]
     }
-    if encoded==0 {return .None}
+    if encoded==0||(encoded==1&&extra) {return .None}
     r.s=saved
     let bytes=((r.tell()+7)>>3).to_u64()
     r.shrink(bytes)

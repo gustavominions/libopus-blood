@@ -675,3 +675,20 @@ test "lpcnet plc history and fec" {
     s.reset()
     assert s.analysis_pos==2400&&s.pcm[2399]==0.0
 }
+
+test "dred stream state and rounding" {
+    assert DredStreamState.new(44100,1) is .None
+    assert DredStreamState.new(48000,3) is .None
+    assert dred_round_pcm(0.5/32768.0)==0.0
+    assert dred_round_pcm(1.5/32768.0)==2.0
+    assert dred_round_pcm(-1.5/32768.0)==-2.0
+    if DredStreamState.new(16000,1) is .Some(s) {
+        assert s.input_fill==11
+        assert s.payload(DredQuantizer {},26,100) is .None
+        s.fill=7;s.activity[0]=true
+        s.clear_history()
+        assert s.count()==0&&!s.activity[0]
+        s.reset()
+        assert s.input_fill==11
+    } else {assert false}
+}

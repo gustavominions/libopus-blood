@@ -1,0 +1,156 @@
+// Copyright (c) 2022 Amazon; Jan Buethe. See LICENSE.
+namespace opus
+
+pub struct DredStreamModel {
+    pitch:PitchDnnModel
+    encoder:DredNeuralEncoder
+}
+
+pub fn DredStreamModel.new(w:NeuralWeights) -> Option<DredStreamModel> {
+    .Some(DredStreamModel {pitch:PitchDnnModel.new(w)?,encoder:DredNeuralEncoder.new(w)?})
+}
+
+pub struct DredStreamState {
+    rate:u64
+    channels:u64
+    input:[f32;640]=[0.0;640]
+    input_fill:u64=11
+    offset:i32=0
+    latent_offset:u64=0
+    last_extra:u64=0
+    latents:[[f32;25];52]=[[0.0;25];52]
+    states:[[f32;50];52]=[[0.0;50];52]
+    fill:u64=0
+    resample:[f32;9]=[0.0;9]
+    features:LpcnetFeatureState=LpcnetFeatureState {}
+    neural:DredNeuralEncState=DredNeuralEncState {}
+    activity:[bool;416]=[false;416]
+}
+
+pub fn DredStreamState.new(rate:u64,channels:u64) -> Option<DredStreamState> {
+    if (rate!=8000&&rate!=12000&&rate!=16000&&rate!=24000&&rate!=48000&&rate!=96000)||channels<1||channels>2 {return .None}
+    .Some(DredStreamState {rate,channels})
+}
+
+pub fn DredStreamState.reset(mut s:DredStreamState) {s=DredStreamState {rate:s.rate,channels:s.channels}}
+pub fn DredStreamState.clear_history(mut s:DredStreamState) {s.fill=0;s.activity=[false;416]}
+pub fn DredStreamState.count(s:DredStreamState) -> u64 {s.fill}
+
+priv const DRED_FILTER_B8:[f32;8]=[0.081670120929,0.180401598565,0.259391051971,0.259391051971,0.180401598565,0.081670120929,0.020109185709,0.0]
+priv const DRED_FILTER_A8:[f32;8]=[-1.393651933659,2.609789872676,-2.403541968806,2.056814957331,-1.148908574570,0.473001413788,-0.110359852412,0.0]
+priv const DRED_FILTER_B12:[f32;8]=[-0.001017101081,0.003673127243,0.001009165267,0.001009165267,0.003673127243,-0.001017101081,0.002033596776,0.0]
+priv const DRED_FILTER_A12:[f32;8]=[-4.930414411612,11.291643096504,-15.322037343815,13.216403930898,-7.220409219553,2.310550142771,-0.334338618782,0.0]
+priv const DRED_FILTER_B48:[f32;8]=[0.005873358047,0.012980854831,0.014531340042,0.014531340042,0.012980854831,0.005873358047,0.004523418224,0.0]
+priv const DRED_FILTER_A48:[f32;8]=[-3.878718597768,7.748834257468,-9.653651699533,8.007342726666,-4.379450178552,1.463182111810,-0.231720677804,0.0]
+priv const DRED_FILTER_B96:[f32;8]=[-0.002160290245,0.002887088080,-0.001214921271,-0.001214921271,0.002887088080,-0.002160290245,0.000880286074,0.0]
+priv const DRED_FILTER_A96:[f32;8]=[-5.813483928050,14.932091805554,-21.900933283269,19.774128964756,-10.978028462771,3.467650469467,-0.480641240411,0.0]
+
+@inline
+priv fn dred_round_pcm(x:f32) -> f32 {
+    let v=std.f32.min(32767.0,std.f32.max(-32768.0,32768.0*x))
+    let f=v.floor()
+    let t=v-f
+    if t>0.5||(t==0.5&&(f.to_i32()&1)!=0) {f+1.0} else {f}
+}
+
+priv fn dred_filter(mut x:[f32],mut mem:[f32;9],b0:f32,b:[f32;8],a:[f32;8]) {
+    for i in 0..x.len() {
+        let t=x[i]
+        let y=t*b0+mem[0]
+        for j in 0..8u64 {mem[j]=mem[j+1]+b[j]*t+a[j]*(-y)}
+        x[i]=y
+    }
+}
+
+priv fn dred_resample(mut s:DredStreamState,pcm:[f32],n:u64,n16:u64) {
+    let up:u64=if s.rate==8000||s.rate==24000 {2} else if s.rate==12000 {4} else {1}
+    let downmix=[0.0f32;1920]
+    for i in 0..n {
+        let x=if s.channels==1 {pcm[i]} else {0.5*(pcm[2*i]+pcm[2*i+1])}
+        downmix[up*i]=up.to_f32()*dred_round_pcm(x)+1.0e-30
+    }
+    let dec:u64=1
+    match s.rate {
+        8000=>{dred_filter(mut downmix[..up*n],mut s.resample,0.020109185709,DRED_FILTER_B8,DRED_FILTER_A8)}
+        12000=>{dred_filter(mut downmix[..up*n],mut s.resample,0.002033596776,DRED_FILTER_B12,DRED_FILTER_A12);dec=3}
+        24000|48000=>{dred_filter(mut downmix[..up*n],mut s.resample,0.004523418224,DRED_FILTER_B48,DRED_FILTER_A48);dec=3}
+        96000=>{dred_filter(mut downmix[..up*n],mut s.resample,0.000880286074,DRED_FILTER_B96,DRED_FILTER_A96);dec=6}
+        _=>{}
+    }
+    for i in 0..n16 {s.input[s.input_fill+i]=downmix[dec*i]}
+    s.input_fill+=n16
+}
+
+priv fn dred_process_frame(mut s:DredStreamState,m:DredStreamModel) -> bool {
+    let i:u64=51
+    while i>0 {s.latents[i]=s.latents[i-1];s.states[i]=s.states[i-1];i-=1}
+    let f=[0.0f32;36]
+    let input=[0.0f32;40]
+    for j in 0..2u64 {
+        if !s.features.frame(m.pitch,s.input[160*j..160*(j+1)],mut f) {return false}
+        for k in 0..20u64 {input[20*j+k]=f[k]}
+    }
+    if !m.encoder.frame(mut s.neural,input,mut s.latents[0],mut s.states[0]) {return false}
+    if s.fill<52 {s.fill+=1}
+    s.input_fill-=320
+    for j in 0..s.input_fill {s.input[j]=s.input[320+j]}
+    if s.offset<6 {s.offset+=8} else {s.latent_offset+=1}
+    true
+}
+
+pub fn DredStreamState.update(mut s:DredStreamState,m:DredStreamModel,pcm:[f32],delay:u64,active:bool) -> bool {
+    if pcm.len()%s.channels!=0||delay>s.rate {return false}
+    let n=pcm.len()/s.channels
+    if n==0||n>s.rate*120/1000||n*16000%s.rate!=0||n*400%s.rate!=0 {return false}
+    for v in pcm {if !v.is_finite() {return false}}
+    let offset=40+(delay*16000/s.rate).to_i32()-s.input_fill.to_i32()
+    s.offset=((offset.to_f32()+20.0)/40.0).floor().to_i32()
+    s.latent_offset=0
+    let remaining=n*16000/s.rate
+    let at:u64=0
+    while remaining>0 {
+        let n16=if remaining<320 {remaining} else {320}
+        let sub=n16*s.rate/16000
+        dred_resample(mut s,pcm[at..at+sub*s.channels],sub,n16)
+        if s.input_fill>=320 {
+            if !dred_process_frame(mut s,m) {return false}
+        }
+        at+=sub*s.channels
+        remaining-=n16
+    }
+    let frames=n*400/s.rate
+    let i:u64=416
+    while i>frames {i-=1;s.activity[i]=s.activity[i-frames]}
+    for j in 0..frames {s.activity[j]=active}
+    true
+}
+
+priv fn dred_voice_active(s:DredStreamState,offset:u64) -> bool {
+    for i in 0..16u64 {
+        let j=8*offset+i
+        if j>=416 {break}
+        if s.activity[j] {return true}
+    }
+    false
+}
+
+pub fn DredStreamState.payload(mut s:DredStreamState,q:DredQuantizer,chunks:u64,capacity:u64) -> Option<Vec<u8>> {
+    let at=s.latent_offset
+    let extra:u64=0
+    let delayed=false
+    if s.activity[0]&&s.last_extra>0 {at=s.last_extra;delayed=true;s.last_extra=0}
+    while at+1<s.fill&&!dred_voice_active(s,at) {at+=1;extra+=1}
+    if !delayed {s.last_extra=extra}
+    if at>=s.fill||chunks==0 {return .None}
+    let available=(s.fill-at+1)/2
+    let max=if chunks<26 {chunks} else {26}
+    let count=if available<max {available} else {max}
+    let p=DredLatentPacket {offset:s.offset-8*extra.to_i32(),count}
+    let active=[false;26]
+    for j in 0..50u64 {p.state[j]=s.states[at][j]}
+    for i in 0..count {
+        for j in 0..25u64 {p.latents[i][j]=s.latents[2*i+at][j]}
+        active[i]=dred_voice_active(s,2*i+at)
+    }
+    dred_encode_active(p,q,capacity,active,extra>0)
+}
