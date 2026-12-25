@@ -1,0 +1,33 @@
+namespace opus
+
+test "dynamic celt mode standard tables" {
+    if celt_mode_new(48000,120) is .Some(m) {
+        assert m.short==120
+        assert m.max_lm==3
+        assert m.effective==21
+        assert m.cache_index.len()==CELT_CACHE_INDEX50.len()
+        for i in 0..m.cache_index.len() { assert m.cache_index[i]==CELT_CACHE_INDEX50[i] }
+        assert m.cache_caps.len()==CELT_CACHE_CAPS50.len()
+        for i in 0..m.cache_caps.len() { assert m.cache_caps[i]==CELT_CACHE_CAPS50[i] }
+        assert m.cache_bits.len()==CELT_CACHE_BITS50.len()
+        for i in 0..m.cache_bits.len() { assert m.cache_bits[i]==CELT_CACHE_BITS50[i] }
+    } else { assert false }
+}
+
+
+test "dynamic celt mode and transform bounds" {
+    assert celt_mode_new(8000,44) is .None
+    assert celt_mode_new(96000,40) is .None
+    assert celt_mode_new(48000,1025) is .None
+    if celt_mode_new(44100,480) is .Some(m) {
+        let k=CeltTransform {}
+        let input=[0.0f32; 1024]
+        let out=[0.0f32; 1024]
+        assert !celt_transform_forward(m,mut k,input,4,mut out)
+        assert !celt_transform_forward(m,mut k,input[..1],0,mut out)
+        assert celt_transform_forward(m,mut k,input,0,mut out)
+        for v in out { assert v==0.0 }
+        assert celt_transform_backward(m,mut k,input,0,mut out)
+        for v in out { assert v==0.0 }
+    } else { assert false }
+}

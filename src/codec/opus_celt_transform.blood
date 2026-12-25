@@ -1,0 +1,137 @@
+// Copyright (c) 2007-2008 CSIRO and Xiph.Org Foundation. See LICENSE.CELT.
+namespace opus
+
+priv struct CeltTransform {
+    size: u64 = 0
+    re: [f32; 512] = [0.0; 512]
+    im: [f32; 512] = [0.0; 512]
+    re2: [f32; 512] = [0.0; 512]
+    im2: [f32; 512] = [0.0; 512]
+    wr: [f32; 512] = [0.0; 512]
+    wi: [f32; 512] = [0.0; 512]
+    cos: [f32; 512] = [0.0; 512]
+    sin: [f32; 512] = [0.0; 512]
+}
+
+@overflow(wrap)
+priv fn celt_transform_prepare(mut k: CeltTransform, n: u64) {
+    if k.size==n { return }
+    k.size=n
+    for i in 0..n {
+        let phase = -6.283185307179586*i.to_f64()/n.to_f64()
+        k.wr[i]=std.f64.cos(phase).to_f32()
+        k.wi[i]=std.f64.sin(phase).to_f32()
+        let theta=1.5707963267948966*(i.to_f64()+0.125)/n.to_f64()
+        k.cos[i]=std.f64.cos(theta).to_f32()
+        k.sin[i]=std.f64.sin(theta).to_f32()
+    }
+}
+
+// Mixed radix Stockham pass, with the radix restricted to the factors CELT accepts.
+@overflow(wrap)
+priv fn celt_transform_pass(re: [f32], im: [f32], mut yr: [f32], mut yi: [f32], wr: [f32], wi: [f32], n: u64, s: u64, radix: u64) {
+    let m=n/(s*radix)
+    let q=s*m
+    for g in 0..m {
+        for j in 0..s {
+            for r in 0..radix {
+                let ar:f32=0.0
+                let ai:f32=0.0
+                for p in 0..radix {
+                    let at=s*g+j+p*q
+                    let w=(p*r*(n/radix))%n
+                    ar+=re[at]*wr[w]-im[at]*wi[w]
+                    ai+=re[at]*wi[w]+im[at]*wr[w]
+                }
+                let w=(r*g*s)%n
+                let to=radix*s*g+r*s+j
+                yr[to]=ar*wr[w]-ai*wi[w]
+                yi[to]=ar*wi[w]+ai*wr[w]
+            }
+        }
+    }
+}
+
+@overflow(wrap)
+priv fn celt_transform_fft(mut k: CeltTransform, n: u64) {
+    let s:u64=1
+    let alt=false
+    while s<n {
+        let left=n/s
+        let p:u64=if left%4==0 { 4 } else if left%2==0 { 2 } else if left%3==0 { 3 } else { 5 }
+        if alt { celt_transform_pass(k.re2,k.im2,mut k.re,mut k.im,k.wr,k.wi,n,s,p) }
+        else { celt_transform_pass(k.re,k.im,mut k.re2,mut k.im2,k.wr,k.wi,n,s,p) }
+        alt=!alt
+        s*=p
+    }
+    if alt {
+        opus_copy(mut k.re[..n],k.re2[..n])
+        opus_copy(mut k.im[..n],k.im2[..n])
+    }
+}
+
+@overflow(wrap)
+priv fn celt_transform_forward(mode: CeltMode, mut k: CeltTransform, x: [f32], lm: u64, mut out: [f32]) -> bool {
+    if lm>mode.max_lm { return false }
+    let half=mode.short<<lm
+    let n=half/2
+    let ov=mode.overlap
+    if x.len()<half+ov || out.len()<half { return false }
+    celt_transform_prepare(mut k,n)
+    let scale=1.0/n.to_f32()
+    for i in 0..n {
+        let p=ov/2+2*i
+        let q=half-1+ov/2-2*i
+        let re=x[q]
+        let im=x[p]
+        if i<ov/4 {
+            let w1=mode.window[ov/2+2*i]
+            let w2=mode.window[ov/2-1-2*i]
+            re=w2*x[p+half]+w1*re
+            im=w1*im-w2*x[q-half]
+        } else if i>=n-ov/4 {
+            let at=2*(i+ov/4-n)
+            let w1=mode.window[at]
+            let w2=mode.window[ov-1-at]
+            re=w2*re-w1*x[p-half]
+            im=w2*im+w1*x[q+half]
+        }
+        k.re[i]=scale*(re*k.cos[i]+im*k.sin[i])
+        k.im[i]=scale*(im*k.cos[i]-re*k.sin[i])
+    }
+    celt_transform_fft(mut k,n)
+    for i in 0..n {
+        out[2*i]=-k.im[i]*k.sin[i]-k.re[i]*k.cos[i]
+        out[half-1-2*i]=-k.re[i]*k.sin[i]+k.im[i]*k.cos[i]
+    }
+    true
+}
+
+@overflow(wrap)
+priv fn celt_transform_backward(mode: CeltMode, mut k: CeltTransform, x: [f32], lm: u64, mut out: [f32]) -> bool {
+    if lm>mode.max_lm { return false }
+    let half=mode.short<<lm
+    let n=half/2
+    let ov=mode.overlap
+    if x.len()<half || out.len()<half+ov/2 { return false }
+    celt_transform_prepare(mut k,n)
+    for i in 0..n {
+        let a=x[2*i]
+        let b=x[half-1-2*i]
+        k.re[i]=a*k.cos[i]+b*k.sin[i]
+        k.im[i]=b*k.cos[i]-a*k.sin[i]
+    }
+    celt_transform_fft(mut k,n)
+    for i in 0..n {
+        out[ov/2+2*i]=k.im[i]*k.cos[i]-k.re[i]*k.sin[i]
+        out[ov/2+half-1-2*i]=-k.im[i]*k.sin[i]-k.re[i]*k.cos[i]
+    }
+    for i in 0..ov/2 {
+        let j=ov-1-i
+        let a=out[i]
+        let b=out[j]
+        out[i]=a*mode.window[j]-b*mode.window[i]
+        out[j]=a*mode.window[i]+b*mode.window[j]
+    }
+    true
+}

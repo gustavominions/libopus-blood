@@ -1,0 +1,60 @@
+namespace opus
+
+@overflow(wrap)
+pub fn main() -> u8 needs { std.sys.Stdio } fails { std.sys.IoError } {
+    for rate in [8000u64,12000,16000,22050,24000,32000,44100,48000,64000,96000] {
+        for frame in [40u64,42,44,60,80,90,120,128,160,180,240,256,320,360,480,512,640,720,960,1024] {
+            if celt_mode_new(rate,frame) is .Some(m) {
+                let lm=m.max_lm
+                let short=m.short
+                let ov=m.overlap
+                let eff=m.effective
+                let bands=m.bands.len()-1
+                let bits=m.cache_bits.len()
+                std.sys.Stdio.write_out(std.bytes.of_str("$rate $frame 1 $lm $short $ov $eff $bands $bits\n"))?
+                for v in m.bands { std.sys.Stdio.write_out(std.bytes.of_str("$v "))? }
+                for v in m.allocation { std.sys.Stdio.write_out(std.bytes.of_str("$v "))? }
+                for v in m.logn { std.sys.Stdio.write_out(std.bytes.of_str("$v "))? }
+                for v in m.cache_index { std.sys.Stdio.write_out(std.bytes.of_str("$v "))? }
+                for v in m.cache_bits { std.sys.Stdio.write_out(std.bytes.of_str("$v "))? }
+                for v in m.cache_caps { std.sys.Stdio.write_out(std.bytes.of_str("$v "))? }
+                for v in m.preemph {
+                    let q=(v*1000000.0).to_i32()
+                    std.sys.Stdio.write_out(std.bytes.of_str("$q "))?
+                }
+                for v in m.window {
+                    let q=(v*1000000.0).to_i32()
+                    std.sys.Stdio.write_out(std.bytes.of_str("$q "))?
+                }
+                std.sys.Stdio.write_out(std.bytes.of_str("\n"))?
+                let k=CeltTransform {}
+                for l in 0..lm+1 {
+                    let n=short<<l
+                    let seed:u32=0x39a2f45c
+                    let input=Vec.filled(n+ov,0.0f32)
+                    let freq=Vec.filled(n,0.0f32)
+                    let out=Vec.filled(n+ov/2,0.0f32)
+                    for i in 0..input.len() {
+                        seed ^= seed<<13
+                        seed ^= seed>>17
+                        seed ^= seed<<5
+                        input[i] = ((seed&65535).to_i32()-32768).to_f32()/32768.0
+                    }
+                    if !celt_transform_forward(m,mut k,input,l,mut freq) { return 1 }
+                    for v in freq {
+                        let q=(v*1000000.0).to_i32()
+                        std.sys.Stdio.write_out(std.bytes.of_str("$q "))?
+                    }
+                    for i in 0..ov/2 { out[i]=input[i] }
+                    if !celt_transform_backward(m,mut k,freq,l,mut out) { return 2 }
+                    for v in out {
+                        let q=(v*1000000.0).to_i32()
+                        std.sys.Stdio.write_out(std.bytes.of_str("$q "))?
+                    }
+                    std.sys.Stdio.write_out(std.bytes.of_str("\n"))?
+                }
+            } else { std.sys.Stdio.write_out(std.bytes.of_str("$rate $frame 0\n"))? }
+        }
+    }
+    0
+}
