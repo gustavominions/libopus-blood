@@ -81,9 +81,15 @@ priv fn pitch_search(x: [f32], y: [f32], len: u64, most: u64, mut t: [f32]) -> u
     let c = nx + ny
     for i in 0..nx { t[i] = x[2 * i] }
     for i in 0..ny { t[nx + i] = y[2 * i] }
-    for i in 0..lags {
-        let v = plc_dot(t[..nx], t[nx + i..2 * nx + i])
-        t[c + i] = v
+    let i=0u64
+    while i+8<=lags {
+        let sum=plc_xcorr8(t[..nx],t[nx..c],i)
+        std.simd.f32x8.store_slice(sum,mut t,c+i)
+        i+=8
+    }
+    while i<lags {
+        t[c+i]=plc_dot(t[..nx],t[nx+i..2*nx+i])
+        i+=1
     }
     let (a, b) = pitch_best(t[c..c + lags], t[nx..c], nx)
     let half = most >> 1

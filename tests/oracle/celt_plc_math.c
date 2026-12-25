@@ -2,6 +2,7 @@
 #include <stdio.h>
 #include <string.h>
 #include "celt_lpc.h"
+#include "pitch.h"
 
 int main(void)
 {
@@ -30,6 +31,15 @@ int main(void)
         fwrite(buf,sizeof(float),267,stdout);
         celt_iir(buf+24,lpc,buf+24,240+t%4,24,mem,0);
         fwrite(buf+24,sizeof(float),243,stdout);
+    }
+    for(int n=3;n<=512;n=n*2+1)for(int lags=1;lags<=39;lags++){
+        float x[512],y[551],corr[39];
+        for(int i=0;i<n;i++){seed=1664525u*seed+1013904223u;x[i]=((int)(seed>>16)-32768)/32768.f;}
+        for(int i=0;i<n+lags;i++){seed=1664525u*seed+1013904223u;y[i]=((int)(seed>>16)-32768)/16384.f;}
+        celt_pitch_xcorr_c(x,y,corr,n,lags,0);
+        fwrite(x,sizeof(float),n,stdout);
+        fwrite(y,sizeof(float),n+lags,stdout);
+        fwrite(corr,sizeof(float),lags,stdout);
     }
     return 0;
 }

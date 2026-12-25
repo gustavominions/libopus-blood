@@ -9,6 +9,29 @@ priv fn plc_dot(x: [f32], y: [f32]) -> f32 {
     sum
 }
 
+@inline(always)
+@overflow(wrap)
+priv fn plc_xcorr8(x:[f32],y:[f32],at:u64) -> simd<f32,8> {
+    let sum=std.simd.f32x8.splat(0.0)
+    for j in 0..x.len() {
+        sum+=std.simd.f32x8.splat(x[j])*std.simd.f32x8.load_slice(y,at+j)
+    }
+    sum
+}
+
+@overflow(wrap)
+priv fn plc_xcorr(x:[f32],y:[f32],mut out:[f32]) {
+    let i=0u64
+    while i+8<=out.len() {
+        std.simd.f32x8.store_slice(plc_xcorr8(x,y,i),mut out,i)
+        i+=8
+    }
+    while i<out.len() {
+        out[i]=plc_dot(x,y[i..i+x.len()])
+        i+=1
+    }
+}
+
 /// Levinson-Durbin: coefficients of order `p` from the autocorrelation.
 @overflow(wrap)
 priv fn plc_lpc(ac: [f32], mut out: [f32], p: u64) {
@@ -43,10 +66,10 @@ priv fn plc_lpc_limit(ac:[f32],mut out:[f32],p:u64,limit:f32) {
 priv fn plc_autocorr(x:[f32],mut ac:[f32]) {
     let lag=ac.len()-1
     let fast=x.len()-lag
+    plc_xcorr(x[..fast],x,mut ac)
     for k in 0..lag+1 {
-        let sum=plc_dot(x[..fast],x[k..k+fast])
         let tail=plc_dot(x[k+fast..],x[fast..x.len()-k])
-        ac[k]=sum+tail
+        ac[k]+=tail
     }
 }
 
