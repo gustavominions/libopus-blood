@@ -53,3 +53,20 @@ test "dynamic celt resolution flags" {
         }
     }
 }
+
+test "dynamic celt packet validation" {
+    if celt_mode_new(44100,480) is .Some(m) {
+        let d=celt_dynamic_decoder_new(m,2)
+        let k=CeltDynamicScratch {}
+        let left=[0.0f32;480]
+        let right=[0.0f32;480]
+        assert celt_dynamic_packet(mut d,m,mut k,[0x1bu8],480,mut left,mut right) is .None
+        assert celt_dynamic_packet(mut d,m,mut k,[0x1bu8,0x40],480,mut left,mut right) is .None
+        assert celt_dynamic_packet(mut d,m,mut k,[0x1bu8,0x40,255],480,mut left,mut right) is .None
+        assert celt_dynamic_packet(mut d,m,mut k,[0x18u8,0,0],1,mut left,mut right) is .None
+        d.signalling=false
+        assert celt_dynamic_packet(mut d,m,mut k,[],17,mut left,mut right) is .None
+        assert celt_dynamic_packet(mut d,m,mut k,[],480,mut left[..479],mut right) is .None
+        assert celt_dynamic_packet(mut d,m,mut k,[],480,mut left,mut right) is .Some(480)
+    } else { assert false }
+}
