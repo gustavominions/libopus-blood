@@ -31,3 +31,25 @@ test "dynamic celt mode and transform bounds" {
         for v in out { assert v==0.0 }
     } else { assert false }
 }
+
+test "dynamic celt resolution flags" {
+    for lm in 0..4u64 {
+        for transient in [false,true] {
+            for select in [false,true] {
+                for bytes in [2u64,32] {
+                    let tf=[0i32;25]
+                    for i in 0..25u64 { tf[i]=if (i*17+lm)%3==0 { 1 } else { 0 } }
+                    let enc=OpusRangeEnc.new(bytes)
+                    enc_write_tf(mut enc,0,25,transient,mut tf,lm,select)
+                    let rng=enc.s.rng
+                    enc.finish()
+                    let buf=enc.output()
+                    let dec=OpusRange.new(buf)
+                    let decoded=celt_read_tf_mode(mut dec,0,25,transient,lm)
+                    assert dec.rng==rng
+                    for i in 0..25u64 { assert decoded[i]==tf[i] }
+                }
+            }
+        }
+    }
+}

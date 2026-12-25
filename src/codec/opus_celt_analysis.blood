@@ -98,7 +98,7 @@ priv fn enc_transient(x: [f32], len: u64, chans: u64, allow_weak: bool, mut t: [
 
 /// Second look at the band energies: a jump against the previous frame also asks for short blocks.
 @overflow(wrap)
-priv fn enc_energy_jump(log: [f32; 42], old: [f32; 42], start: u64, end: u64, chans: u64) -> bool {
+priv fn enc_energy_jump(log: [f32; 42], old: [f32], start: u64, end: u64, chans: u64) -> bool {
     let spread = [0.0f32; 21]
     for i in start..end {
         let v = if chans == 1 { old[i] } else { std.f32.max(old[i], old[i + CELT_BANDS]) }
@@ -321,7 +321,7 @@ priv struct EncBoosts {
 priv fn enc_boosts(
     log: [f32; 42],
     log2: [f32; 42],
-    old: [f32; 42],
+    old: [f32],
     start: u64,
     end: u64,
     chans: u64,

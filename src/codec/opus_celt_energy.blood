@@ -18,6 +18,11 @@ priv fn celt_width(i: u64) -> i32 { (CELT_EBAND5MS[i + 1] - CELT_EBAND5MS[i]).to
 /// Coarse band energy. `lm` is the base-2 logarithm of the number of short blocks.
 @overflow(wrap)
 priv fn celt_coarse_energy(mut r: OpusRange, mut e: [f32; 42], start: u64, end: u64, intra: bool, chans: u64, lm: u64) {
+    celt_coarse_energy_mode(mut r,mut e,start,end,intra,chans,lm,CELT_BANDS)
+}
+
+@overflow(wrap)
+priv fn celt_coarse_energy_mode(mut r: OpusRange, mut e: [f32], start: u64, end: u64, intra: bool, chans: u64, lm: u64, stride: u64) {
     let model = lm * 84 + if intra { 42 } else { 0 }
     let coef: f32 = if intra { 0.0 } else { CELT_PRED_COEF[lm] }
     let beta: f32 = if intra { CELT_BETA_INTRA } else { CELT_BETA_COEF[lm] }
@@ -28,7 +33,7 @@ priv fn celt_coarse_energy(mut r: OpusRange, mut e: [f32; 42], start: u64, end: 
             let left = budget - r.tell()
             let qi: i32 = -1
             if left >= 15 {
-                let at = model + 2 * i
+                let at = model + 2 * std.num.min(i,20)
                 qi = r.laplace(CELT_E_PROB_MODEL[at].to_u32() << 7, CELT_E_PROB_MODEL[at + 1].to_u32() << 6)
             } else if left >= 2 {
                 let s = r.icdf(CELT_SMALL_ENERGY_ICDF, 0, 2)
@@ -37,7 +42,7 @@ priv fn celt_coarse_energy(mut r: OpusRange, mut e: [f32; 42], start: u64, end: 
                 qi = if r.bit_logp(1) { -1 } else { 0 }
             }
             let q = qi.to_f32()
-            let at = i + c * CELT_BANDS
+            let at = i + c * stride
             let old = if e[at] > -9.0 { e[at] } else { -9.0 }
             e[at] = coef * old + prev[c] + q
             prev[c] = prev[c] + q - beta * q
@@ -47,11 +52,16 @@ priv fn celt_coarse_energy(mut r: OpusRange, mut e: [f32; 42], start: u64, end: 
 
 @overflow(wrap)
 priv fn celt_fine_energy(mut r: OpusRange, mut e: [f32; 42], start: u64, end: u64, fine: [i32], chans: u64) {
+    celt_fine_energy_mode(mut r,mut e,start,end,fine,chans,CELT_BANDS)
+}
+
+@overflow(wrap)
+priv fn celt_fine_energy_mode(mut r: OpusRange, mut e: [f32], start: u64, end: u64, fine: [i32], chans: u64, stride: u64) {
     for i in start..end {
-        if fine[i] <= 0 { continue }
+        if fine[i] <= 0 || r.tell()+chans.to_i32()*fine[i]>(r.storage*8).to_i32() { continue }
         for c in 0..chans {
             let q = r.bits(fine[i].to_u32()).to_f32()
-            e[i + c * CELT_BANDS] += (q + 0.5) * (1i32 << (14 - fine[i])).to_f32() * (1.0 / 16384.0) - 0.5
+            e[i + c * stride] += (q + 0.5) * (1i32 << (14 - fine[i])).to_f32() * (1.0 / 16384.0) - 0.5
         }
     }
 }
@@ -59,6 +69,11 @@ priv fn celt_fine_energy(mut r: OpusRange, mut e: [f32; 42], start: u64, end: u6
 /// The last unspent bits go to energy refinement.
 @overflow(wrap)
 priv fn celt_final_energy(mut r: OpusRange, mut e: [f32; 42], start: u64, end: u64, a: CeltAlloc, bits: i32, chans: u64) {
+    celt_final_energy_mode(mut r,mut e,start,end,a,bits,chans,CELT_BANDS)
+}
+
+@overflow(wrap)
+priv fn celt_final_energy_mode(mut r: OpusRange, mut e: [f32], start: u64, end: u64, a: CeltAlloc, bits: i32, chans: u64, stride: u64) {
     let left = bits
     for prio in 0..2u64 {
         for i in start..end {
@@ -66,7 +81,7 @@ priv fn celt_final_energy(mut r: OpusRange, mut e: [f32; 42], start: u64, end: u
             if a.fine[i] >= 8 || a.late[i] != (prio == 1) { continue }
             for c in 0..chans {
                 let q = r.bits(1).to_f32()
-                e[i + c * CELT_BANDS] += (q - 0.5) * (1i32 << (13 - a.fine[i])).to_f32() * (1.0 / 16384.0)
+                e[i + c * stride] += (q - 0.5) * (1i32 << (13 - a.fine[i])).to_f32() * (1.0 / 16384.0)
                 left -= 1
             }
         }
@@ -76,7 +91,15 @@ priv fn celt_final_energy(mut r: OpusRange, mut e: [f32; 42], start: u64, end: u
 /// Time/frequency resolution change per band.
 @overflow(wrap)
 priv fn celt_read_tf(mut r: OpusRange, start: u64, end: u64, transient: bool, lm: u64) -> [i32; 21] {
-    let out = [0i32; 21]
+    let tf=celt_read_tf_mode(mut r,start,end,transient,lm)
+    let out=[0i32;21]
+    for i in 0..21u64 { out[i]=tf[i] }
+    out
+}
+
+@overflow(wrap)
+priv fn celt_read_tf_mode(mut r: OpusRange, start: u64, end: u64, transient: bool, lm: u64) -> [i32;25] {
+    let out=[0i32;25]
     let budget = (r.storage * 8).to_i32()
     let tell = r.tell()
     let logp: u32 = if transient { 2 } else { 4 }

@@ -260,16 +260,22 @@ priv fn celt_anti_collapse(
 /// Restores the energy of the band shapes.
 @overflow(wrap)
 priv fn celt_denormalise(x: [f32], mut freq: [f32], e: [f32], start: u64, end: u64, lm: u64, n: u64, silence: bool) {
+    celt_denormalise_mode(CELT_EBAND5MS,x,mut freq,e,start,end,lm,n,silence)
+}
+
+@overflow(wrap)
+priv fn celt_denormalise_mode(bands: [i16], x: [f32], mut freq: [f32], e: [f32],
+    start: u64, end: u64, lm: u64, n: u64, silence: bool) {
     if silence {
         opus_zero(mut freq[..n])
         return
     }
-    opus_zero(mut freq[..CELT_EBAND5MS[start].to_u64() << lm])
+    opus_zero(mut freq[..bands[start].to_u64() << lm])
     for i in start..end {
         let g = celt_exp2(std.f32.min(32.0, e[i] + CELT_EMEANS[i]))
-        for j in CELT_EBAND5MS[i].to_u64() << lm..CELT_EBAND5MS[i + 1].to_u64() << lm { freq[j] = x[j] * g }
+        for j in bands[i].to_u64() << lm..bands[i + 1].to_u64() << lm { freq[j] = x[j] * g }
     }
-    opus_zero(mut freq[CELT_EBAND5MS[end].to_u64() << lm..n])
+    opus_zero(mut freq[bands[end].to_u64() << lm..n])
 }
 
 /// Turns band shapes in `k.w` and energies into audio in the channel memory.

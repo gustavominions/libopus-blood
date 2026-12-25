@@ -135,3 +135,76 @@ priv fn celt_transform_backward(mode: CeltMode, mut k: CeltTransform, x: [f32], 
     }
     true
 }
+
+priv struct CeltSynthesisScratch {
+    transform: CeltTransform = CeltTransform {}
+    freq: [f32; 1024] = [0.0; 1024]
+    freq2: [f32; 1024] = [0.0; 1024]
+    block: [f32; 1024] = [0.0; 1024]
+}
+
+@overflow(wrap)
+priv fn celt_synthesis_mode(mode: CeltMode, mut k: CeltSynthesisScratch, x: [f32], energy: [f32],
+    start: u64, end: u64, coded: u64, channels: u64, transient: bool, lm: u64,
+    downsample: u64, silence: bool, mut out0: [f32], mut out1: [f32]) -> bool {
+    if lm>mode.max_lm || coded==0 || coded>2 || channels==0 || channels>2 || downsample==0 { return false }
+    let n=mode.short<<lm
+    let stride=mode.bands.len()-1
+    if start>=end || end>mode.effective || x.len()<n+(coded-1)*CELT_RIGHT || energy.len()<coded*stride { return false }
+    if out0.len()<n+mode.overlap/2 || (channels==2 && out1.len()<n+mode.overlap/2) { return false }
+    celt_denormalise_mode(mode.bands,x[..n],mut k.freq,energy[..stride],start,end,lm,n,silence)
+    if coded==2 {
+        celt_denormalise_mode(mode.bands,x[CELT_RIGHT..CELT_RIGHT+n],mut k.freq2,energy[stride..2*stride],start,end,lm,n,silence)
+        if channels==1 { for i in 0..n { k.freq[i]=0.5*k.freq[i]+0.5*k.freq2[i] } }
+    }
+    if downsample>1 {
+        opus_zero(mut k.freq[n/downsample..n])
+        if coded==2 { opus_zero(mut k.freq2[n/downsample..n]) }
+    }
+    let blocks:u64=if transient { 1u64<<lm } else { 1 }
+    let half=n/blocks
+    let sub_lm:u64=if transient { 0 } else { lm }
+    for c in 0..channels {
+        for b in 0..blocks {
+            for i in 0..half { k.block[i]=if c==0 || coded==1 { k.freq[b+i*blocks] } else { k.freq2[b+i*blocks] } }
+            let at=b*half
+            let last=at+half+mode.overlap/2
+            if c==0 {
+                if !celt_transform_backward(mode,mut k.transform,k.block[..half],sub_lm,mut out0[at..last]) { return false }
+            } else {
+                if !celt_transform_backward(mode,mut k.transform,k.block[..half],sub_lm,mut out1[at..last]) { return false }
+            }
+        }
+    }
+    true
+}
+
+@overflow(wrap)
+priv fn celt_preemphasis_mode(mode: CeltMode, pcm: [f32], mut out: [f32], mem: f32) -> f32 {
+    let c=mode.preemph
+    let m=mem
+    for i in 0..pcm.len() {
+        let x=32768.0*std.f32.max(-2.0,std.f32.min(2.0,pcm[i]))
+        if c[1]!=0.0 {
+            let t=c[2]*x
+            out[i]=t+m
+            m=c[1]*out[i]-c[0]*t
+        } else {
+            out[i]=x-m
+            m=c[0]*x
+        }
+    }
+    m
+}
+
+@overflow(wrap)
+priv fn celt_deemphasis_mode(mode: CeltMode, x: [f32], mut pcm: [f32], mem: f32) -> f32 {
+    let c=mode.preemph
+    let m=mem
+    for i in 0..x.len() {
+        let y=x[i]+1.0e-30+m
+        m=c[0]*y-c[1]*x[i]
+        pcm[i]=y*c[3]*(1.0/32768.0)
+    }
+    m
+}

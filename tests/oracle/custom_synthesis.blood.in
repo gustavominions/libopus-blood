@@ -1,0 +1,59 @@
+namespace opus
+
+@overflow(wrap)
+pub fn main() -> u8 needs { std.sys.Stdio } fails { std.sys.IoError } {
+    for rate in [8000u64,16000,22050,32000,44100,48000,64000,96000] {
+        for frame in [120u64,160,240,320,480,512,720,960,1024] {
+            if celt_mode_new(rate,frame) is .Some(m) {
+                for lm in 0..m.max_lm+1 {
+                    let n=m.short<<lm
+                    let stride=m.bands.len()-1
+                    for coded in [1u64,2] {
+                        for channels in [1u64,2] {
+                            let k=CeltSynthesisScratch {}
+                            let out0=[0.0f32;1536]
+                            let out1=[0.0f32;1536]
+                            let mem:f32=0.0
+                            let deemph:f32=0.0
+                            for trial in 0..2u64 {
+                                let transient=trial==1&&lm>0
+                                let short:u64=if transient { 1 } else { 0 }
+                                let down:u64=if trial==0 { 1 } else { 2 }
+                                let x=[0.0f32;2048]
+                                let energy=[0.0f32;50]
+                                for c in 0..coded {
+                                    for i in 0..n { x[c*CELT_RIGHT+i]=((i*37+c*19+trial*13)%127).to_f32()/64.0-1.0 }
+                                    for b in 0..stride { energy[c*stride+b]=((b*13+c*7)%29).to_f32()/8.0-7.0 }
+                                }
+                                if !celt_synthesis_mode(m,mut k,x,energy,0,m.effective,coded,channels,transient,lm,down,false,mut out0,mut out1) { return 1 }
+                                let pcm=[0.0f32;1024]
+                                let filtered=[0.0f32;1024]
+                                let restored=[0.0f32;1024]
+                                for i in 0..n { pcm[i]=((i*31+trial*17)%101).to_f32()/128.0-0.4 }
+                                mem=celt_preemphasis_mode(m,pcm[..n],mut filtered[..n],mem)
+                                deemph=celt_deemphasis_mode(m,filtered[..n],mut restored[..n],deemph)
+                                for i in 0..n { if (restored[i]-pcm[i]).abs()>0.00003 { return 2 } }
+                                std.sys.Stdio.write_out(std.bytes.of_str("$rate $frame $lm $coded $channels $trial $short $down\n"))?
+                                for c in 0..channels {
+                                    for i in 0..n+m.overlap/2 {
+                                        let v=if c==0 { out0[i] } else { out1[i] }
+                                        let q=(v*100000.0).to_i32()
+                                        std.sys.Stdio.write_out(std.bytes.of_str("$q "))?
+                                    }
+                                }
+                                for i in 0..n {
+                                    let q=(filtered[i]*16.0).to_i32()
+                                    std.sys.Stdio.write_out(std.bytes.of_str("$q "))?
+                                }
+                                std.sys.Stdio.write_out(std.bytes.of_str("\n"))?
+                                out0.copy_within(0,n,m.overlap/2)
+                                out1.copy_within(0,n,m.overlap/2)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    0
+}

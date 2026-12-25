@@ -13,22 +13,30 @@ priv fn celt_log2(x: f32) -> f32 {
 /// Amplitude of each band and its logarithm relative to the long-term mean.
 @overflow(wrap)
 priv fn enc_band_energies(freq: [f32], mut e: [f32], mut log: [f32; 42], end: u64, chans: u64, lm: u64, n: u64) {
+    enc_band_energies_mode(CELT_EBAND5MS,freq,mut e,mut log,end,end,chans,lm,n)
+}
+
+@overflow(wrap)
+priv fn enc_band_energies_mode(bands: [i16], freq: [f32], mut e: [f32], mut log: [f32],
+    effective: u64, end: u64, chans: u64, lm: u64, n: u64) {
+    let stride=bands.len()-1
     for c in 0..chans {
-        for i in 0..end {
-            let a = c * n + (CELT_EBAND5MS[i].to_u64() << lm)
-            let b = c * n + (CELT_EBAND5MS[i + 1].to_u64() << lm)
+        for i in 0..effective {
+            let a = c * n + (bands[i].to_u64() << lm)
+            let b = c * n + (bands[i + 1].to_u64() << lm)
             let v = (1.0e-27 + celt_energy(freq[a..b])).sqrt()
-            e[c * CELT_BANDS + i] = v
-            log[c * CELT_BANDS + i] = celt_log2(v) - CELT_EMEANS[i]
+            e[c * stride + i] = v
+            log[c * stride + i] = celt_log2(v) - CELT_EMEANS[i]
         }
+        for i in effective..end { log[c*stride+i] = -14.0 }
     }
 }
 
 /// Frame-to-frame prediction state of the energies.
 priv struct EncEnergy {
-    old: [f32; 42] = [0.0; 42]
+    old: [f32; 50] = [0.0; 50]
     /// What quantization left over; the last bits and the next frame use it.
-    error: [f32; 42] = [0.0; 42]
+    error: [f32; 50] = [0.0; 50]
 }
 
 /// Settings of one coarse energy pass.
@@ -42,11 +50,13 @@ priv struct EncCoarse {
     /// How much quieter a band may become in one frame.
     decay: f32
     lfe: bool = false
+    stride: u64 = 21
+    effective: u64 = 21
 }
 
 /// Writes coarse energies and returns how far the coded values had to move from the best ones.
 @overflow(wrap)
-priv fn enc_coarse_pass(mut r: OpusRangeEnc, log: [f32; 42], mut s: EncEnergy, p: EncCoarse, intra: bool) -> i32 {
+priv fn enc_coarse_pass(mut r: OpusRangeEnc, log: [f32], mut s: EncEnergy, p: EncCoarse, intra: bool) -> i32 {
     let bad: i32 = 0
     let prev = [0.0f32; 2]
     if r.tell() + 3 <= p.budget { r.bit_logp(intra, 3) }
@@ -55,7 +65,7 @@ priv fn enc_coarse_pass(mut r: OpusRangeEnc, log: [f32; 42], mut s: EncEnergy, p
     let model = p.lm * 84 + if intra { 42 } else { 0 }
     for i in p.start..p.end {
         for c in 0..p.chans {
-            let at = i + c * CELT_BANDS
+            let at = i + c * p.stride
             let x = log[at]
             let old = std.f32.max(-9.0, s.old[at])
             let f = x - coef * old - prev[c]
@@ -71,7 +81,7 @@ priv fn enc_coarse_pass(mut r: OpusRangeEnc, log: [f32; 42], mut s: EncEnergy, p
             }
             if p.lfe && i >= 2 { qi = fix_min(qi, 0) }
             if left >= 15 {
-                let m = model + 2 * i
+                let m = model + 2 * std.num.min(i,20)
                 qi = r.laplace(qi, CELT_E_PROB_MODEL[m].to_u32() << 7, CELT_E_PROB_MODEL[m + 1].to_u32() << 6)
             } else if left >= 2 {
                 qi = fix_max(-1, fix_min(qi, 1))
@@ -97,7 +107,7 @@ priv fn enc_coarse_pass(mut r: OpusRangeEnc, log: [f32; 42], mut s: EncEnergy, p
 @overflow(wrap)
 priv fn enc_coarse_energy(
     mut r: OpusRangeEnc,
-    log: [f32; 42],
+    log: [f32],
     mut s: EncEnergy,
     p: EncCoarse,
     mut delayed: f32,
@@ -114,8 +124,8 @@ priv fn enc_coarse_energy(
     let bias = (p.budget.to_f32() * delayed * loss.to_f32() / (ch * 512).to_f32()).to_i32()
     let fresh: f32 = 0.0
     for c in 0..p.chans {
-        for i in p.start..p.end {
-            let d = log[c * CELT_BANDS + i] - s.old[c * CELT_BANDS + i]
+        for i in p.start..std.num.min(p.end,p.effective) {
+            let d = log[c * p.stride + i] - s.old[c * p.stride + i]
             fresh += d * d
         }
     }
@@ -150,11 +160,16 @@ priv fn enc_coarse_energy(
 
 @overflow(wrap)
 priv fn enc_fine_energy(mut r: OpusRangeEnc, mut s: EncEnergy, start: u64, end: u64, fine: [i32], chans: u64) {
+    enc_fine_energy_mode(mut r,mut s,start,end,fine,chans,CELT_BANDS)
+}
+
+@overflow(wrap)
+priv fn enc_fine_energy_mode(mut r: OpusRangeEnc, mut s: EncEnergy, start: u64, end: u64, fine: [i32], chans: u64, stride: u64) {
     for i in start..end {
-        if fine[i] <= 0 { continue }
+        if fine[i] <= 0 || r.tell()+chans.to_i32()*fine[i]>(r.s.storage*8).to_i32() { continue }
         let steps = 1i32 << fine[i]
         for c in 0..chans {
-            let at = i + c * CELT_BANDS
+            let at = i + c * stride
             let q = fix_max(0, fix_min(steps - 1, ((s.error[at] + 0.5) * steps.to_f32()).floor().to_i32()))
             r.bits(q.to_u32(), fine[i].to_u32())
             let off = (q.to_f32() + 0.5) * (1i32 << (14 - fine[i])).to_f32() * (1.0 / 16384.0) - 0.5
@@ -167,13 +182,18 @@ priv fn enc_fine_energy(mut r: OpusRangeEnc, mut s: EncEnergy, start: u64, end: 
 /// The last unspent bits go to energy refinement.
 @overflow(wrap)
 priv fn enc_final_energy(mut r: OpusRangeEnc, mut s: EncEnergy, start: u64, end: u64, a: CeltAlloc, bits: i32, chans: u64) {
+    enc_final_energy_mode(mut r,mut s,start,end,a,bits,chans,CELT_BANDS)
+}
+
+@overflow(wrap)
+priv fn enc_final_energy_mode(mut r: OpusRangeEnc, mut s: EncEnergy, start: u64, end: u64, a: CeltAlloc, bits: i32, chans: u64, stride: u64) {
     let left = bits
     for prio in 0..2u64 {
         for i in start..end {
             if left < chans.to_i32() { return }
             if a.fine[i] >= 8 || a.late[i] != (prio == 1) { continue }
             for c in 0..chans {
-                let at = i + c * CELT_BANDS
+                let at = i + c * stride
                 let up = s.error[at] >= 0.0
                 r.bits(if up { 1 } else { 0 }, 1)
                 let off = (if up { 0.5f32 } else { -0.5f32 }) * (1i32 << (13 - a.fine[i])).to_f32() * (1.0 / 16384.0)
@@ -187,7 +207,7 @@ priv fn enc_final_energy(mut r: OpusRangeEnc, mut s: EncEnergy, start: u64, end:
 
 /// Writes the resolution flags; `tf` turns from flags into resolution changes.
 @overflow(wrap)
-priv fn enc_write_tf(mut r: OpusRangeEnc, start: u64, end: u64, transient: bool, mut tf: [i32; 21], lm: u64, select: bool) {
+priv fn enc_write_tf(mut r: OpusRangeEnc, start: u64, end: u64, transient: bool, mut tf: [i32], lm: u64, select: bool) {
     let budget = (r.s.storage * 8).to_i32()
     let tell = r.tell()
     let logp: u32 = if transient { 2 } else { 4 }
