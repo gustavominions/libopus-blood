@@ -12,8 +12,9 @@ trap 'rm -rf "$tmp"' EXIT HUP INT TERM
 mkdir "$tmp/opus"
 git -C "$opus" archive HEAD | tar -x -C "$tmp/opus"
 opus="$tmp/opus"
+if [ -n "${FLOAT:-}" ]; then sed -i 's/ -DDISABLE_FLOAT_API//; /SILK_SOURCES += $(SILK_SOURCES_FIXED)/a OPUS_SOURCES += $(OPUS_SOURCES_FLOAT)' "$opus/Makefile.unix"; fi
 make -s -C "$opus" -f Makefile.unix -j"${JOBS:-4}" FIXED_POINT=1 CDEFINES="ENABLE_OPUS_CUSTOM_API CUSTOM_MODES ${RES24:+ENABLE_RES24}" libopus.a
-cc -O2 ${RES24:+-DENABLE_RES24} ${INPUT16:+-DORACLE_INPUT16} -DFIXED_POINT -DDISABLE_FLOAT_API -DOPUS_BUILD -DUSE_ALLOCA -DENABLE_OPUS_CUSTOM_API -DCUSTOM_MODES -I"$opus/include" -I"$opus/celt" -I"$opus/silk" -I"$opus/silk/fixed" -I"$opus/src" "$test_dir/fixed_multi_encode.c" "$opus/libopus.a" -lm -o "$tmp/modes"
+cc -O2 ${RES24:+-DENABLE_RES24} ${INPUT16:+-DORACLE_INPUT16} -DFIXED_POINT ${FLOAT:+-DORACLE_FLOAT} -DOPUS_BUILD -DUSE_ALLOCA -DENABLE_OPUS_CUSTOM_API -DCUSTOM_MODES -I"$opus/include" -I"$opus/celt" -I"$opus/silk" -I"$opus/silk/fixed" -I"$opus/src" "$test_dir/fixed_multi_encode.c" "$opus/libopus.a" -lm -o "$tmp/modes"
 mkdir -p "$tmp/blood"
 cp "$root/package.blood" "$tmp/blood/"
 cp -R "$root/src" "$tmp/blood/"
@@ -22,6 +23,7 @@ if [ -n "${RES24:-}" ]; then
     sed -i 's/ORACLE_RES24:bool=false/ORACLE_RES24:bool=true/' "$tmp/blood/main.blood"
     if [ -z "${INPUT16:-}" ]; then sed -i 's/ORACLE_INPUT24:bool=false/ORACLE_INPUT24:bool=true/' "$tmp/blood/main.blood"; fi
 fi
+if [ -n "${FLOAT:-}" ]; then sed -i 's/ORACLE_FLOAT:bool=false/ORACLE_FLOAT:bool=true/' "$tmp/blood/main.blood"; fi
 cd "$tmp/blood"
 blood run --release opus.main > "$tmp/values"
 "$tmp/modes" < "$tmp/values"

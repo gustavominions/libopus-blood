@@ -78,6 +78,19 @@ pub fn OpusFixedDecoder.decode_fec24(mut d:OpusFixedDecoder,mut k:OpusFixedScrat
     .Some(got)
 }
 
+pub fn OpusFixedDecoder.decode_fec_float(mut d:OpusFixedDecoder,mut k:OpusFixedScratch,packet:[u8],samples:u64,mut pcm:[f32]) -> Option<u64> {
+    if samples==0||samples>OPUS_MAX_SAMPLES*d.scale/d.downsample||samples%(120*d.scale/d.downsample)!=0||pcm.len()<samples*d.channels {return .None}
+    let got=if packet.is_empty() {opus_fixed_conceal_packet(mut d,mut k,samples);samples}
+        else {let p=opus_parse_packet(packet)?;opus_fixed_decode_fec_packet(mut d,mut k,packet,p,samples)?}
+    for i in 0..got*d.channels {pcm[i]=opus_fixed_res24(k.pcm[i],d.res24).to_f32()/8388608.0}
+    .Some(got)
+}
+
+pub fn OpusFixedDecoder.conceal_float(mut d:OpusFixedDecoder,mut k:OpusFixedScratch,samples:u64,mut pcm:[f32]) -> u64 {
+    let unit=120*d.scale/d.downsample
+    match d.decode_fec_float(mut k,[],samples/unit*unit,mut pcm) {.Some(n)=>n,_=>0}
+}
+
 pub fn OpusFixedMultiDecoder.new_res24(rate:u64,channels:u64,streams:u64,coupled:u64,mapping:[u8]) -> Option<OpusFixedMultiDecoder> {
     let d=OpusFixedMultiDecoder.new_rate(rate,channels,streams,coupled,mapping)?
     for i in 0..d.streams {d.decoders[i].res24=true}
@@ -115,6 +128,28 @@ pub fn OpusFixedMultiDecoder.decode_fec24(mut d:OpusFixedMultiDecoder,packet:[u8
 pub fn OpusFixedMultiDecoder.conceal24(mut d:OpusFixedMultiDecoder,samples:u64,mut pcm:[i32]) -> u64 {
     let unit=120*d.scale/d.downsample
     match d.decode_fec24([],samples/unit*unit,mut pcm) {.Some(n)=>n,_=>0}
+}
+
+priv fn opus_fixed_multi_write_float(d:OpusFixedMultiDecoder,n:u64,mut pcm:[f32]) {
+    for c in 0..d.channels {for i in 0..n {pcm[i*d.channels+c]=opus_fixed_multi_sample24(d,d.mapping[c].to_u64(),i).to_f32()/8388608.0}}
+}
+
+pub fn OpusFixedMultiDecoder.decode_float(mut d:OpusFixedMultiDecoder,packet:[u8],mut pcm:[f32]) -> Option<u64> {
+    let n=opus_fixed_multi_run(mut d,packet,pcm.len()/d.channels,0)?
+    opus_fixed_multi_write_float(d,n,mut pcm)
+    .Some(n)
+}
+
+pub fn OpusFixedMultiDecoder.decode_fec_float(mut d:OpusFixedMultiDecoder,packet:[u8],samples:u64,mut pcm:[f32]) -> Option<u64> {
+    if samples==0||samples>pcm.len()/d.channels {return .None}
+    let n=opus_fixed_multi_run(mut d,packet,samples,samples)?
+    opus_fixed_multi_write_float(d,n,mut pcm)
+    .Some(n)
+}
+
+pub fn OpusFixedMultiDecoder.conceal_float(mut d:OpusFixedMultiDecoder,samples:u64,mut pcm:[f32]) -> u64 {
+    let unit=120*d.scale/d.downsample
+    match d.decode_fec_float([],samples/unit*unit,mut pcm) {.Some(n)=>n,_=>0}
 }
 
 pub fn OpusFixedProjectionDecoder.new_res24(rate:u64,channels:u64,streams:u64,coupled:u64,demixing:[u8]) -> Option<OpusFixedProjectionDecoder> {
@@ -158,6 +193,36 @@ pub fn OpusFixedProjectionDecoder.decode_fec24(mut d:OpusFixedProjectionDecoder,
 pub fn OpusFixedProjectionDecoder.conceal24(mut d:OpusFixedProjectionDecoder,samples:u64,mut pcm:[i32]) -> u64 {
     let unit=120*d.decoder.scale/d.decoder.downsample
     match d.decode_fec24([],samples/unit*unit,mut pcm) {.Some(n)=>n,_=>0}
+}
+
+priv fn fixed_project_write_float(d:OpusFixedProjectionDecoder,n:u64,mut pcm:[f32]) {
+    let rows=d.matrix.rows
+    for i in 0..rows*n {pcm[i]=0.0}
+    for col in 0..rows {
+        let coeff=d.matrix.data[col*rows..(col+1)*rows]
+        for i in 0..n {
+            let x=opus_fixed_multi_sample24(d.decoder,col,i).to_f32()/8388608.0
+            for row in 0..rows {pcm[i*rows+row]+=coeff[row].to_f32()/32768.0*x}
+        }
+    }
+}
+
+pub fn OpusFixedProjectionDecoder.decode_float(mut d:OpusFixedProjectionDecoder,packet:[u8],mut pcm:[f32]) -> Option<u64> {
+    let n=opus_fixed_multi_run(mut d.decoder,packet,pcm.len()/d.matrix.rows,0)?
+    fixed_project_write_float(d,n,mut pcm)
+    .Some(n)
+}
+
+pub fn OpusFixedProjectionDecoder.decode_fec_float(mut d:OpusFixedProjectionDecoder,packet:[u8],samples:u64,mut pcm:[f32]) -> Option<u64> {
+    if samples==0||samples>pcm.len()/d.matrix.rows {return .None}
+    let n=opus_fixed_multi_run(mut d.decoder,packet,samples,samples)?
+    fixed_project_write_float(d,n,mut pcm)
+    .Some(n)
+}
+
+pub fn OpusFixedProjectionDecoder.conceal_float(mut d:OpusFixedProjectionDecoder,samples:u64,mut pcm:[f32]) -> u64 {
+    let unit=120*d.decoder.scale/d.decoder.downsample
+    match d.decode_fec_float([],samples/unit*unit,mut pcm) {.Some(n)=>n,_=>0}
 }
 
 @overflow(wrap)

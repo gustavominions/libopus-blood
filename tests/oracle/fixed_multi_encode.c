@@ -45,7 +45,12 @@ int main(void)
         int16_t *pcm=malloc(len*ch*sizeof(*pcm));
         unsigned char *bytes=malloc(65004);
         for(int i=0;i<len*ch;i++)pcm[i]=((int32_t)(next(&seed)&65535)-32768)>>(trial%7);
-        #if defined(ENABLE_RES24)&&!defined(ORACLE_INPUT16)
+        #if defined(ORACLE_FLOAT)
+        float *res=malloc(len*ch*sizeof(*res));
+        for(int i=0;i<len*ch;i++)res[i]=((int32_t)pcm[i]*256+(i*137+trial*19)%256)/8388608.f;
+        int n=p?opus_projection_encode_float(p,res,len,bytes,65004):opus_multistream_encode_float(e,res,len,bytes,65004);
+        free(res);
+#elif defined(ENABLE_RES24)&&!defined(ORACLE_INPUT16)
         int32_t *res=malloc(len*ch*sizeof(*res));
         for(int i=0;i<len*ch;i++)res[i]=(int32_t)pcm[i]*256+(i*137+trial*19)%256;
         int n=p?opus_projection_encode24(p,res,len,bytes,65004):opus_multistream_encode24(e,res,len,bytes,65004);

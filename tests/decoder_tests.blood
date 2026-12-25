@@ -256,3 +256,28 @@ test "ignore extensions control survives stream reset" {
         assert p.ignore_extensions()
     } else {assert false}
 }
+
+test "fixed float decoder concealment and stream controls" {
+    if OpusFixedDecoder.new_res24(48000,1) is .Some(d) {
+        let k=OpusFixedScratch.new()
+        let pcm=[1.0f32;960]
+        assert d.conceal_float(mut k,960,mut pcm)==960
+        for v in pcm {assert v==0.0}
+    } else {assert false}
+    if OpusFixedMultiDecoder.new_res24(48000,2,2,0,[0u8,1]) is .Some(m) {
+        m.set_ignore_extensions(true)
+        m.reset()
+        assert m.ignore_extensions()
+        let pcm=[1.0f32;1920]
+        assert m.conceal_float(960,mut pcm)==960
+        for v in pcm {assert v==0.0}
+    } else {assert false}
+    if OpusFixedProjectionDecoder.new_extended_res24(48000,4) is .Some(p) {
+        p.set_ignore_extensions(true)
+        p.reset()
+        assert p.ignore_extensions()
+        let pcm=[1.0f32;3840]
+        assert p.conceal_float(960,mut pcm)==960
+        for v in pcm {assert v==0.0}
+    } else {assert false}
+}

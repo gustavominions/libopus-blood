@@ -1,6 +1,7 @@
 namespace opus
 priv const ORACLE_RES24:bool=false
 priv const ORACLE_INPUT24:bool=false
+priv const ORACLE_FLOAT:bool=false
 
 priv fn oracle_projection(rate:u64,ch:u64) -> Option<OpusFixedProjectionEncoder> {
     if ORACLE_RES24 {OpusFixedProjectionEncoder.new_res24(rate,ch,.Audio)} else {OpusFixedProjectionEncoder.new(rate,ch,.Audio)}
@@ -19,6 +20,12 @@ priv fn oracle_input24(pcm:[i16],trial:u64) -> Vec<i32> {
     let res=Vec.filled(pcm.len(),0i32)
     for i in 0..pcm.len() {res[i]=pcm[i].to_i32()*256+((i*137+trial*19)%256).to_i32()}
     res
+}
+@overflow(wrap)
+priv fn oracle_float(pcm:[i16],trial:u64) -> Vec<f32> {
+    let x=Vec.filled(pcm.len(),0.0f32)
+    for i in 0..pcm.len() {x[i]=(pcm[i].to_i32()*256+((i*137+trial*19)%256).to_i32()).to_f32()/8388608.0}
+    x
 }
 @overflow(wrap)
 priv fn fixed_multi_enc_digest(x:[u8]) -> u64 {
@@ -45,7 +52,7 @@ pub fn main() -> u8 needs {std.sys.Stdio} fails {std.sys.IoError} {
                         for trial in 0..3u64 {
                             let seed:u32=0x78a5b431+trial.to_u32()
                             for i in 0..pcm.len() {seed=celt_rand(seed);pcm[i]=(((seed&65535).to_i32()-32768)>>(trial%7).to_i32()).to_i16()}
-                            let out=match if ORACLE_INPUT24 {e.encode24(oracle_input24(pcm,trial))} else {e.encode(pcm)} {.Some(v)=>v,_=>return 3}
+                            let out=match if ORACLE_FLOAT {e.encode_float(oracle_float(pcm,trial))} else if ORACLE_INPUT24 {e.encode24(oracle_input24(pcm,trial))} else {e.encode(pcm)} {.Some(v)=>v,_=>return 3}
                             let range=e.final_range()
                             let h=fixed_multi_enc_digest(out)
                             std.sys.Stdio.write_out(std.bytes.of_str("$rate $ch $family $ms $cbr $bps $trial $range $h\n"))?
@@ -56,7 +63,7 @@ pub fn main() -> u8 needs {std.sys.Stdio} fails {std.sys.IoError} {
                         for trial in 0..3u64 {
                             let seed:u32=0x78a5b431+trial.to_u32()
                             for i in 0..pcm.len() {seed=celt_rand(seed);pcm[i]=(((seed&65535).to_i32()-32768)>>(trial%7).to_i32()).to_i16()}
-                            let out=match if ORACLE_INPUT24 {e.encode24(oracle_input24(pcm,trial))} else {e.encode(pcm)} {.Some(v)=>v,_=>return 5}
+                            let out=match if ORACLE_FLOAT {e.encode_float(oracle_float(pcm,trial))} else if ORACLE_INPUT24 {e.encode24(oracle_input24(pcm,trial))} else {e.encode(pcm)} {.Some(v)=>v,_=>return 5}
                             let range=e.final_range()
                             let h=fixed_multi_enc_digest(out)
                             std.sys.Stdio.write_out(std.bytes.of_str("$rate $ch $family $ms $cbr $bps $trial $range $h\n"))?

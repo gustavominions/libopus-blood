@@ -43,6 +43,9 @@ pub fn OpusFixedProjectionDecoder.set_complexity(mut d: OpusFixedProjectionDecod
 pub fn OpusFixedProjectionDecoder.phase_inversion_disabled(d: OpusFixedProjectionDecoder) -> bool { d.decoder.phase_inversion_disabled() }
 pub fn OpusFixedProjectionDecoder.set_phase_inversion_disabled(mut d: OpusFixedProjectionDecoder, disabled: bool) { d.decoder.set_phase_inversion_disabled(disabled) }
 
+pub fn OpusFixedProjectionDecoder.set_ignore_extensions(mut d:OpusFixedProjectionDecoder,v:bool) {d.decoder.set_ignore_extensions(v)}
+pub fn OpusFixedProjectionDecoder.ignore_extensions(d:OpusFixedProjectionDecoder) -> bool {d.decoder.ignore_extensions()}
+
 pub fn OpusFixedProjectionDecoder.decode(mut d: OpusFixedProjectionDecoder, packet: [u8], mut pcm: [i16]) -> Option<u64> {
     let n = opus_fixed_multi_run(mut d.decoder, packet, pcm.len() / d.matrix.rows, 0)?
     fixed_project_write(d, n, mut pcm)
@@ -141,5 +144,10 @@ pub fn OpusFixedProjectionEncoder.new_extended_res24(rate:u64,channels:u64,appli
 }
 
 pub fn OpusFixedProjectionEncoder.encode24(mut e:OpusFixedProjectionEncoder,pcm:[i32]) -> Option<Vec<u8>> {
-    fixed_multi_encode_input(mut e.multistream,[],pcm,e.matrix,e.dimension)
+    fixed_multi_encode_input(mut e.multistream,[],pcm,[],e.matrix,e.dimension)
+}
+
+
+pub fn OpusFixedProjectionEncoder.encode_float(mut e:OpusFixedProjectionEncoder,pcm:[f32]) -> Option<Vec<u8>> {
+    fixed_multi_encode_input(mut e.multistream,[],[],pcm,e.matrix,e.dimension)
 }

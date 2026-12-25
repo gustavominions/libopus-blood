@@ -2,6 +2,7 @@
 #include <inttypes.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include <string.h>
 #include "opus_multistream.h"
 #include "opus_projection.h"
 
@@ -27,10 +28,39 @@ typedef int16_t output_sample;
 #define BLOOD_FEC "decode_fec"
 #define BLOOD_DIGEST "fixed_opus_digest"
 #endif
-static uint64_t digest(const output_sample *pcm,int n)
+#ifdef ORACLE_FLOAT
+#undef DECODE_MULTI
+#undef DECODE_PROJ
+#undef BLOOD_TYPE
+#undef BLOOD_CONCEAL
+#undef BLOOD_DECODE
+#undef BLOOD_FEC
+#undef BLOOD_DIGEST
+#define DECODE_MULTI opus_multistream_decode_float
+#define DECODE_PROJ opus_projection_decode_float
+#define BLOOD_TYPE "f32"
+#define BLOOD_CONCEAL "conceal_float"
+#define BLOOD_DECODE "decode_float"
+#define BLOOD_FEC "decode_fec_float"
+#define BLOOD_DIGEST "fixed_opus_digest_float"
+#endif
+#ifdef ORACLE_FLOAT
+typedef float oracle_output;
+#else
+typedef output_sample oracle_output;
+#endif
+static uint64_t digest(const oracle_output *pcm,int n)
 {
     uint64_t h=UINT64_C(14695981039346656037);
-    for(int i=0;i<n;i++)h=(h^(uint32_t)(int32_t)pcm[i])*UINT64_C(1099511628211);
+    for(int i=0;i<n;i++){
+#ifdef ORACLE_FLOAT
+        uint32_t v;
+        memcpy(&v,pcm+i,sizeof(v));
+#else
+        uint32_t v=(uint32_t)(int32_t)pcm[i];
+#endif
+        h=(h^v)*UINT64_C(1099511628211);
+    }
     return h;
 }
 static void bytes(const unsigned char *x,int n)
@@ -78,7 +108,7 @@ static void emit(int rate,int channels,int family,int ms,int fec,int projection)
     int n=rate*ms/1000;
     int16_t *pcm=calloc(n*channels,sizeof(*pcm));
     unsigned char *packet=malloc(65004);
-    output_sample *out=calloc(n*channels,sizeof(*out));
+    oracle_output *out=calloc(n*channels,sizeof(*out));
     printf("test \"native fixed multi %d %d %d %d %d %d\" {\n",rate,channels,family,ms,fec,projection);
     printf("    let d=match %s." BLOOD_NEW "(%d,%d,%d,%d,",projection?"OpusFixedProjectionDecoder":"OpusFixedMultiDecoder",rate,channels,streams,coupled);
     bytes(projection?matrix:mapping,projection?matrix_size:channels);
