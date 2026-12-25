@@ -1,0 +1,52 @@
+namespace opus
+
+@overflow(wrap)
+priv fn silk_fixed_gains_digest(x:[i32],h0:u64) -> u64 {
+    let h=h0
+    for v in x {h=(h^v.to_u32().to_u64())*1099511628211}
+    h
+}
+
+@overflow(wrap)
+pub fn main() -> u8 needs {std.sys.Stdio} fails {std.sys.IoError} {
+    for sub in [40u64,60,80] {
+        for parts in [2u64,4] {
+            for order in [10u64,16] {
+                let prev:i32=10
+                for trial in 0..64u64 {
+                    let seed:u32=0x123789ab+trial.to_u32()
+                    let x=[0i16;384]
+                    let a0=[0i16;16]
+                    let a1=[0i16;16]
+                    let g=[0i32;4]
+                    let inv=[0i32;4]
+                    for i in 0..parts*(sub+order) {
+                        seed=celt_rand(seed)
+                        x[i]=(((seed&65535).to_i32()-32768)>>(trial%9).to_i32()).to_i16()
+                    }
+                    for i in 0..order {
+                        seed=celt_rand(seed);a0[i]=(((seed&65535).to_i32()-32768)>>7).to_i16()
+                        seed=celt_rand(seed);a1[i]=(((seed&65535).to_i32()-32768)>>7).to_i16()
+                    }
+                    for i in 0..parts {
+                        seed=celt_rand(seed);g[i]=65536+(seed&0xfffff).to_i32()*4
+                        seed=celt_rand(seed);inv[i]=32768+(seed&0xffff).to_i32()
+                    }
+                    let r=silk_fixed_residual_energy(x,a0,a1,inv,sub,parts,order)
+                    let params=SilkFixedGainConfig {sub,parts,signal:(trial%3).to_i32(),offset:(trial%2).to_i32(),snr:1800+(trial%20).to_i32()*128,
+                        ltp_gain:(trial%17).to_i32()*128,tilt:((trial%17).to_i32()-8)*3000,states:1+(trial%4).to_i32(),
+                        activity:(trial%16).to_i32()*16,input_quality:(trial%11).to_i32()*1400,coding_quality:(trial%9).to_i32()*1800,conditional:trial%3!=0}
+                    let a=silk_fixed_process_gains(mut g,r,mut prev,params)
+                    let h=silk_fixed_gains_digest(r.energy,14695981039346656037)
+                    h=silk_fixed_gains_digest(r.q,h)
+                    h=silk_fixed_gains_digest(a.unquant,h)
+                    h=silk_fixed_gains_digest(g,h)
+                    h=silk_fixed_gains_digest(a.indices,h)
+                    h=silk_fixed_gains_digest([a.prev,a.offset,a.lambda,prev],h)
+                    std.sys.Stdio.write_out(std.bytes.of_str("$sub $parts $order $trial $h\n"))?
+                }
+            }
+        }
+    }
+    0
+}

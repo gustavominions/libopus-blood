@@ -1,0 +1,87 @@
+// Copyright (c) 2006-2011, Skype Limited.
+// See LICENSE.
+namespace opus
+
+priv struct SilkFixedResidual {
+    energy:[i32;4]=[0;4]
+    q:[i32;4]=[0;4]
+}
+
+@overflow(wrap)
+priv fn silk_fixed_residual_energy(x:[i16],a0:[i16],a1:[i16],gains:[i32;4],sub:u64,parts:u64,order:u64) -> SilkFixedResidual {
+    let out=SilkFixedResidual {}
+    let offset=order+sub
+    let res=[0i16;192]
+    for i in 0..parts/2 {
+        let at=i*2*offset
+        let a=if i==0 {a0[..order]} else {a1[..order]}
+        silk_fixed_lpc_filter(x[at..at+2*offset],a,mut res[..2*offset])
+        for j in 0..2u64 {
+            let pos=j*offset+order
+            let (e,shift)=fix_energy(res[pos..pos+sub])
+            out.energy[2*i+j]=e
+            out.q[2*i+j]=-shift
+        }
+    }
+    for i in 0..parts {
+        let lz1=fix_clz(out.energy[i])-1
+        let lz2=fix_clz(gains[i])-1
+        let g=gains[i]<<lz2
+        let g2=fix_mmul(g,g)
+        out.energy[i]=fix_mmul(g2,out.energy[i]<<lz1)
+        out.q[i]+=lz1+2*lz2-64
+    }
+    out
+}
+
+@derive(Copy)
+priv struct SilkFixedGainConfig {
+    sub:u64
+    parts:u64
+    signal:i32
+    offset:i32
+    snr:i32
+    ltp_gain:i32
+    tilt:i32
+    states:i32
+    activity:i32
+    input_quality:i32
+    coding_quality:i32
+    conditional:bool
+}
+
+priv struct SilkFixedGainResult {
+    unquant:[i32;4]
+    indices:[i32;4]
+    prev:i32
+    offset:i32
+    lambda:i32
+}
+
+@overflow(wrap)
+priv fn silk_fixed_process_gains(mut gains:[i32;4],res:SilkFixedResidual,mut prev:i32,p:SilkFixedGainConfig) -> SilkFixedGainResult {
+    if p.signal==2 {
+        let s=-fix_sigmoid(fix_round(p.ltp_gain-1536,4))
+        for i in 0..p.parts {gains[i]=fix_mlawb(gains[i],gains[i],s)}
+    }
+    let inv=fix_log2lin(fix_mulwb(8894-p.snr,21627))/p.sub.to_i32()
+    for i in 0..p.parts {
+        let part=fix_mulww(res.energy[i],inv)
+        let q=res.q[i]
+        if q>0 {part=fix_round(part,q)}
+        else if part>=2147483647>>-q {part=2147483647}
+        else {part<<=-q}
+        let g=gains[i]
+        let square=fix_add_sat(part,fix_mmul(g,g))
+        gains[i]=if square<32767 {fix_shl_sat(fix_min(fix_sqrt((part<<16)+fix_mulww(g,g)),2147483647>>8),8)}
+            else {fix_shl_sat(fix_min(fix_sqrt(square),32767),16)}
+    }
+    let unquant=gains
+    let before=prev
+    let indices=senc_quantize_gains(mut gains,mut prev,p.conditional,p.parts)
+    let offset=p.offset
+    if p.signal==2 {offset=if p.ltp_gain+(p.tilt>>8)>128 {0} else {1}}
+    let quant=SILK_QUANTIZATION_OFFSETS_Q10[((p.signal>>1)*2+offset).to_u64()].to_i32()
+    let lambda=1229-50*p.states+fix_mulwb(-52428,p.activity)+fix_mulwb(-409,p.input_quality)+fix_mulwb(-818,p.coding_quality)+fix_mulwb(52429,quant)
+    SilkFixedGainResult {unquant,indices,prev:before,offset,lambda}
+}

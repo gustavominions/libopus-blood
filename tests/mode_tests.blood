@@ -392,3 +392,20 @@ test "fixed silk lpc and pitch analysis" {
     assert p.pitch.voiced
     assert p.pitch.lag[0]>0
 }
+
+test "fixed silk residual energy and gains" {
+    let x=[0i16;384]
+    for i in 0..384u64 {x[i]=(((i*137)%1009).to_i32()-504).to_i16()}
+    let a=[0i16;16]
+    let inv=[65536i32;4]
+    let res=silk_fixed_residual_energy(x,a,a,inv,80,4,16)
+    for i in 0..4u64 {assert res.energy[i]>0}
+    let g=[131072i32;4]
+    let prev:i32=10
+    let p=SilkFixedGainConfig {sub:80,parts:4,signal:1,offset:0,snr:3000,ltp_gain:0,tilt:0,states:2,activity:128,input_quality:8192,coding_quality:8192,conditional:false}
+    let r=silk_fixed_process_gains(mut g,res,mut prev,p)
+    assert r.prev==10
+    assert r.lambda>0 && r.lambda<2048
+    assert prev>=0 && prev<64
+    for i in 0..4u64 {assert g[i]>0}
+}
