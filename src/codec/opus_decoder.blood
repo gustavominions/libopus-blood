@@ -1,4 +1,4 @@
-/// Opus decoder: packet in, 48 kHz i16 out. RFC 6716 with the RFC 8251 fixes, port of libopus 1.5.2.
+/// Opus decoder: packet in, pcm out. RFC 6716 with the RFC 8251 fixes, port of libopus 1.5.2.
 namespace opus
 
 /// A packet never holds more than 120 ms.
@@ -8,6 +8,8 @@ pub const OPUS_MAX_SAMPLES: u64 = 5760
 pub struct OpusDecoder {
     /// Output channels, 1 or 2; stream channels are converted to them automatically.
     channels: u64
+    rate: u64
+    downsample: u64
     silk: SilkDecoder
     celt: CeltDecoder
     prev_mode: OpusMode = .None
@@ -41,11 +43,26 @@ priv struct OpusWork {
 /// New decoder; `channels` is 1 or 2 (any other value counts as 2).
 pub fn OpusDecoder.new(channels: u64) -> OpusDecoder {
     let n: u64 = if channels == 1 { 1 } else { 2 }
-    OpusDecoder { channels: n, silk: SilkDecoder.new(n), celt: CeltDecoder.new(n), stream_channels: n }
+    opus_decoder_new(48000, n)
+}
+
+pub fn OpusDecoder.new_rate(rate: u64, channels: u64) -> Option<OpusDecoder> {
+    if channels != 1 && channels != 2 { return .None }
+    match rate {
+        8000 | 12000 | 16000 | 24000 | 48000 => {}
+        _ => return .None
+    }
+    .Some(opus_decoder_new(rate, channels))
+}
+
+priv fn opus_decoder_new(rate: u64, channels: u64) -> OpusDecoder {
+    let celt = CeltDecoder.new(channels)
+    celt.downsample = 48000 / rate
+    OpusDecoder { channels, rate, downsample: 48000 / rate, silk: SilkDecoder.new(channels, rate / 1000), celt, stream_channels: channels }
 }
 
 pub fn OpusDecoder.reset(mut d: OpusDecoder) {
-    d = OpusDecoder.new(d.channels)
+    d = opus_decoder_new(d.rate, d.channels)
 }
 
 /// Scratch memory for any number of decoders on one thread of execution.
@@ -56,7 +73,7 @@ pub fn OpusScratch.new() -> OpusScratch { OpusScratch {} }
 @overflow(wrap)
 pub fn OpusDecoder.decode(mut d: OpusDecoder, mut k: OpusScratch, packet: [u8], mut pcm: [i16]) -> Option<u64> {
     let p = opus_parse_packet(packet)?
-    let n = p.count * p.frame
+    let n = p.count * p.frame / d.downsample
     if n * d.channels > pcm.len() || !opus_run_packet(mut d, mut k, packet, p) { return .None }
     opus_write_pcm(d, k, n, mut pcm)
     .Some(n)
@@ -65,7 +82,7 @@ pub fn OpusDecoder.decode(mut d: OpusDecoder, mut k: OpusScratch, packet: [u8], 
 @overflow(wrap)
 pub fn OpusDecoder.decode_float(mut d: OpusDecoder, mut k: OpusScratch, packet: [u8], mut pcm: [f32]) -> Option<u64> {
     let p = opus_parse_packet(packet)?
-    let n = p.count * p.frame
+    let n = p.count * p.frame / d.downsample
     if n * d.channels > pcm.len() || !opus_run_packet(mut d, mut k, packet, p) { return .None }
     for i in 0..n {
         if d.channels == 1 {
@@ -81,18 +98,20 @@ pub fn OpusDecoder.decode_float(mut d: OpusDecoder, mut k: OpusScratch, packet: 
 /// Conceals a loss: continues the audio for `samples` samples, a multiple of 2.5 ms, at most 120 ms. Returns the count written.
 @overflow(wrap)
 pub fn OpusDecoder.conceal(mut d: OpusDecoder, mut k: OpusScratch, samples: u64, mut pcm: [i16]) -> u64 {
-    let n = samples / 120 * 120
-    if n > OPUS_MAX_SAMPLES || n * d.channels > pcm.len() { return 0 }
-    opus_conceal(mut d, mut k.work, mut k.pcm0, mut k.pcm1, n)
+    let unit = 120 / d.downsample
+    let n = samples / unit * unit
+    if n > OPUS_MAX_SAMPLES / d.downsample || n * d.channels > pcm.len() { return 0 }
+    opus_conceal(mut d, mut k.work, mut k.pcm0, mut k.pcm1, n * d.downsample)
     opus_write_pcm(d, k, n, mut pcm)
     n
 }
 
 @overflow(wrap)
 pub fn OpusDecoder.conceal_float(mut d: OpusDecoder, mut k: OpusScratch, samples: u64, mut pcm: [f32]) -> u64 {
-    let n = samples / 120 * 120
-    if n > OPUS_MAX_SAMPLES || n * d.channels > pcm.len() { return 0 }
-    opus_conceal(mut d, mut k.work, mut k.pcm0, mut k.pcm1, n)
+    let unit = 120 / d.downsample
+    let n = samples / unit * unit
+    if n > OPUS_MAX_SAMPLES / d.downsample || n * d.channels > pcm.len() { return 0 }
+    opus_conceal(mut d, mut k.work, mut k.pcm0, mut k.pcm1, n * d.downsample)
     for i in 0..n {
         if d.channels == 1 {
             pcm[i] = k.pcm0[i]
@@ -114,8 +133,8 @@ priv fn opus_run_packet(mut d: OpusDecoder, mut k: OpusScratch, packet: [u8], p:
     let at = p.offset
     for i in 0..p.count {
         let end = at + p.size[i].to_u64()
-        let from = i * p.frame
-        let to = from + p.frame
+        let from = i * p.frame / d.downsample
+        let to = from + p.frame / d.downsample
         if end - at <= 1 {
             // A frame without data: the encoder went silent (DTX).
             opus_conceal(mut d, mut k.work, mut k.pcm0[from..to], mut k.pcm1[from..to], p.frame)
@@ -125,7 +144,7 @@ priv fn opus_run_packet(mut d: OpusDecoder, mut k: OpusScratch, packet: [u8], p:
         }
         at = end
     }
-    opus_clip(mut d, mut k, p.count * p.frame)
+    opus_clip(mut d, mut k, p.count * p.frame / d.downsample)
     true
 }
 
@@ -136,6 +155,8 @@ priv fn opus_frame(mut d: OpusDecoder, mut w: OpusWork, data: [u8], p: OpusPacke
     let was_celt = d.prev_mode == .Celt
     let transition = d.prev_mode != .None && if p.mode == .Celt { !was_celt && !d.prev_redundancy } else { was_celt }
     let fade = if n < 240 { n } else { 240 }
+    let overlap = 120 / d.downsample
+    let samples = n / d.downsample
     if transition && p.mode == .Celt { opus_continue(mut d, mut w, mut out0, mut out1, fade) }
 
     let celt_to_silk = false
@@ -186,20 +207,20 @@ priv fn opus_frame(mut d: OpusDecoder, mut w: OpusWork, data: [u8], p: OpusPacke
     if redundancy && !celt_to_silk {
         d.celt.reset()
         extra = opus_redundant(mut d, mut w, data[end..])
-        opus_fade_into(mut out0[n - 120..], w.red0[120..])
-        opus_fade_into(mut out1[n - 120..], w.red1[120..])
+        opus_fade_into(mut out0[samples - overlap..], w.red0[overlap..], d.downsample)
+        opus_fade_into(mut out1[samples - overlap..], w.red1[overlap..], d.downsample)
     }
     if redundancy && celt_to_silk && (d.prev_mode != .Silk || d.prev_redundancy) {
-        opus_fade_from(w.red0, mut out0)
-        opus_fade_from(w.red1, mut out1)
+        opus_fade_from(w.red0, mut out0, d.downsample)
+        opus_fade_from(w.red1, mut out1, d.downsample)
     }
     if transition {
         if n >= 240 {
-            opus_fade_from(w.old0, mut out0)
-            opus_fade_from(w.old1, mut out1)
+            opus_fade_from(w.old0, mut out0, d.downsample)
+            opus_fade_from(w.old1, mut out1, d.downsample)
         } else {
-            opus_fade(w.old0, mut out0)
-            opus_fade(w.old1, mut out1)
+            opus_fade(w.old0, mut out0, d.downsample)
+            opus_fade(w.old1, mut out1, d.downsample)
         }
     }
     d.range = if end <= 1 { 0 } else { r.rng ^ extra }
@@ -211,8 +232,9 @@ priv fn opus_frame(mut d: OpusDecoder, mut w: OpusWork, data: [u8], p: OpusPacke
 /// Continues the previous mode for `n` samples into `w.old0` and `w.old1`; `out0` and `out1` are still empty and serve as a buffer.
 priv fn opus_continue(mut d: OpusDecoder, mut w: OpusWork, mut out0: [f32], mut out1: [f32], n: u64) {
     opus_conceal(mut d, mut w, mut out0, mut out1, n)
-    opus_copy(mut w.old0[..n], out0[..n])
-    opus_copy(mut w.old1[..n], out1[..n])
+    let samples = n / d.downsample
+    opus_copy(mut w.old0[..samples], out0[..samples])
+    opus_copy(mut w.old1[..samples], out1[..samples])
 }
 
 /// SILK frames for `n` samples into `w.silk0` and `w.silk1`.
@@ -220,7 +242,7 @@ priv fn opus_continue(mut d: OpusDecoder, mut w: OpusWork, mut out0: [f32], mut 
 priv fn opus_silk(mut d: OpusDecoder, mut w: OpusWork, mut r: OpusRange, p: OpusPacket, n: u64) {
     if d.prev_mode == .Celt { d.silk.reset() }
     let done: u64 = 0
-    while done < n {
+    while done < n / d.downsample {
         done += d.silk.frame(
             mut r, mut w.silk0[done..], mut w.silk1[done..], if done == 0 { .First } else { .Next }, d.stream_channels, p.silk_khz, n / 48,
         )
@@ -239,15 +261,15 @@ priv fn opus_redundant(mut d: OpusDecoder, mut w: OpusWork, data: [u8]) -> u32 {
 priv fn opus_conceal(mut d: OpusDecoder, mut w: OpusWork, mut out0: [f32], mut out1: [f32], n: u64) {
     let mode: OpusMode = if d.prev_redundancy { .Celt } else { d.prev_mode }
     if mode == .None {
-        opus_zero(mut out0[..n])
-        opus_zero(mut out1[..n])
+        opus_zero(mut out0[..n / d.downsample])
+        opus_zero(mut out1[..n / d.downsample])
         return
     }
     let at: u64 = 0
     while at < n {
         let left = n - at
         let step: u64 = if left >= 960 { 960 } else if left >= 480 { 480 } else if mode == .Silk { left } else if left >= 240 { 240 } else { 120 }
-        opus_conceal_step(mut d, mut w, mode, mut out0[at..at + step], mut out1[at..at + step], step)
+        opus_conceal_step(mut d, mut w, mode, mut out0[at / d.downsample..(at + step) / d.downsample], mut out1[at / d.downsample..(at + step) / d.downsample], step)
         at += step
     }
 }
@@ -281,26 +303,29 @@ priv fn opus_add_silk(x: [i16], mut out: [f32]) {
 
 /// `out` fades into `next` over 2.5 ms.
 @overflow(wrap)
-priv fn opus_fade_into(mut out: [f32], next: [f32]) {
-    for i in 0..120u64 {
-        let w = CELT_WINDOW120[i] * CELT_WINDOW120[i]
+priv fn opus_fade_into(mut out: [f32], next: [f32], downsample: u64) {
+    for i in 0..120u64 / downsample {
+        let j = i * downsample
+        let w = CELT_WINDOW120[j] * CELT_WINDOW120[j]
         out[i] = w * next[i] + (1.0 - w) * out[i]
     }
 }
 
 /// `out` starts from `old` and fades into its own content over 2.5 ms.
 @overflow(wrap)
-priv fn opus_fade(old: [f32], mut out: [f32]) {
-    for i in 0..120u64 {
-        let w = CELT_WINDOW120[i] * CELT_WINDOW120[i]
+priv fn opus_fade(old: [f32], mut out: [f32], downsample: u64) {
+    for i in 0..120u64 / downsample {
+        let j = i * downsample
+        let w = CELT_WINDOW120[j] * CELT_WINDOW120[j]
         out[i] = w * out[i] + (1.0 - w) * old[i]
     }
 }
 
 /// The first 2.5 ms come entirely from `old`, the next 2.5 ms are a crossfade.
-priv fn opus_fade_from(old: [f32], mut out: [f32]) {
-    opus_copy(mut out[..120], old[..120])
-    opus_fade(old[120..240], mut out[120..240])
+priv fn opus_fade_from(old: [f32], mut out: [f32], downsample: u64) {
+    let overlap = 120 / downsample
+    opus_copy(mut out[..overlap], old[..overlap])
+    opus_fade(old[overlap..2 * overlap], mut out[overlap..2 * overlap], downsample)
 }
 
 /// Soft clipping: peaks above one are bent into a curve instead of being cut off.
@@ -315,7 +340,7 @@ priv fn opus_clip_channel(mut x: [f32], prev: f32) -> f32 {
     let one = std.simd.f32x8.splat(1.0)
     let top = std.simd.f32x8.splat(0.0)
     let i: u64 = 0
-    while i < n {
+    while i + 8 <= n {
         let v = std.simd.f32x8.load_slice(x, i)
         top = std.simd.f32x8.max(top, std.simd.f32x8.max(v, std.simd.f32x8.splat(0.0) - v))
         i += 8
@@ -323,6 +348,7 @@ priv fn opus_clip_channel(mut x: [f32], prev: f32) -> f32 {
     let peaks = std.simd.f32x8.to_array(std.simd.f32x8.max(top, one))
     let loud = false
     for p in peaks { if p > 1.0 { loud = true } }
+    for j in i..n { if x[j].abs() > 1.0 { loud = true } }
     if !loud && prev == 0.0 { return 0.0 }
 
     for i in 0..n { x[i] = std.f32.max(-2.0, std.f32.min(2.0, x[i])) }

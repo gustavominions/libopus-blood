@@ -7,6 +7,7 @@ priv const CELT_HISTORY: u64 = 2048
 
 struct CeltDecoder {
     chans: u64
+    downsample: u64 = 1
     mem: Vec<f32>
     rng: u32 = 0
     /// Consecutive loss, in 2.5 ms blocks.
@@ -174,10 +175,24 @@ pub fn CeltDecoder.frame(
 
 @overflow(wrap)
 priv fn celt_output(mut s: CeltDecoder, mut out0: [f32], mut out1: [f32], n: u64) {
-    s.preemph[0] = celt_deemphasis(s.mem[CELT_HISTORY - n..CELT_HISTORY], mut out0[..n], s.preemph[0])
+    s.preemph[0] = celt_output_channel(s.mem[CELT_HISTORY - n..CELT_HISTORY], mut out0, s.preemph[0], s.downsample)
     if s.chans == 2 {
-        s.preemph[1] = celt_deemphasis(s.mem[CELT_MEM + CELT_HISTORY - n..CELT_MEM + CELT_HISTORY], mut out1[..n], s.preemph[1])
+        s.preemph[1] = celt_output_channel(s.mem[CELT_MEM + CELT_HISTORY - n..CELT_MEM + CELT_HISTORY], mut out1, s.preemph[1], s.downsample)
     }
+}
+
+@overflow(wrap)
+priv fn celt_output_channel(x: [f32], mut out: [f32], mem: f32, downsample: u64) -> f32 {
+    if downsample == 1 { return celt_deemphasis(x, mut out[..x.len()], mem) }
+    let m = mem
+    for i in 0..x.len() / downsample {
+        let at = i * downsample
+        let y = x[at] + 1.0e-30 + m
+        out[i] = y * (1.0 / 32768.0)
+        m = 0.85000610 * y
+        for j in 1..downsample { m = 0.85000610 * (x[at + j] + 1.0e-30 + m) }
+    }
+    m
 }
 
 /// After a loss the predicted energy is lowered conservatively.
@@ -265,6 +280,11 @@ priv fn celt_synthesis(
     if chans == 2 {
         celt_denormalise(k.w[960..1920], mut k.freq2, s.energy[21..42], start, end, lm, n, silence)
         if s.chans == 1 { for i in 0..n { k.freq[i] = 0.5 * k.freq[i] + 0.5 * k.freq2[i] } }
+    }
+    if s.downsample > 1 {
+        let bound = n / s.downsample
+        opus_zero(mut k.freq[bound..n])
+        if chans == 2 { opus_zero(mut k.freq2[bound..n]) }
     }
     let at = CELT_HISTORY - n
     for b in 0..blocks {

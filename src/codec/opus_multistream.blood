@@ -13,6 +13,7 @@ pub struct OpusMultiEncoder {
 }
 
 pub struct OpusMultiDecoder {
+    downsample: u64
     channels: u64
     streams: u64
     coupled: u64
@@ -41,18 +42,22 @@ pub fn OpusMultiEncoder.new(rate: u64, channels: u64, streams: u64, coupled: u64
 }
 
 pub fn OpusMultiDecoder.new(channels: u64, streams: u64, coupled: u64, mapping: [u8]) -> Option<OpusMultiDecoder> {
+    OpusMultiDecoder.new_rate(48000, channels, streams, coupled, mapping)
+}
+
+pub fn OpusMultiDecoder.new_rate(rate: u64, channels: u64, streams: u64, coupled: u64, mapping: [u8]) -> Option<OpusMultiDecoder> {
     if channels == 0 || channels > 255 || streams == 0 || coupled > streams || coupled * 2 > channels { return .None }
     if mapping.len() != channels || streams + coupled > 255 { return .None }
     let decoders = Vec.new<OpusDecoder>()
     let scratch = Vec.new<OpusScratch>()
     for i in 0..streams {
-        decoders.push(OpusDecoder.new(if i < coupled { 2 } else { 1 }))
+        decoders.push(OpusDecoder.new_rate(rate, if i < coupled { 2 } else { 1 })?)
         scratch.push(OpusScratch.new())
     }
     for channel in mapping {
         if channel != 255 && channel.to_u64() >= streams + coupled { return .None }
     }
-    .Some(OpusMultiDecoder { channels, streams, coupled, mapping: mapping.to_vec(), decoders, scratch })
+    .Some(OpusMultiDecoder { downsample: 48000 / rate, channels, streams, coupled, mapping: mapping.to_vec(), decoders, scratch })
 }
 
 /// encodes a packet for each stream.
@@ -101,7 +106,7 @@ pub fn OpusMultiDecoder.decode(mut d: OpusMultiDecoder, packet: [u8], mut pcm: [
     for stream in 0..d.streams {
         if at >= packet.len() { return .None }
         let p = opus_parse_framed_packet(packet[at..], stream + 1 < d.streams)?
-        let count = p.count * p.frame
+        let count = p.count * p.frame / d.downsample
         if samples != 0 && count != samples { return .None }
         samples = count
         at += p.consumed

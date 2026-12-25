@@ -1,4 +1,4 @@
-/// SILK encoder: conversion between the caller's rate and 8, 12 or 16 kHz.
+/// SILK conversion between the caller's rate and 8, 12 or 16 kHz.
 /// Port of `resampler.c`, `resampler_private_down_FIR.c` and `resampler_private_IIR_FIR.c` from libopus 1.5.2.
 namespace opus
 
@@ -66,16 +66,24 @@ priv fn senc_resample_batch(mut s: SencResampler, input: [i16], mut out: [i16]) 
         let buf = [0i16; 328]
         for i in 0..8u64 { buf[i] = s.fir[i].to_i16() }
         silk_up2(mut s.iir, input, mut buf[8..8 + 2 * n])
-        for o in 0..out.len() {
-            let pos = o * s.step
-            let row = ((pos & 0xffff) * 12) >> 16
-            let at = pos >> 16
-            let sum: i32 = 0
-            for j in 0..4u64 {
-                sum += buf[at + j].to_i32() * SILK_RESAMPLER_FRAC_FIR_12[row * 4 + j].to_i32()
-                sum += buf[at + 7 - j].to_i32() * SILK_RESAMPLER_FRAC_FIR_12[(11 - row) * 4 + j].to_i32()
+        if s.out_khz == 48 && s.khz <= 16 {
+            match s.khz {
+                8 => silk_fir_phases(buf, mut out, 3, 1, [0, 4, 8], [0, 0, 0])
+                12 => silk_fir_phases(buf, mut out, 2, 1, [0, 6, 0], [0, 0, 0])
+                _ => silk_fir_phases(buf, mut out, 3, 2, [0, 8, 4], [0, 0, 1])
             }
-            out[o] = fix_sat16(fix_round(sum, 15))
+        } else {
+            for o in 0..out.len() {
+                let pos = o * s.step
+                let row = ((pos & 0xffff) * 12) >> 16
+                let at = pos >> 16
+                let sum: i32 = 0
+                for j in 0..4u64 {
+                    sum += buf[at + j].to_i32() * SILK_RESAMPLER_FRAC_FIR_12[row * 4 + j].to_i32()
+                    sum += buf[at + 7 - j].to_i32() * SILK_RESAMPLER_FRAC_FIR_12[(11 - row) * 4 + j].to_i32()
+                }
+                out[o] = fix_sat16(fix_round(sum, 15))
+            }
         }
         for i in 0..8u64 { s.fir[i] = buf[2 * n + i].to_i32() }
         return

@@ -85,17 +85,17 @@ struct SilkChannel {
     cng_synth: [i32; 16] = [0; 16]
     cng_gain_q16: i32 = 0
     cng_seed: i32 = 3176576
-    rs: SilkResampler = SilkResampler {}
+    rs: SencResampler = SencResampler {}
 }
 
 /// Sets the channel up for the sample rate and subframe count of a new packet.
 @overflow(wrap)
-pub fn SilkChannel.set_rate(mut c: SilkChannel, fs_khz: i32, subframes: u64) {
+pub fn SilkChannel.set_rate(mut c: SilkChannel, fs_khz: i32, subframes: u64, api_khz: u64) {
     let fs = fs_khz.to_u64()
     c.subframes = subframes
     c.subfr_len = 5 * fs
     if c.fs_khz != fs_khz {
-        c.rs = SilkResampler.new(fs_khz)
+        c.rs = senc_resampler(fs, api_khz, false)
         c.ltp_mem = 20 * fs
         c.order = if fs_khz == 16 { 16 } else { 10 }
         c.first_after_reset = true
@@ -117,61 +117,6 @@ priv fn silk_forget_signal(mut c: SilkChannel) {
 /// Upsampling coefficients: two filters, then a fractional FIR.
 priv const SILK_UP2_0: [i32; 3] = [1746, 14986, -26453]
 priv const SILK_UP2_1: [i32; 3] = [6854, 25769, -9994]
-
-/// Converts 8, 12 or 16 kHz to 48 kHz.
-struct SilkResampler {
-    iir: [i32; 6] = [0; 6]
-    fir: [i16; 8] = [0; 8]
-    delay: [i16; 16] = [0; 16]
-    fs_khz: u64 = 0
-    input_delay: u64 = 0
-}
-
-pub fn SilkResampler.new(fs_khz: i32) -> SilkResampler {
-    SilkResampler {
-        fs_khz: fs_khz.to_u64()
-        input_delay: match fs_khz { 8 => 0, 12 => 4, _ => 7 }
-    }
-}
-
-/// Writes `input.len() * 48 / fs` samples to `out`; `input` is a whole frame (10 or 20 ms).
-@overflow(wrap)
-pub fn SilkResampler.run(mut s: SilkResampler, input: [i16], mut out: [i16]) {
-    let fs = s.fs_khz
-    let head = fs - s.input_delay
-    for i in 0..head { s.delay[s.input_delay + i] = input[i] }
-    // One millisecond from the delay buffer, then batches of up to 10 ms.
-    let first = s.delay
-    silk_resample_batch(mut s, first[0..fs], mut out[0..48])
-    let at = head
-    let done: u64 = 48
-    let left = input.len() - fs
-    while left > 0 {
-        let n = if left < 10 * fs { left } else { 10 * fs }
-        let m = n / fs * 48
-        silk_resample_batch(mut s, input[at..at + n], mut out[done..done + m])
-        at += n
-        done += m
-        left -= n
-    }
-    for i in 0..s.input_delay { s.delay[i] = input[input.len() - s.input_delay + i] }
-}
-
-@overflow(wrap)
-priv fn silk_resample_batch(mut s: SilkResampler, input: [i16], mut out: [i16]) {
-    let buf = [0i16; 328]
-    for i in 0..8u64 { buf[i] = s.fir[i] }
-    let n = input.len()
-    silk_up2(mut s.iir, input, mut buf[8..8 + 2 * n])
-    // The step over the doubled signal is 1/3, 1/2 or 2/3: phases repeat every 3, 2 or 3 samples.
-    let m = out.len()
-    match s.fs_khz {
-        8 => silk_fir_phases(buf, mut out[..m], 3, 1, [0, 4, 8], [0, 0, 0])
-        12 => silk_fir_phases(buf, mut out[..m], 2, 1, [0, 6, 0], [0, 0, 0])
-        _ => silk_fir_phases(buf, mut out[..m], 3, 2, [0, 8, 4], [0, 0, 1])
-    }
-    for i in 0..8u64 { s.fir[i] = buf[2 * n + i] }
-}
 
 /// `count` phases per `step` input samples; phase `p` uses table row `rows[p]` and offset `offs[p]`.
 @inline(always)

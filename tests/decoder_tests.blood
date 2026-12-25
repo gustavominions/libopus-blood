@@ -102,3 +102,46 @@ test "celt encoder frame round trips through decoder" {
     let pcm = [0i16; 960]
     assert decoder.decode(mut dec_scratch, packet, mut pcm) is .Some(960)
 }
+
+test "opus decoder supports output rates" {
+    let packet = hex_packet(CELT_TONE[0])
+    assert OpusDecoder.new_rate(44100, 1) is .None
+    assert OpusDecoder.new_rate(48000, 3) is .None
+    for rate in [8000u64, 12000, 16000, 24000, 48000] {
+        let decoder = match OpusDecoder.new_rate(rate, 2) {
+            .Some(d) => d
+            .None => { assert false; return }
+        }
+        let scratch = OpusScratch.new()
+        let n = rate / 50
+        let pcm = [0i16; 1920]
+        assert decoder.decode(mut scratch, packet, mut pcm[..2*n-1]) is .None
+        if decoder.decode(mut scratch, packet, mut pcm[..2*n]) is .Some(got) { assert got == n } else { assert false }
+        let range = decoder.final_range()
+        decoder.reset()
+        let samples = [0.0f32; 1920]
+        if decoder.decode_float(mut scratch, packet, mut samples[..2*n]) is .Some(got) { assert got == n } else { assert false }
+        assert decoder.final_range() == range
+        for i in 0..2*n { assert opus_to_i16(samples[i]) == pcm[i].to_i32() }
+        assert decoder.conceal_float(mut scratch, rate/400, mut samples) == rate/400
+    }
+}
+
+test "opus multistream decodes at requested rate" {
+    let packet = hex_packet(CELT_TONE[0])
+    let mapping = [0u8, 1, 255]
+    for rate in [8000u64, 12000, 16000, 24000, 48000] {
+        let decoder = match OpusMultiDecoder.new_rate(rate, 3, 1, 1, mapping) {
+            .Some(d) => d
+            .None => { assert false; return }
+        }
+        let pcm = [0i16; 2880]
+        let n = rate / 50
+        assert decoder.decode(packet, mut pcm[..n*3-1]) is .None
+        if decoder.decode(packet, mut pcm[..n*3]) is .Some(got) { assert got == n } else { assert false }
+        for i in 0..n {
+            assert pcm[3*i] == pcm[3*i+1]
+            assert pcm[3*i+2] == 0
+        }
+    }
+}
