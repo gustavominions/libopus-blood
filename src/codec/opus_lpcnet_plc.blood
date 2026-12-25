@@ -1,0 +1,173 @@
+// Copyright (c) 2021 Amazon. See LICENSE.
+namespace opus
+
+priv struct PlcNetModel {
+    plc_dense_in:NeuralLinear
+    plc_dense_out:NeuralLinear
+    plc_gru1_input:NeuralLinear
+    plc_gru1_recurrent:NeuralLinear
+    plc_gru2_input:NeuralLinear
+    plc_gru2_recurrent:NeuralLinear
+}
+
+priv fn PlcNetModel.new(w:NeuralWeights) -> Option<PlcNetModel> {
+    .Some(PlcNetModel {
+        plc_dense_in:neural_load_linear(w,NeuralLinearSpec {bias:"plc_dense_in_bias", floats:"plc_dense_in_weights_float", inputs:57, outputs:128})?,
+        plc_dense_out:neural_load_linear(w,NeuralLinearSpec {bias:"plc_dense_out_bias", floats:"plc_dense_out_weights_float", inputs:192, outputs:20})?,
+        plc_gru1_input:neural_load_linear(w,NeuralLinearSpec {bias:"plc_gru1_input_bias", subias:"plc_gru1_input_subias", weights:"plc_gru1_input_weights_int8", floats:"plc_gru1_input_weights_float", scale:"plc_gru1_input_scale", inputs:128, outputs:576})?,
+        plc_gru1_recurrent:neural_load_linear(w,NeuralLinearSpec {bias:"plc_gru1_recurrent_bias", subias:"plc_gru1_recurrent_subias", weights:"plc_gru1_recurrent_weights_int8", floats:"plc_gru1_recurrent_weights_float", scale:"plc_gru1_recurrent_scale", inputs:192, outputs:576})?,
+        plc_gru2_input:neural_load_linear(w,NeuralLinearSpec {bias:"plc_gru2_input_bias", subias:"plc_gru2_input_subias", weights:"plc_gru2_input_weights_int8", floats:"plc_gru2_input_weights_float", scale:"plc_gru2_input_scale", inputs:192, outputs:576})?,
+        plc_gru2_recurrent:neural_load_linear(w,NeuralLinearSpec {bias:"plc_gru2_recurrent_bias", subias:"plc_gru2_recurrent_subias", weights:"plc_gru2_recurrent_weights_int8", floats:"plc_gru2_recurrent_weights_float", scale:"plc_gru2_recurrent_scale", inputs:192, outputs:576})?,
+    })
+}
+
+@derive(Copy)
+priv struct PlcNetState {
+    gru1:[f32;192]=[0.0;192]
+    gru2:[f32;192]=[0.0;192]
+}
+
+priv fn plcnet_predict(m:PlcNetModel,mut s:PlcNetState,mut out:[f32],input:[f32]) {
+    let tmp=[0.0f32;128]
+    neural_dense(m.plc_dense_in,mut tmp,input,.Tanh)
+    neural_gru(m.plc_gru1_input,m.plc_gru1_recurrent,mut s.gru1,tmp)
+    neural_gru(m.plc_gru2_input,m.plc_gru2_recurrent,mut s.gru2,s.gru1)
+    neural_dense(m.plc_dense_out,mut out,s.gru2,.Linear)
+}
+
+pub struct LpcnetPlcModel {
+    pred:PlcNetModel
+    pitch:PitchDnnModel
+    fargan:FarganModel
+}
+
+pub fn LpcnetPlcModel.new(w:NeuralWeights) -> Option<LpcnetPlcModel> {
+    .Some(LpcnetPlcModel {pred:PlcNetModel.new(w)?,pitch:PitchDnnModel.new(w)?,fargan:FarganModel.new(w)?})
+}
+
+priv const LPCNET_PLC_SAMPLES:u64=2400
+priv const LPCNET_PLC_ATT:[f32;10]=[0.0,0.0,-0.2,-0.2,-0.4,-0.4,-0.8,-0.8,-1.6,-1.6]
+
+pub struct LpcnetPlcState {
+    fargan:FarganState=FarganState {}
+    enc:LpcnetFeatureState=LpcnetFeatureState {}
+    fec:[f32;2080]=[0.0;2080]
+    read_pos:u64=0
+    fill_pos:u64=0
+    skip:u64=0
+    analysis_gap:bool=true
+    analysis_pos:u64=LPCNET_PLC_SAMPLES
+    predict_pos:u64=LPCNET_PLC_SAMPLES
+    pcm:[f32;2400]=[0.0;2400]
+    blend:bool=false
+    features:[f32;36]=[0.0;36]
+    cont:[f32;100]=[0.0;100]
+    loss_count:u64=0
+    net:PlcNetState=PlcNetState {}
+    back0:PlcNetState=PlcNetState {}
+    back1:PlcNetState=PlcNetState {}
+}
+
+pub fn LpcnetPlcState.new() -> LpcnetPlcState {LpcnetPlcState {}}
+pub fn LpcnetPlcState.reset(mut s:LpcnetPlcState) {s=LpcnetPlcState {}}
+
+pub fn LpcnetPlcState.fec_clear(mut s:LpcnetPlcState) {
+    s.read_pos=0;s.fill_pos=0;s.skip=0
+}
+
+pub fn LpcnetPlcState.fec_add(mut s:LpcnetPlcState,features:Option<[f32]>) -> bool {
+    match features {
+        .None=>{if s.skip>=104 {return false};s.skip+=1}
+        .Some(f)=>{
+            if f.len()!=20||s.fill_pos>=104 {return false}
+            for v in f {if !v.is_finite() {return false}}
+            for i in 0..20u64 {s.fec[20*s.fill_pos+i]=f[i]}
+            s.fill_pos+=1
+        }
+    }
+    true
+}
+
+priv fn plcnet_backup(mut s:LpcnetPlcState) {s.back0=s.back1;s.back1=s.net}
+priv fn plcnet_next(m:PlcNetModel,mut s:LpcnetPlcState) -> bool {
+    let input=[0.0f32;57]
+    if s.read_pos!=s.fill_pos&&s.skip==0 {
+        for i in 0..20u64 {
+            let v=s.fec[20*s.read_pos+i]
+            s.features[i]=v;input[36+i]=v
+        }
+        s.read_pos+=1
+        input[56]=-1.0
+        let discard=[0.0f32;20]
+        plcnet_predict(m,mut s.net,mut discard,input)
+        return true
+    }
+    plcnet_predict(m,mut s.net,mut s.features[..20],input)
+    if s.skip>0 {s.skip-=1}
+    false
+}
+
+priv fn plcnet_queue(mut s:LpcnetPlcState) {
+    for i in 0..80u64 {s.cont[i]=s.cont[20+i]}
+    for i in 0..20u64 {s.cont[80+i]=s.features[i]}
+}
+
+priv fn plcnet_pcm(mut s:LpcnetPlcState,pcm:[i16]) {
+    for i in 0..2240u64 {s.pcm[i]=s.pcm[160+i]}
+    for i in 0..160u64 {s.pcm[2240+i]=pcm[i].to_f32()/32768.0}
+}
+
+pub fn LpcnetPlcState.update(mut s:LpcnetPlcState,pcm:[i16]) -> bool {
+    if pcm.len()!=160 {return false}
+    if s.analysis_pos>=160 {s.analysis_pos-=160} else {s.analysis_gap=true}
+    if s.predict_pos>=160 {s.predict_pos-=160}
+    plcnet_pcm(mut s,pcm)
+    s.loss_count=0;s.blend=false
+    true
+}
+
+pub fn LpcnetPlcState.conceal(mut s:LpcnetPlcState,m:LpcnetPlcModel,mut pcm:[i16]) -> bool {
+    if pcm.len()<160 {return false}
+    if !s.blend {
+        let count:u64=0
+        if s.analysis_gap {s.enc.reset()}
+        if s.predict_pos==0 {s.net=PlcNetState {}} else {s.net=s.back0}
+        while s.analysis_pos+160<=LPCNET_PLC_SAMPLES {
+            let x=[0.0f32;160]
+            for i in 0..160u64 {x[i]=32768.0*s.pcm[s.analysis_pos+i]}
+            let input=[0.0f32;57]
+            lpcnet_burg_features(mut input[..36],x)
+            if !s.enc.frame(m.pitch,x,mut s.features) {return false}
+            if (!s.analysis_gap||count>0)&&s.analysis_pos>=s.predict_pos {
+                plcnet_queue(mut s)
+                for i in 0..20u64 {input[36+i]=s.features[i]}
+                input[56]=1.0
+                plcnet_backup(mut s)
+                plcnet_predict(m.pred,mut s.net,mut s.features[..20],input)
+            }
+            s.analysis_pos+=160
+            count+=1
+        }
+        for _ in 0..2u64 {
+            plcnet_backup(mut s)
+            let _=plcnet_next(m.pred,mut s)
+            plcnet_queue(mut s)
+        }
+        if !s.fargan.continue_from(m.fargan,s.pcm[2080..2400],s.cont) {return false}
+        s.analysis_gap=false
+    }
+    plcnet_backup(mut s)
+    if plcnet_next(m.pred,mut s) {s.loss_count=0} else if s.loss_count<1000000 {s.loss_count+=1}
+    if s.loss_count>=10 {
+        s.features[0]=std.f32.max(-15.0,s.features[0]+LPCNET_PLC_ATT[9]-2.0*(s.loss_count-9).to_f32())
+    } else {
+        s.features[0]=std.f32.max(-15.0,s.features[0]+LPCNET_PLC_ATT[s.loss_count])
+    }
+    if !s.fargan.synthesize16(m.fargan,mut pcm[..160],s.features[..20]) {return false}
+    plcnet_queue(mut s)
+    if s.analysis_pos>=160 {s.analysis_pos-=160} else {s.analysis_gap=true}
+    s.predict_pos=LPCNET_PLC_SAMPLES
+    plcnet_pcm(mut s,pcm[..160])
+    s.blend=true
+    true
+}

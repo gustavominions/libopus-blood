@@ -658,3 +658,20 @@ test "lpcnet spectral impulse" {
     s.reset()
     assert s.preemph==0.0&&s.lp[415]==0.0
 }
+
+test "lpcnet plc history and fec" {
+    let s=LpcnetPlcState.new()
+    let pcm=[32767i16;160]
+    assert s.update(pcm)
+    assert s.analysis_pos==2240&&s.predict_pos==2240
+    assert s.pcm[2399]==32767.0/32768.0
+    assert !s.update(pcm[..159])
+    assert s.fec_add(.None)
+    assert !s.fec_add(.Some([0.0f32;19]))
+    for _ in 0..104u64 {assert s.fec_add(.Some([0.0f32;20]))}
+    assert !s.fec_add(.Some([0.0f32;20]))
+    s.fec_clear()
+    assert s.fill_pos==0&&s.read_pos==0&&s.skip==0
+    s.reset()
+    assert s.analysis_pos==2400&&s.pcm[2399]==0.0
+}
