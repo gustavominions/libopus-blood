@@ -19,7 +19,7 @@ int main(void)
     uint32_t seed=0x783defad;
     uint64_t forward,inverse;
     OpusCustomMode *m=NULL;
-    int32_t out[1536]={0};
+    int32_t out[2160]={0};
     while(scanf("%d %d %d %d %" SCNu64 " %" SCNu64,&rate,&frame,&lm,&trial,&forward,&inverse)==6) {
         if(trial==0) {
             if(m) opus_custom_mode_destroy(m);
@@ -29,7 +29,7 @@ int main(void)
             seed=0x783defad;
         }
         int n=m->shortMdctSize<<lm,ov=m->overlap,shift=m->maxLM-lm;
-        int32_t input[1536],freq[1024];
+        int32_t input[2160],freq[1920];
         for(int i=0;i<n+ov;i++) {
             seed=1664525u*seed+1013904223u;
             input[i]=((int32_t)(seed&65535)-32768)*(1<<(trial*3));

@@ -45,7 +45,7 @@ int main(void)
         for(int i=0;i<overlap;i++) { CHECK(scanf("%d",&v)==1); CHECK(fabsf(v/1000000.f-m->window[i])<0.000002f); }
         for(int l=0;l<=lm;l++) {
             int n=shortn<<l;
-            float x[2048],freq[1024],out[1536];
+            float x[2160],freq[1920],out[2040];
             uint32_t seed=0x39a2f45c;
             for(int i=0;i<n+overlap;i++) {
                 seed^=seed<<13; seed^=seed>>17; seed^=seed<<5;
@@ -73,5 +73,9 @@ int main(void)
         count++;
     }
     printf("%d/%d valid modes (%d unsupported FFT lengths rejected before native allocation); %d transform pairs, %d values; max forward %.8g backward %.8g\n",count,total,unsupported,transforms,values,max_forward,max_backward);
+#ifdef ENABLE_QEXT
+    return total!=4;
+#else
     return total!=200;
+#endif
 }

@@ -15,7 +15,7 @@ priv struct CeltFixedFft {
     levels: u64 = 0
     radix: [u64;10] = [0;10]
     remaining: [u64;10] = [0;10]
-    reverse: [u64;512] = [0;512]
+    reverse: [u64;1024] = [0;1024]
     twiddle: Vec<CeltFixedComplex>
     scale: i32
     scale_shift: i32
@@ -67,7 +67,8 @@ priv fn celt_fixed_fft_new(n:u64,base:u64,standard:bool) -> Option<CeltFixedFft>
 
 @overflow(wrap)
 priv fn celt_fixed_fft_new_mode(n: u64,base: u64,standard: bool,qext:bool) -> Option<CeltFixedFft> {
-    if n<2 || n>512 || base<n || base>512 || base%n!=0 { return .None }
+    let max=if qext {1024u64} else {512u64}
+    if n<2 || n>max || base<n || base>max || base%n!=0 { return .None }
     let ratio=base/n
     if ratio&(ratio-1)!=0 { return .None }
     let scale_shift=celt_fix_logi(n.to_i32())
@@ -108,6 +109,9 @@ priv fn celt_fixed_fft_new_mode(n: u64,base: u64,standard: bool,qext:bool) -> Op
         if qext {
             if standard&&base==480 {
                 f.twiddle.push(CeltFixedComplex {r:QEXT_FFT480[2*i],i:QEXT_FFT480[2*i+1]})
+            } else if standard&&base==960 {
+                if i%2==0 {f.twiddle.push(CeltFixedComplex {r:QEXT_FFT480[i],i:QEXT_FFT480[i+1]})}
+                else {f.twiddle.push(CeltFixedComplex {r:QEXT_FFT960_ODD[i-1],i:QEXT_FFT960_ODD[i]})}
             } else {
                 let phase=-6.2831853071795864769*i.to_f64()/base.to_f64()
                 f.twiddle.push(CeltFixedComplex {r:std.f64.min(2147483647.0,(0.5+2147483648.0*std.f64.cos(phase)).floor()).to_i32(),i:std.f64.min(2147483647.0,(0.5+2147483648.0*std.f64.sin(phase)).floor()).to_i32()})

@@ -1028,3 +1028,27 @@ test "fixed qext encoder produces interoperable pcm24" {
         } else {assert false}
     } else {assert false}
 }
+
+test "qext 96k mode has native transform dimensions" {
+    if celt_mode_new_qext(96000,1920) is .Some(m) {
+        assert m.short==240
+        assert m.overlap==240
+        assert m.max_lm==3
+        assert m.effective==21
+        if celt_fixed_mdct_new_mode(m,true) is .Some(mdct) {
+            assert mdct.fft[3].n==960
+            assert mdct.qwindow[0]==36124
+            assert mdct.qwindow.len()==240
+            let scratch=CeltFixedMdctScratch {}
+            let x=[0i32;2160]
+            let freq=[0i32;1920]
+            let out=[0i32;2040]
+            x[480]=1<<20
+            assert celt_fixed_mdct_forward(mdct,mut scratch,x,3,mut freq)
+            assert celt_fixed_mdct_backward(mdct,mut scratch,freq,3,mut out)
+            let peak:i32=0
+            for v in out {peak=fix_max(peak,v.abs())}
+            assert peak>1000000
+        } else {assert false}
+    } else {assert false}
+}

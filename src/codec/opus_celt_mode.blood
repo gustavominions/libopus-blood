@@ -198,3 +198,20 @@ priv fn celt_mode_new(rate: u64, frame: u64) -> Option<CeltMode> {
     celt_mode_cache(mut mode)
     .Some(mode)
 }
+
+
+@overflow(wrap)
+priv fn celt_mode_new_qext(rate:u64,frame:u64) -> Option<CeltMode> {
+    if rate!=96000||!(frame==240||frame==480||frame==960||frame==1920) {return celt_mode_new(rate,frame)}
+    let m=celt_mode_new(48000,960)?
+    m.rate=96000
+    m.short=240
+    m.overlap=240
+    m.window=Vec.with_capacity<f32>(240)
+    for i in 0..240u64 {
+        let q=std.f64.sin(1.5707963267948966*(i.to_f64()+0.5)/240.0)
+        m.window.push(std.f64.sin(1.5707963267948966*q*q).to_f32())
+    }
+    m.preemph=[0.92300415,0.22000122,1.5128347,0.66101074]
+    .Some(m)
+}
