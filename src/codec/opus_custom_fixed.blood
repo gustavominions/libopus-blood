@@ -17,13 +17,7 @@ pub fn OpusCustomFixedDecoder.new(descriptor:OpusCustomMode) -> Option<OpusCusto
 }
 
 pub fn OpusCustomFixedDecoder.reset(mut d:OpusCustomFixedDecoder) {
-    let c=celt_fixed_decoder_new(d.mode,d.descriptor.channels)
-    c.signalling=d.codec.signalling
-    c.coded=d.codec.coded
-    c.start=d.codec.start
-    c.end=d.codec.end
-    c.no_inversion=d.codec.no_inversion
-    d.codec=c
+    celt_fixed_decoder_reset(mut d.codec,d.mode)
 }
 
 pub fn OpusCustomFixedDecoder.set_signalling(mut d:OpusCustomFixedDecoder,v:bool) { d.codec.signalling=v }

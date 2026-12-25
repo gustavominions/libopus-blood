@@ -351,3 +351,29 @@ test "custom fixed encoder api" {
         } else {assert false}
     } else {assert false}
 }
+
+test "opus fixed packet and plc" {
+    if OpusCustomMode.new(960,2) is .Some(mode) {
+        if OpusCustomFixedEncoder.new(mode) is .Some(e) {
+            if OpusFixedDecoder.new_rate(24000,1) is .Some(d) {
+                let k=OpusFixedScratch.new()
+                let pcm=[0i16;1920]
+                let decoded=[0i16;480]
+                let packet=[0u8;512]
+                assert e.set_bitrate(128000)
+                for i in 0..1920u64 {pcm[i]=(((i*131)%1009).to_i32()-504).to_i16()}
+                if e.encode(pcm,mut packet) is .Some(bytes) {
+                    assert d.decode(mut k,packet[..bytes],mut decoded) is .Some(480)
+                    assert d.final_range()==e.final_range()
+                    assert d.last_packet_duration()==480
+                    assert d.conceal(mut k,480,mut decoded)==480
+                    assert d.final_range()==0
+                    d.reset()
+                    assert d.last_packet_duration()==0
+                    assert d.decode(mut k,packet[..bytes],mut decoded) is .Some(480)
+                    assert d.final_range()==e.final_range()
+                } else {assert false}
+            } else {assert false}
+        } else {assert false}
+    } else {assert false}
+}
