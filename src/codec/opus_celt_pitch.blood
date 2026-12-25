@@ -107,7 +107,12 @@ priv fn pitch_gain(xy: f32, xx: f32, yy: f32) -> f32 { xy / (1.0 + xx * yy).sqrt
 /// Returns the period at the full rate and its gain.
 @overflow(wrap)
 priv fn pitch_undouble(x: [f32], at: u64, len: u64, lag0: u64, old_period: u64, old_gain: f32, mut t: [f32]) -> (u64, f32) {
-    let least: u64 = 7
+    pitch_undouble_mode(x,at,len,lag0,old_period,old_gain,mut t,1)
+}
+
+@overflow(wrap)
+priv fn pitch_undouble_mode(x:[f32],at:u64,len:u64,lag0:u64,old_period:u64,old_gain:f32,mut t:[f32],scale:u64) -> (u64,f32) {
+    let least: u64 = 15*scale/2
     let t0 = lag0 / 2
     if t0 >= at { t0 = at - 1 }
     let old = (old_period / 2).to_i32()
@@ -154,5 +159,5 @@ priv fn pitch_undouble(x: [f32], at: u64, len: u64, lag0: u64, old_period: u64, 
     }
     let period = 2 * lag
     if c[2] - c[0] > 0.7 * (c[1] - c[0]) { period += 1 } else if c[0] - c[2] > 0.7 * (c[1] - c[2]) { period -= 1 }
-    (if period < 15 { 15 } else { period }, if gain > g { g } else { gain })
+    (if period < 15*scale { 15*scale } else { period }, if gain > g { g } else { gain })
 }

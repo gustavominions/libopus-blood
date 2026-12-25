@@ -3,16 +3,16 @@
 /// Work arrays follow the decoder's layout (see [[opus.celt_all_bands]]); above it are the copies for trying a band twice.
 namespace opus
 
-priv const SHAPE_X1: u64 = 4512
-priv const SHAPE_Y1: u64 = 4720
-priv const SHAPE_X2: u64 = 4928
-priv const SHAPE_Y2: u64 = 5136
-priv const SHAPE_NORM: u64 = 5344
-priv const SHAPE_WORK: u64 = 5552
+priv const SHAPE_X1: u64 = 8608
+priv const SHAPE_Y1: u64 = 8816
+priv const SHAPE_X2: u64 = 9024
+priv const SHAPE_Y2: u64 = 9232
+priv const SHAPE_NORM: u64 = 9440
+priv const SHAPE_WORK: u64 = 9648
 
 /// Scratch space and settings shared by all bands of a frame.
 priv struct CeltShape {
-    w: [f32; 5552] = [0.0; 5552]
+    w: [f32; 9648] = [0.0; 9648]
     /// Pulses of the vector being searched, as doubled floats and as signed integers.
     y: [f32; 208] = [0.0; 208]
     pulses: [i32; 208] = [0; 208]
@@ -423,8 +423,9 @@ priv fn shape_band_ext(mode: CeltBandView,
     let fill = fill0
     let low = low0
     if low != CELT_NONE && (join > 0 || ((per & 1) == 0 && tf < 0) || blocks0 > 1) {
-        s.w.copy_within(CELT_COPY, low, n)
-        low = CELT_COPY
+        let copy=4*mode.layout
+        s.w.copy_within(copy, low, n)
+        low = copy
     }
     for k in 0..join {
         celt_haar(mut s.w[x..x + n], n >> k, 1u64 << k)
@@ -706,7 +707,7 @@ priv fn shape_all_bands_mode_ext(
             if i == start + 1 {
                 let n1 = m * (mode.bands[start+1]-mode.bands[start]).to_u64()
                 let n2 = m * (mode.bands[start+2]-mode.bands[start+1]).to_u64()
-                if n2 > n1 { s.w.copy_within(CELT_NORM + n1, CELT_NORM + 2 * n1 - n2, n2 - n1) }
+                if n2 > n1 { s.w.copy_within(2*mode.layout + n1, 2*mode.layout + 2 * n1 - n2, n2 - n1) }
             }
             if source != 0 && (s.band.spread != 3 || blocks > 1 || s.band.tf < 0) {
                 let from = m * mode.bands[source].to_u64() - base
@@ -727,9 +728,9 @@ priv fn shape_all_bands_mode_ext(
             }
         }
         if dual && i == a.intensity { dual = false }
-        let keep = if last || !s.resynth { CELT_NONE } else { CELT_NORM + at - base }
-        let low1 = if low == CELT_NONE { CELT_NONE } else { CELT_NORM + low }
-        let y = CELT_RIGHT + at
+        let keep = if last || !s.resynth { CELT_NONE } else { 2*mode.layout + at - base }
+        let low1 = if low == CELT_NONE { CELT_NONE } else { 2*mode.layout + low }
+        let y = mode.layout + at
         if dual {
             xm = shape_band_ext(mode,mut s,mut r,at,n,bits/2,blocks,CELT_NONE,slm,CELT_NONE,1.0,xm,mut q,extra/2)
             ym = shape_band_ext(mode,mut s,mut r,y,n,bits/2,blocks,CELT_NONE,slm,CELT_NONE,1.0,ym,mut q,extra/2)

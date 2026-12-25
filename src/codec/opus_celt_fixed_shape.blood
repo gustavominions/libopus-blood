@@ -3,7 +3,7 @@
 namespace opus
 
 priv struct CeltFixedShape {
-    w:[i32;5552]=[0;5552]
+    w:[i32;9648]=[0;9648]
     bytes:[u8;1276]=[0;1276]
     energy:[i32;50]=[0;50]
     band:CeltBand=CeltBand {intensity:0,spread:2,seed:0,no_inversion:false}

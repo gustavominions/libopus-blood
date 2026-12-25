@@ -2,15 +2,17 @@
 // See LICENSE.CELT.
 namespace opus
 
-priv const DYN_ENC_IN: u64 = 1536
+priv const DYN_ENC_IN: u64 = 2160
 
 priv struct CeltDynamicEncScratch {
     shape: CeltShape = CeltShape {}
-    x: [f32;3072] = [0.0;3072]
-    pre: [f32;4096] = [0.0;4096]
-    freq: [f32;2048] = [0.0;2048]
-    t: [f32;1536] = [0.0;1536]
-    t1: [f32;1536] = [0.0;1536]
+    x: [f32;4320] = [0.0;4320]
+    pre: [f32;7936] = [0.0;7936]
+    freq: [f32;3840] = [0.0;3840]
+    t: [f32;2160] = [0.0;2160]
+    t1: [f32;2160] = [0.0;2160]
+    qext:OpusRangeEnc=OpusRangeEnc.new(0)
+    qext_len:u64=0
     transform: CeltTransform = CeltTransform {}
 }
 
@@ -42,6 +44,10 @@ priv fn celt_dynamic_encode_frame(
     start: u64,
     end: u64,
 ) -> u64 {
+    k.qext_len=0
+    let scale=celt_mode_qscale(mode)
+    let layout=celt_mode_layout(mode)
+    let history=ENC_PAST*scale
     let lm:u64=0
     while lm<=mode.max_lm && mode.short<<lm!=n { lm+=1 }
     let stride=mode.bands.len()-1
@@ -54,7 +60,9 @@ priv fn celt_dynamic_encode_frame(
     let tell0 = r.tell()
     let tell0_frac = if tell0 == 1 { 1 } else { r.tell_frac() }
     let filled = (tell0 + 4) >> 3
-    let bytes = fix_min(limit.to_i32(), 1275)
+    let max_bytes:i32=if mode.qext {3825} else {1275}
+    let bytes = fix_min(limit.to_i32(),max_bytes)
+    r.shrink(bytes.to_u64())
     let rate: i32 = 0
     let effective: i32 = 0
     if s.vbr && s.bitrate != CELT_NO_LIMIT {
@@ -108,7 +116,7 @@ priv fn celt_dynamic_encode_frame(
         let at=c*DYN_ENC_IN
         for i in 0..count { k.t[i]=pcm[c+i*s.chans] }
         s.s.preemph[c]=celt_preemphasis_mode(mode,k.t[..n],mut k.x[at+overlap..at+overlap+n],s.s.preemph[c])
-        opus_copy(mut k.x[at..at+overlap],s.past[(c+1)*ENC_PAST-overlap..(c+1)*ENC_PAST])
+        opus_copy(mut k.x[at..at+overlap],s.past[(c+1)*history-overlap..(c+1)*history])
     }
     let tone=enc_tone_detect(k.x,n+overlap,DYN_ENC_IN,s.chans,mode.rate,mut k.t)
     let attack=EncTransient {}
@@ -119,7 +127,7 @@ priv fn celt_dynamic_encode_frame(
 
     let old = s.s.comb
     let on=avail>12*ch && !hybrid && !silence && tell+16<=total && s.prediction==2
-    let (comb, code) = enc_prefilter_mode(mut s,mut k.x,mut k.pre,mut k.t,mut k.t1,n,DYN_ENC_IN,mode.short,mode.window,on,avail,tone,attack.estimate)
+    let (comb, code) = enc_prefilter_mode(mut s,mut k.x,mut k.pre,mut k.t,mut k.t1,n,DYN_ENC_IN,mode.short,mode.window,on,avail,tone,attack.estimate,scale)
     let ratio = comb.period.to_f64()
     let pitch_change = (comb.gain > 0.4 || old.gain > 0.4)
         && (!s.s.info.valid || s.s.info.tonality > 0.3)
@@ -186,17 +194,17 @@ priv fn celt_dynamic_encode_frame(
         for i in 0..end {
             let a = mode.bands[i].to_u64() << lm
             let b = mode.bands[i + 1].to_u64() << lm
-            opus_copy(mut k.shape.w[c * CELT_RIGHT + a..c * CELT_RIGHT + b], k.freq[c * n + a..c * n + b])
-            celt_scale(mut k.shape.w[c * CELT_RIGHT + a..c * CELT_RIGHT + b], 1.0 / (1.0e-27 + k.shape.energy[i + c * stride]))
+            opus_copy(mut k.shape.w[c * layout + a..c * layout + b], k.freq[c * n + a..c * n + b])
+            celt_scale(mut k.shape.w[c * layout + a..c * layout + b], 1.0 / (1.0e-27 + k.shape.energy[i + c * stride]))
         }
     }
     let surround=[0.0f32;25]
-    let boosts = enc_boosts_mode(mode.bands,mode.logn,log,log2,s.s.energy.old,start,end,chans,lm,s.lsb,short,s.vbr,s.constrained,effective,s.s.info,s.lfe,surround,tone)
+    let boosts = enc_boosts_mode(mode.bands,mode.logn,log,log2,s.s.energy.old,start,end,chans,lm,s.lsb,short,s.vbr,s.constrained,effective,s.s.info,s.lfe,surround,CeltTone {frequency:tone.frequency*scale.to_f32(),strength:tone.strength})
     let tf = [0i32;25]
     let select = false
     if effective >= 15 * ch && !hybrid && s.complexity >= 2 && !s.lfe && tone.strength<0.98 {
         let price = fix_max(80, 20480 / effective + 2)
-        let from = attack.channel * CELT_RIGHT
+        let from = attack.channel * layout
         select = enc_resolution_mode(mode.bands,k.shape.w[from..from+n],end,short,price,lm,estimate,boosts.importance,mut tf,mut k.t,mut k.t1)
     } else if hybrid && attack.weak {
         tf = [1;25]
@@ -236,7 +244,7 @@ priv fn celt_dynamic_encode_frame(
         } else if short || s.complexity < 3 || avail < 10 * ch {
             s.s.spread.spread = if s.complexity == 0 { 0 } else { 2 }
         } else {
-            enc_spreading_mode(mode.bands,k.shape.w,mut s.s.spread,code!=0,end,chans,lm,CELT_RIGHT,boosts.spread_weight)
+            enc_spreading_mode(mode.bands,k.shape.w,mut s.s.spread,code!=0,end,chans,lm,layout,boosts.spread_weight)
         }
         r.icdf(s.s.spread.spread, CELT_SPREAD_ICDF, 0, 5)
     }
@@ -267,7 +275,7 @@ priv fn celt_dynamic_encode_frame(
     }
     let dual = false
     if chans == 2 {
-        if lm != 0 { dual = enc_dual_stereo_mode(mode.bands,k.shape.w,lm,CELT_RIGHT) }
+        if lm != 0 { dual = enc_dual_stereo_mode(mode.bands,k.shape.w,lm,layout) }
         let v = enc_hysteresis((equiv / 1000).to_f32(), ENC_INTENSITY, ENC_INTENSITY_SLACK, s.s.intensity)
         s.s.intensity = if v < start { start } else if v > end { end } else { v }
     }
@@ -276,14 +284,14 @@ priv fn celt_dynamic_encode_frame(
         if hybrid || s.lfe {
             s.s.saving = 0.0
         } else {
-            trim = enc_trim_mode(mode.bands,k.shape.w,log,end,lm,chans,CELT_RIGHT,s.s.info,mut s.s.saving,estimate,s.s.intensity,equiv,0.0)
+            trim = enc_trim_mode(mode.bands,k.shape.w,log,end,lm,chans,layout,s.s.info,mut s.s.saving,estimate,s.s.intensity,equiv,0.0)
         }
         r.icdf(trim, CELT_TRIM_ICDF, 0, 7)
         tell = r.tell_frac()
     }
 
     if rate > 0 {
-        bytes = fix_min(bytes, 1275 >> (3 - slm))
+        bytes = fix_min(bytes, max_bytes >> (3 - slm))
         let base = if hybrid { fix_max(0, rate - ((9 * ch + 4) << 3)) } else { rate - ((40 * ch + 20) << 3) }
         if s.constrained { base += s.s.offset >> (mode.max_lm.to_i32()-slm) }
         let target = base
@@ -324,6 +332,20 @@ priv fn celt_dynamic_encode_frame(
         r.shrink(bytes.to_u64())
     }
 
+    let qext_bytes:i32=0
+    if mode.qext&&!silence {
+        let offset=ch*80000*n.to_i32()/(8*fs)
+        qext_bytes=fix_max(bytes-1275,fix_max(0,(bytes-offset)*4/5))
+        let pad=(qext_bytes+253)/254
+        let least=((r.tell_frac()+boosted+63)>>6)+2
+        qext_bytes=fix_min(qext_bytes,bytes-least-pad-1)
+        if qext_bytes>20 {
+            let pad=(qext_bytes+253)/254
+            bytes-=qext_bytes+pad+1
+            qext_bytes-=1
+        } else {qext_bytes=0;bytes=fix_min(bytes,1275)}
+        r.shrink(bytes.to_u64())
+    } else if bytes>1275 {bytes=1275;r.shrink(bytes.to_u64())}
     let bits = ((bytes * 8) << 3) - r.tell_frac() - 1
     let anti: i32 = if short && lm >= 2 && bits >= (slm + 2) << 3 { 8 } else { 0 }
     bits -= anti
@@ -344,11 +366,57 @@ priv fn celt_dynamic_encode_frame(
         s.s.coded = a.coded
     }
     enc_fine_energy_mode(mut r,mut s.s.energy,start,end,a.fine,chans,stride)
-    k.shape.band = CeltBand { intensity: a.intensity, spread: s.s.spread.spread, seed: s.s.rng, no_inversion: s.no_inversion }
-    let band_view=CeltBandView { bands:mode.bands, logn:mode.logn, cache_index:mode.cache_index, cache_bits:mode.cache_bits }
-    shape_all_bands_mode(band_view,mut k.shape, mut r, start, end, chans, a, tf, short, ((bytes * 8) << 3) - anti, lm, s.complexity)
-    if anti > 0 { r.bits(if s.s.transients < 2 { 1 } else { 0 }, 1) }
-    enc_final_energy_mode(mut r,mut s.s.energy,start,end,a,bytes*8-r.tell(),chans,stride)
+    k.shape.band=CeltBand {intensity:a.intensity,spread:s.s.spread.spread,seed:s.s.rng,no_inversion:s.no_inversion}
+    let q=QextBandEnc {r:OpusRangeEnc.new(qext_bytes.to_u64()),enabled:mode.qext,total:qext_bytes*64}
+    let short90=mode.short==90*scale
+    let hb=if short90 {QEXT_BANDS_180} else {QEXT_BANDS_240}
+    let hl=if short90 {QEXT_LOGN_180} else {QEXT_LOGN_240}
+    let hc=if short90 {QEXT180_CACHE_INDEX} else {QEXT_CACHE_INDEX50}
+    let hi_cache:[u8]=if short90 {QEXT180_CACHE_BITS[..]} else {QEXT_CACHE_BITS50[..]}
+    let view=CeltBandView {layout,bands:mode.bands,logn:mode.logn,cache_index:mode.cache_index,cache_bits:mode.cache_bits}
+    let backup=EncEnergy {old:s.s.energy.old,error:s.s.energy.error}
+    if qext_bytes>0 {
+        let high_end:u64=if end==mode.effective && (mode.rate==48000||scale==2) && (mode.short==90*scale||mode.short==120*scale) {if scale==2 {14} else {2}} else {0}
+        let high_log=[0.0f32;28]
+        let high_energy=[0.0f32;50]
+        if high_end!=0 {
+            q.r.bit_logp(high_end==14,1)
+            enc_band_energies_mode(hb,k.freq,mut high_energy,mut high_log,high_end,high_end,chans,lm,n)
+            for c in 0..chans {
+                for i in 0..high_end {
+                    let lo=hb[i].to_u64()<<lm
+                    let hi=hb[i+1].to_u64()<<lm
+                    let g=1.0/(1.0e-27+high_energy[c*14+i])
+                    for j in lo..hi {k.shape.w[c*layout+j]=k.freq[c*n+j]*g}
+                }
+            }
+            if chans==2 {q.r.uint(high_end.to_u32(),(high_end+1).to_u32());q.r.bit_logp(dual,1)}
+            let delayed:f32=0.0
+            let coarse=EncCoarse {start:0,end:high_end,chans,lm,budget:qext_bytes*8,decay:16.0,lfe:false,stride:14,effective:high_end}
+            enc_coarse_energy(mut q.r,high_log,mut s.s.qext_energy,coarse,mut delayed,mut k.shape.bytes,s.prediction==0,s.complexity>=4,s.loss,qext_bytes)
+        }
+        let extra=qext_encode_allocation(mode,QextRateSpec {start,end,high:high_end,chans,lm,total:q.total-q.r.tell_frac()-1},log,high_log,tone.frequency,tone.strength,mut q.r)
+        qext_fine_encode(mut q.r,mut s.s.energy.old,mut s.s.energy.error,start,end,stride,chans,extra.fine[..stride],a.fine)
+        shape_all_bands_mode_ext(view,mut k.shape,mut r,start,end,chans,a,tf,short,(bytes<<6)-anti,lm,s.complexity,mut q,extra.pulses[..stride],cap)
+        if high_end!=0 {
+            let high_alloc=CeltAlloc {coded:high_end,intensity:high_end,dual,balance:q.total-q.r.tell_frac()}
+            for i in 0..high_end {
+                high_alloc.pulses[i]=extra.pulses[stride+i]
+                high_alloc.balance-=extra.pulses[stride+i]+ch*extra.fine[stride+i]*8
+            }
+            qext_fine_encode(mut q.r,mut s.s.qext_energy.old,mut s.s.qext_energy.error,0,high_end,14,chans,extra.fine[stride..],[])
+            let view=CeltBandView {layout,bands:hb,logn:hl,cache_index:hc,cache_bits:hi_cache}
+            k.shape.energy=high_energy
+            k.shape.band.intensity=high_end
+            let dummy=QextBandEnc {r:OpusRangeEnc.new(0),enabled:true,highband:true}
+            shape_all_bands_mode_ext(view,mut k.shape,mut q.r,0,high_end,chans,high_alloc,[0i32;21],short,q.total,lm,s.complexity,mut dummy,[],[])
+        }
+    } else if mode.qext {
+        shape_all_bands_mode_ext(view,mut k.shape,mut r,start,end,chans,a,tf,short,(bytes<<6)-anti,lm,s.complexity,mut q,[],cap)
+    } else {shape_all_bands_mode(view,mut k.shape,mut r,start,end,chans,a,tf,short,(bytes<<6)-anti,lm,s.complexity)}
+    if anti>0 {r.bits(if s.s.transients<2 {1} else {0},1)}
+    if qext_bytes>0 {enc_final_energy_mode(mut r,mut backup,start,end,a,bytes*8-r.tell(),chans,stride)}
+    else {enc_final_energy_mode(mut r,mut s.s.energy,start,end,a,bytes*8-r.tell(),chans,stride)}
 
     s.s.leftover = [0.0;50]
     for c in 0..chans {
@@ -366,7 +434,13 @@ priv fn celt_dynamic_encode_frame(
         s.s.energy.old[i] = 0.0
         s.s.energy.old[stride + i] = 0.0
     }
-    s.s.rng = r.s.rng
+    s.s.rng=if qext_bytes>0 {r.s.rng^q.r.s.rng} else {r.s.rng}
+    if qext_bytes>0 {
+        q.r.finish()
+        if q.r.s.error {return 0}
+        k.qext=q.r
+        k.qext_len=qext_bytes.to_u64()
+    }
     r.finish()
     if r.s.error { return 0 }
     bytes.to_u64()
