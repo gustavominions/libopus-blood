@@ -184,20 +184,54 @@ priv fn celt_interleave(mut w: [f32], x: u64, n0: u64, stride: u64, hadamard: bo
 @overflow(wrap)
 priv fn celt_rotate_pass(mut x: [f32], stride: u64, c: f32, s: f32) {
     let n = x.len()
-    for i in 0..n - stride {
-        let a = x[i]
-        let b = x[i + stride]
-        x[i + stride] = c * b + s * a
-        x[i] = c * a - s * b
+    if stride==1 && n>=2 {
+        let carry=x[0]
+        for i in 1..n {
+            let b=x[i]
+            let next=c*b+s*carry
+            x[i-1]=c*carry-s*b
+            carry=next
+        }
+        x[n-1]=carry
+        if n>=3 {
+            carry=x[n-2]
+            let i=n-2
+            while i>0 {
+                i-=1
+                let a=x[i]
+                let next=c*a-s*carry
+                x[i+1]=c*carry+s*a
+                carry=next
+            }
+            x[0]=carry
+        }
+        return
     }
-    if n < 2 * stride + 1 { return }
-    let i = n - 2 * stride
-    while i > 0 {
-        i -= 1
-        let a = x[i]
-        let b = x[i + stride]
-        x[i + stride] = c * b + s * a
-        x[i] = c * a - s * b
+    if stride>=n {return}
+    for lane in 0..stride {
+        let carry=x[lane]
+        let i=lane+stride
+        while i<n {
+            let b=x[i]
+            let next=c*b+s*carry
+            x[i-stride]=c*carry-s*b
+            carry=next
+            i+=stride
+        }
+        x[i-stride]=carry
+        if n>=2*stride+1+lane {
+            i=lane+((n-2*stride-1-lane)/stride)*stride
+            carry=x[i+stride]
+            loop {
+                let a=x[i]
+                let next=c*a-s*carry
+                x[i+stride]=c*carry+s*a
+                carry=next
+                if i==lane {break}
+                i-=stride
+            }
+            x[lane]=carry
+        }
     }
 }
 
