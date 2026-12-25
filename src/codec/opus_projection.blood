@@ -550,9 +550,18 @@ priv fn fixed_project_mix_encode24x4(coeff:[i16],dim:u64,values:[i32],mut out:[i
 @overflow(wrap)
 priv fn project_write16(d: OpusProjectionDecoder,n:u64,mut pcm:[i16]) {
     let rows=d.matrix.rows
-    let samples=[0i32;1020]
+    let samples=[0i32;2040]
     let i=0u64
     if rows>=8 {
+        while i+8<=n {
+            for col in 0..rows {
+                let v=opus_to_i16x8(std.simd.f32x8.load_slice(d.decoder.pcm,col*d.decoder.pcm_stride+i))
+                for j in 0..8u64 {samples[j*rows+col]=v[j]}
+            }
+            project_mix16x4(d.matrix.data,samples[..4*rows],mut pcm[i*rows..(i+4)*rows])
+            project_mix16x4(d.matrix.data,samples[4*rows..8*rows],mut pcm[(i+4)*rows..(i+8)*rows])
+            i+=8
+        }
         while i+4<=n {
             for j in 0..4u64 {
                 for col in 0..rows {samples[j*rows+col]=opus_to_i16(opus_multi_sample(d.decoder,col,i+j))}
@@ -638,9 +647,18 @@ priv fn project_mix24x4(coeff:[i16],values:[i32],mut out:[i32]) {
 @overflow(wrap)
 priv fn project_write24(d:OpusProjectionDecoder,n:u64,mut pcm:[i32]) {
     let rows=d.matrix.rows
-    let samples=[0i32;1020]
+    let samples=[0i32;2040]
     let i=0u64
     if rows>=8 {
+        while i+8<=n {
+            for col in 0..rows {
+                let v=opus_to_i24x8(std.simd.f32x8.load_slice(d.decoder.pcm,col*d.decoder.pcm_stride+i))
+                for j in 0..8u64 {samples[j*rows+col]=v[j]}
+            }
+            project_mix24x4(d.matrix.data,samples[..4*rows],mut pcm[i*rows..(i+4)*rows])
+            project_mix24x4(d.matrix.data,samples[4*rows..8*rows],mut pcm[(i+4)*rows..(i+8)*rows])
+            i+=8
+        }
         while i+4<=n {
             for j in 0..4u64 {
                 for col in 0..rows {samples[j*rows+col]=opus_to_i24(opus_multi_sample(d.decoder,col,i+j))}
