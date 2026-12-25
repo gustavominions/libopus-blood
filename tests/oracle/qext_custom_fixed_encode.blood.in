@@ -1,0 +1,77 @@
+namespace opus
+@overflow(wrap)
+pub fn main() -> u8 needs {std.sys.Stdio} fails {std.sys.IoError} {
+    let res24=true
+    let id:u64=0
+    let seed:u32=0x6d289a33
+    let packets:u64=0
+    let extensions:u64=0
+    for rate in [48000u64,96000] {
+        for ch in [1u64,2] {
+            for shortn in [90u64,120] {
+            for units in [1u64,2,4,8] {
+                for vbr in [false,true] {
+                    for b in [128000i32,256000,512000,750000] {
+                        for complexity in [0i32,5,9] {
+                        id+=1
+                        let n=rate*units*shortn/48000
+                        let e=match OpusCustomFixedEncoder.new_qext(rate,n,ch) {.Some(v)=>v,_=>return 1}
+                        let d=match OpusCustomFixedDecoder.new_qext(rate,n,ch) {.Some(v)=>v,_=>return 1}
+                        let _=e.set_bitrate(b*ch.to_i32())
+                        e.set_vbr(vbr)
+                        e.set_vbr_constraint(false)
+                        let _=e.set_complexity(complexity)
+                        let pcm=[0i32;11520]
+                        let pcm16=[0i16;11520]
+                        let out=[0u8;22956]
+                        let decoded=[0i32;11520]
+                        let decoded16=[0i16;11520]
+                        for t in 0..6u64 {
+                            for i in 0..n*ch {
+                                seed=celt_rand(seed)
+                                pcm[i]=((seed>>8).to_i32()-8388608)/2
+                                if t==2&&i<n*ch/2 {pcm[i]/=1000}
+                                if t==3||t==4 {pcm[i]=(3355443.0*std.f32.sin((i/ch+t*n).to_f32()*0.11)).to_i32()}
+                                if t==5 {pcm[i]=0}
+                                pcm16[i]=(pcm[i]>>8).to_i16()
+                            }
+                            let len=match if res24 {e.encode24(pcm[..n*ch],mut out)} else {e.encode(pcm16[..n*ch],mut out)} {
+                                .Some(v)=>v,
+                                _=>{std.sys.Stdio.write_out(std.bytes.of_str("fail $id $rate $ch $units $vbr $b $t\n"))?;return 2}
+                            }
+                            let p=out[..len]
+                            let parsed=match opus_parse_packet(p) {.Some(v)=>v,_=>{std.sys.Stdio.write_out(std.bytes.of_str("parse $id $rate $ch $units $vbr $b $t $len\n"))?;return 3}}
+                            let data=p[parsed.consumed-parsed.padding..parsed.consumed]
+                            let ext_count:u64=0
+                            if opus.packet.ExtensionIterator.new(data.len(),parsed.count) is .Some(v) {
+                                let it=v
+                                while it.find(data,124) is .Some(ext) {if ext.len>0 {ext_count+=1}}
+                            }
+                            let got=if res24 {d.decode24(p,mut decoded)} else {
+                                let result=d.decode(p,mut decoded16)
+                                for i in 0..n*ch {decoded[i]=decoded16[i].to_i32()*256}
+                                result
+                            }
+                            if got!=.Some(n)||d.final_range()!=e.final_range() {
+                                std.sys.Stdio.write_out(std.bytes.of_str("range $id $rate $ch $units $vbr $b $t $len $ext_count ${d.final_range()} ${e.final_range()}\n"))?
+                                return 4
+                            }
+                            let digest:u64=14695981039346656037
+                            for v in decoded[..n*ch] {digest=(digest^v.to_u32().to_u64())*1099511628211}
+                            let hex=std.bytes.Bytes.with_capacity(len*2)
+                            for v in p {hex.push_hex(v.to_u64(),2,.Lower)}
+                            std.sys.Stdio.write_out(std.bytes.of_str("$id $rate $ch $n ${e.final_range()} $ext_count $digest "))?
+                            std.sys.Stdio.write_out(std.bytes.of_str(std.text.from_utf8_lossy(hex.view_of())))?
+                            std.sys.Stdio.write_out(std.bytes.of_str("\n"))?
+                            packets+=1
+                            extensions+=ext_count
+                        }
+                    }
+                }
+            }
+        }
+    }
+    }
+    }
+    0
+}

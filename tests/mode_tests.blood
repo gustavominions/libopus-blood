@@ -1120,3 +1120,32 @@ test "custom qext encoder at 96k" {
         } else {assert false}
     } else {assert false}
 }
+
+test "fixed custom qext encoder at 96k" {
+    if OpusCustomFixedEncoder.new_qext(96000,1920,2) is .Some(e) {
+        let _=e.set_bitrate(1024000)
+        e.set_vbr(false)
+        let _=e.set_complexity(9)
+        let pcm=[0i32;3840]
+        let seed:u32=12345
+        for i in 0..3840u64 {
+            seed=celt_rand(seed)
+            pcm[i]=((seed>>8).to_i32()-8388608)/2
+        }
+        let packet=[0u8;3826]
+        if e.encode24(pcm,mut packet) is .Some(n) {
+            assert n==2560
+            let p=packet[..n]
+            if opus_parse_packet(p) is .Some(info) {
+                let padding=p[info.consumed-info.padding..info.consumed]
+                if opus.packet.ExtensionIterator.new(padding.len(),1) is .Some(it) {
+                    assert it.find(padding,124) is .Some(_)
+                } else {assert false}
+            } else {assert false}
+            if OpusFixedQext96Decoder.new(2,true) is .Some(d) {
+                assert d.decode24(p,mut pcm)==.Some(1920)
+                assert d.final_range()==e.final_range()
+            } else {assert false}
+        } else {assert false}
+    } else {assert false}
+}

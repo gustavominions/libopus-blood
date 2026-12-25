@@ -310,7 +310,7 @@ priv fn celt_fixed_compute_mdcts(mode:CeltMode,m:CeltFixedMdct,mut k:CeltFixedMd
     let blocks=if transient {1u64<<lm} else {1}
     let width=n/blocks
     let sub_lm=if transient {0} else {lm}
-    let tmp=[0i32;1024]
+    let tmp=[0i32;1920]
     for c in 0..channels {
         for b in 0..blocks {
             let at=c*stride+b*width

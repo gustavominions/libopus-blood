@@ -156,7 +156,7 @@ priv fn celt_fixed_pitch_best(xcorr:[i32],y:[i16],n:u64,sh:i32,maxcorr:i32) -> (
 priv fn celt_fixed_pitch_search(x:[i16],y:[i16],len:u64,most:u64) -> u64 {
     let a=[0i16;512]
     let b=[0i16;1024]
-    let corr=[0i32;512]
+    let corr=[0i32;1024]
     let peak:i32=1
     for j in 0..len/4 { a[j]=x[2*j]; peak=fix_max(peak,a[j].to_i32().abs()) }
     for j in 0..(len+most)/4 { b[j]=y[2*j]; peak=fix_max(peak,b[j].to_i32().abs()) }
@@ -228,7 +228,7 @@ priv fn celt_fixed_pitch_undouble(x:[i16],max0:u64,min0:u64,n0:u64,pitch:u64,old
     let here=x[maxp..maxp+n]
     let xx=celt_fixed_pitch_dot(here,here)
     let xy=celt_fixed_pitch_dot(here,x[maxp-t0..maxp-t0+n])
-    let yy=[0i32;513]
+    let yy=[0i32;1025]
     yy[0]=xx
     let v=xx
     for i in 1..maxp+1 {

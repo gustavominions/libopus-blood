@@ -92,6 +92,17 @@ pub fn OpusCustomFixedEncoder.new(descriptor:OpusCustomMode) -> Option<OpusCusto
     .Some(OpusCustomFixedEncoder {descriptor,mode,mdct,codec})
 }
 
+pub fn OpusCustomFixedEncoder.new_qext(rate:u64,frame_size:u64,channels:u64) -> Option<OpusCustomFixedEncoder> {
+    if channels<1||channels>2 {return .None}
+    let mode=celt_mode_new_qext(rate,frame_size)?
+    if !(rate==48000&&(mode.short==90||mode.short==120)||celt_mode_qscale(mode)==2) {return .None}
+    let descriptor=OpusCustomMode {frame_size,channels,rate,short:mode.short,max_lm:mode.max_lm,overlap:mode.overlap,bands:mode.effective,standard:false}
+    let mdct=celt_fixed_mdct_new_mode(mode,true)?
+    let codec=celt_fixed_encoder_new(mode,channels)
+    codec.qext=true
+    .Some(OpusCustomFixedEncoder {descriptor,mode,mdct,codec})
+}
+
 pub fn OpusCustomFixedEncoder.reset(mut e:OpusCustomFixedEncoder) {e.codec.s=CeltFixedEncState {}}
 pub fn OpusCustomFixedEncoder.set_signalling(mut e:OpusCustomFixedEncoder,v:bool) {e.codec.signalling=v}
 pub fn OpusCustomFixedEncoder.final_range(e:OpusCustomFixedEncoder) -> u32 {e.codec.s.rng}
@@ -155,23 +166,28 @@ priv fn custom_fixed_encode_input(mut e:OpusCustomFixedEncoder,pcm:[i16],res:[i3
     let header:u64=if e.codec.signalling {1} else {0}
     let lm:u64=0
     while lm<=e.mode.max_lm && (e.mode.short<<lm)!=n {lm+=1}
+    if e.codec.qext&&!e.codec.signalling {return .None}
     if lm>e.mode.max_lm || output.len()<2+header {return .None}
     if e.codec.signalling {
         let tmp=(e.mode.effective-e.codec.end)/2
         if tmp>7 {return .None}
         let base=(tmp<<5).to_u8()
-        if e.mode.rate==48000 && e.mode.short==120 {
+        if e.codec.qext||e.mode.rate==48000 && e.mode.short==120 {
             base=match tmp {0=>0xe0,1=>0xc0,2=>0xa0,4=>0x80,_=>return .None}
         }
         e.codec.end=e.mode.effective-2*tmp
         output[0]=base|(lm.to_u8()<<3)|(if e.codec.coded==2 {4u8} else {0u8})
     }
-    let limit=std.num.min(output.len()-header,1275)
+    let limit=std.num.min(output.len()-header,if e.codec.qext {3825} else {1275})
     let r=OpusRangeEnc.new(limit)
     let bytes=if res.is_empty() {celt_fixed_encode_frame(mut e.codec,e.mode,e.mdct,mut e.scratch,mut r,pcm,n,limit)}
         else {celt_fixed_encode_res24(mut e.codec,e.mode,e.mdct,mut e.scratch,mut r,res,n,limit)}
     if bytes<2 {return .None}
     let encoded=r.output()
+    if e.codec.qext&&e.scratch.qext_len!=0 {
+        let len=e.scratch.qext_len
+        return enc_pack_qext(output[0],encoded[..bytes],[bytes],output.len(),false,mut output,e.scratch.qext.output()[..len],[len],[],0)
+    }
     for i in 0..bytes {output[header+i]=encoded[i]}
     .Some(header+bytes)
 }

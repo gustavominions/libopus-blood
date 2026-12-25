@@ -54,10 +54,10 @@ priv struct CeltFixedEncScratch {
     shape:CeltFixedShape=CeltFixedShape {}
     qext:OpusRangeEnc=OpusRangeEnc.new(0)
     qext_len:u64=0
-    input:[i32;3072]=[0;3072]
-    freq:[i32;2048]=[0;2048]
-    norm:[i32;2048]=[0;2048]
-    t:[i16;1536]=[0;1536]
+    input:[i32;4320]=[0;4320]
+    freq:[i32;3840]=[0;3840]
+    norm:[i32;3840]=[0;3840]
+    t:[i16;2160]=[0;2160]
     tf_temp:[i32;208]=[0;208]
     tf_temp2:[i32;208]=[0;208]
     saved:[u8;1276]=[0;1276]
@@ -81,6 +81,8 @@ priv fn celt_fixed_encode_res24(mut e:CeltFixedEncoder,mode:CeltMode,m:CeltFixed
 priv fn celt_fixed_encode_input(mut e:CeltFixedEncoder,mode:CeltMode,m:CeltFixedMdct,mut k:CeltFixedEncScratch,mut r:OpusRangeEnc,pcm:[i16],res:[i32],n:u64,limit:u64) -> u64 {
 
     k.qext_len=0
+    let scale=celt_mode_qscale(mode)
+    let layout=if scale==2 {2048u64} else {1024u64}
     let lm:u64=0
     while lm<=mode.max_lm && (mode.short<<lm)!=n {lm+=1}
     let chans=e.coded
@@ -146,9 +148,9 @@ priv fn celt_fixed_encode_input(mut e:CeltFixedEncoder,mode:CeltMode,m:CeltFixed
     for c in 0..cc {
         let at=c*span
         e.s.preemph[c]=if res.is_empty() {
-            celt_fixed_preemphasis(mode.rate,pcm[c..],mut k.input[at+ov..at+span],cc,e.upsample,e.s.preemph[c])
-        } else {celt_fixed_preemphasis24(mode.rate,res[c..],mut k.input[at+ov..at+span],cc,e.upsample,e.s.preemph[c])}
-        for i in 0..ov {k.input[at+i]=e.s.pf.history[(c+1)*1024-ov+i]}
+            celt_fixed_preemphasis_mode(mode.rate,mode.qext,pcm[c..],mut k.input[at+ov..at+span],cc,e.upsample,e.s.preemph[c])
+        } else {celt_fixed_preemphasis24_mode(mode.rate,mode.qext,res[c..],mut k.input[at+ov..at+span],cc,e.upsample,e.s.preemph[c])}
+        for i in 0..ov {k.input[at+i]=e.s.pf.history[(c+1)*1024*scale-ov+i]}
     }
     let tone=celt_fixed_tone_detect(k.input,span,cc,mode.rate,mut k.t)
     let tr=CeltFixedTransient {}
@@ -323,21 +325,26 @@ priv fn celt_fixed_encode_input(mut e:CeltFixedEncoder,mode:CeltMode,m:CeltFixed
     celt_fixed_fine_encode(mut r,mut e.s.energy,start,end,stride,chans,a.fine,[])
     k.shape.band=CeltBand {intensity:a.intensity,spread:e.s.spread_decision,seed:e.s.rng,no_inversion:e.no_inversion}
     k.shape.energy=amp
-    for c in 0..chans {for i in 0..n {k.shape.w[c*CELT_RIGHT+i]=k.norm[c*n+i]}}
-    let bm=CeltBandView {bands:mode.bands,logn:mode.logn,cache_index:mode.cache_index,cache_bits:mode.cache_bits}
+    for c in 0..chans {for i in 0..n {k.shape.w[c*layout+i]=k.norm[c*n+i]}}
+    let bm=CeltBandView {layout,bands:mode.bands,logn:mode.logn,cache_index:mode.cache_index,cache_bits:mode.cache_bits}
     let q=QextBandEnc {r:OpusRangeEnc.new(qext_bytes.to_u64()),enabled:m.qext,total:qext_bytes*64}
+    let short90=mode.short==90*scale
+    let hb=if short90 {QEXT_BANDS_180} else {QEXT_BANDS_240}
+    let hl=if short90 {QEXT_LOGN_180} else {QEXT_LOGN_240}
+    let hc=if short90 {QEXT180_CACHE_INDEX} else {QEXT_CACHE_INDEX50}
+    let hi_cache:[u8]=if short90 {QEXT180_CACHE_BITS[..]} else {QEXT_CACHE_BITS50[..]}
     let backup=CeltFixedEnergy {old:e.s.energy.old,error:e.s.energy.error,delayed:e.s.energy.delayed}
     if qext_bytes>0 {
-        let high_end:u64=if end==stride&&mode.rate==48000&&mode.short==120 {2} else {0}
+        let high_end:u64=if end==stride&&(mode.rate==48000||scale==2)&&(mode.short==90*scale||mode.short==120*scale) {if scale==2 {14} else {2}} else {0}
         let high_log=[0i32;28]
         let high_amp=[0i32;50]
         if high_end!=0 {
-            q.r.bit_logp(false,1)
-            celt_fixed_band_energy_view(QEXT_BANDS_240,QEXT_LOGN_240,k.freq,mut high_amp,high_end,chans,lm,n)
+            q.r.bit_logp(high_end==14,1)
+            celt_fixed_band_energy_view(hb,hl,k.freq,mut high_amp,high_end,chans,lm,n)
             celt_fixed_amp_log_mode(high_amp,mut high_log,high_end,high_end,14,chans,true)
-            celt_fixed_normalise_view(QEXT_BANDS_240,k.freq,mut k.norm,high_amp,high_end,chans,lm,n)
+            celt_fixed_normalise_view(hb,k.freq,mut k.norm,high_amp,high_end,chans,lm,n)
             for c in 0..chans {
-                for j in QEXT_BANDS_240[0].to_u64()<<lm..QEXT_BANDS_240[high_end].to_u64()<<lm {k.shape.w[c*CELT_RIGHT+j]=k.norm[c*n+j]}
+                for j in hb[0].to_u64()<<lm..hb[high_end].to_u64()<<lm {k.shape.w[c*layout+j]=k.norm[c*n+j]}
             }
             if chans==2 {q.r.uint(high_end.to_u32(),(high_end+1).to_u32());q.r.bit_logp(dual,1)}
             e.s.qext_energy.delayed=0
@@ -354,7 +361,7 @@ priv fn celt_fixed_encode_input(mut e:CeltFixedEncoder,mode:CeltMode,m:CeltFixed
                 alloc.balance-=extra.pulses[stride+i]+ch*extra.fine[stride+i]*8
             }
             celt_fixed_fine_encode(mut q.r,mut e.s.qext_energy,0,high_end,14,chans,extra.fine[stride..],[])
-            let view=CeltBandView {bands:QEXT_BANDS_240,logn:QEXT_LOGN_240,cache_index:QEXT_CACHE_INDEX50,cache_bits:QEXT_CACHE_BITS50}
+            let view=CeltBandView {layout,bands:hb,logn:hl,cache_index:hc,cache_bits:hi_cache}
             k.shape.energy=high_amp
             k.shape.band.intensity=high_end
             let dummy=QextBandEnc {r:OpusRangeEnc.new(0),enabled:true,highband:true}

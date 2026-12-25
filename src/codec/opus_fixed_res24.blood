@@ -162,12 +162,20 @@ pub fn OpusFixedProjectionDecoder.conceal24(mut d:OpusFixedProjectionDecoder,sam
 
 @overflow(wrap)
 priv fn celt_fixed_preemphasis24(rate:u64,pcm:[i32],mut out:[i32],stride:u64,upsample:u64,mem:i32) -> i32 {
-    let c=celt_fixed_preemph(rate)
+    celt_fixed_preemphasis24_mode(rate,false,pcm,mut out,stride,upsample,mem)
+}
+
+@overflow(wrap)
+priv fn celt_fixed_preemphasis24_mode(rate:u64,qext:bool,pcm:[i32],mut out:[i32],stride:u64,upsample:u64,mem:i32) -> i32 {
+    let c=celt_fixed_preemph_mode(rate,qext)
     let m=mem
     for i in 0..out.len() {
         let x=if i%upsample==0 {fix_limit(pcm[i/upsample*stride],-16777216,16777216)<<4} else {0}
         if c[1]!=0 {
-            let t=celt_fix_mul16(c[2],x)<<3
+            let t=if qext&&rate==96000 {
+                let coef2=(c[2]<<18)+celt_fix_pshr(((1<<25)-c[3]*c[2])*c[2],7)
+                celt_fix_q31(coef2,x)<<1
+            } else {celt_fix_mul16(c[2],x)<<3}
             out[i]=t+m
             m=celt_fix_mul16(c[1],out[i])-celt_fix_mul16(c[0],t)
         } else {
