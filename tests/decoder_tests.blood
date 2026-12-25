@@ -348,3 +348,24 @@ test "stereo pcm conversion matches scalar rounding" {
         assert out[2*i+1]==opus_to_i16(k.pcm1[i]).to_i16()
     }
 }
+
+test "stereo deemphasis preserves independent channel state" {
+    let s=CeltDecoder.new(2)
+    let seed:u32=0x1042a9e3
+    for i in 0..s.mem.len() {
+        seed=celt_rand(seed)
+        s.mem[i]=seed.to_i32().to_f32()/65536.0
+    }
+    s.preemph=[0.01,-0.02]
+    let a=[0f32;960]
+    let b=[0f32;960]
+    let ra=[0f32;960]
+    let rb=[0f32;960]
+    for n in [120u64,240,480,960] {
+        let m0=celt_output_channel(s.mem[CELT_HISTORY-n..CELT_HISTORY],mut ra[..n],s.preemph[0],1)
+        let m1=celt_output_channel(s.mem[CELT_MEM+CELT_HISTORY-n..CELT_MEM+CELT_HISTORY],mut rb[..n],s.preemph[1],1)
+        celt_output(mut s,mut a[..n],mut b[..n],n)
+        assert s.preemph[0].to_bits()==m0.to_bits()&&s.preemph[1].to_bits()==m1.to_bits()
+        for i in 0..n {assert a[i].to_bits()==ra[i].to_bits()&&b[i].to_bits()==rb[i].to_bits()}
+    }
+}
