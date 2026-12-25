@@ -479,7 +479,7 @@ pub fn CeltEncoder.frame(
         let at = c * ENC_IN + 120
         if s.upsample != 1 { opus_zero(mut k.x[at..at + n]) }
         for i in 0..count { k.x[at + i * s.upsample] = 32768.0 * pcm[c + i * s.chans] }
-        if peak > 2.0 { for i in at..at + n { k.x[i] = std.f32.max(-65536.0, std.f32.min(65536.0, k.x[i])) } }
+        if peak > 65536.0 { for i in at..at + n { k.x[i] = std.f32.max(-65536.0, std.f32.min(65536.0, k.x[i])) } }
         for i in at..at + n {
             let v = k.x[i]
             k.x[i] = v - m

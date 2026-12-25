@@ -234,3 +234,26 @@ test "silk sixty ms fec under tight budget" {
         }
     } else { assert false }
 }
+
+test "float encoder preserves pcm headroom" {
+    if OpusEncoder.new(48000,1,.CeltOnly) is .Some(e) {
+        if OpusEncoder.new(48000,1,.CeltOnly) is .Some(ref) {
+            let c=OpusConfig {bitrate:128000,complexity:0}
+            e.configure(c);ref.configure(c)
+            let k=OpusEncScratch.new()
+            let kr=OpusEncScratch.new()
+            let f=[0.0f32;960]
+            let pcm=[0i32;960]
+            for i in 0..pcm.len() {
+                pcm[i]=((i*104729)%25000000).to_i32()-12500000
+                f[i]=pcm[i].to_f32()/8388608.0
+            }
+            let packet=[0u8;1276]
+            let expected=[0u8;1276]
+            if e.encode_float(mut k,f,mut packet) is .Some(n) {
+                assert ref.encode24(mut kr,pcm,mut expected)==.Some(n)
+                for i in 0..n {assert packet[i]==expected[i]}
+            } else {assert false}
+        } else {assert false}
+    } else {assert false}
+}

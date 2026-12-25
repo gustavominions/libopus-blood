@@ -149,3 +149,25 @@ test "surround mask reset" {
         } else { assert false }
     } else { assert false }
 }
+
+test "multistream float input preserves headroom" {
+    if OpusMultiEncoder.new(48000,2,2,0,[0u8,1],.CeltOnly) is .Some(e) {
+        if OpusMultiEncoder.new(48000,2,2,0,[0u8,1],.CeltOnly) is .Some(ref) {
+            let c=OpusConfig {bitrate:256000,complexity:0}
+            assert e.configure_checked(c)
+            assert ref.configure_checked(c)
+            let f=[0.0f32;1920]
+            let pcm=[0i32;1920]
+            for i in 0..pcm.len() {
+                pcm[i]=((i*104729)%25000000).to_i32()-12500000
+                f[i]=pcm[i].to_f32()/8388608.0
+            }
+            if e.encode_float(f) is .Some(a) {
+                if ref.encode24(pcm) is .Some(b) {
+                    assert a.len()==b.len()
+                    for i in 0..a.len() {assert a[i]==b[i]}
+                } else {assert false}
+            } else {assert false}
+        } else {assert false}
+    } else {assert false}
+}

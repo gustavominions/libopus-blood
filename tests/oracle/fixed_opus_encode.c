@@ -68,6 +68,9 @@ int main(void)
 #ifdef ORACLE_FLOAT
         float input[23040];
         for(int i=0;i<len*ch;i++)input[i]=((int32_t)pcm[i]*256+(pcm[i]==0?0:(i*137+trial*19)%256))/8388608.f;
+        #ifdef ORACLE_HEADROOM
+        for(int i=0;i<len*ch;i++)input[i]*=trial==0?1.5f:trial==1?5.f:12.f;
+#endif
         int n=opus_encode_float(st,input,len,bytes,sizeof(bytes));
 #elif defined(ENABLE_RES24)
         int32_t input[23040];

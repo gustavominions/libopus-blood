@@ -348,7 +348,7 @@ pub fn OpusEncoder.encode_float(mut e: OpusEncoder, mut k: OpusEncScratch, pcm: 
     for i in 0..n * e.channels {
         let sample = pcm[i]
         if !sample.is_finite() { return .None }
-        k.input[i] = std.f32.max(-1.0, std.f32.min(1.0, sample))
+        k.input[i] = sample
     }
     enc_packet(mut e, mut k, n, 24, mut out)
 }
@@ -1118,6 +1118,13 @@ priv fn enc_frame(
         opus_copy(mut k.pcm[new..end],k.input[from..from+n*chans])
     } else {
         enc_no_dc(k.input[from..from + n * chans], mut k.pcm[new..end], mut e.s.hp, chans, rate)
+    }
+
+    let energy:f32=0.0
+    for v in k.pcm[new..end] {energy+=v*v}
+    if !(energy<1.0e9) {
+        opus_zero(mut k.pcm[new..end])
+        e.s.hp=[0.0;4]
     }
 
     if e.dred_duration>0 {

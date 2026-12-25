@@ -436,7 +436,7 @@ priv fn multi_encode(mut e: OpusMultiEncoder, pcm16: [i16], pcmf: [f32], pcm24: 
                 } else if pcm24.len() != 0 {
                     pcm24[at].to_f32() * (1.0 / 8388608.0)
                 } else {
-                    std.f32.max(-1.0, std.f32.min(1.0, pcmf[at]))
+                    pcmf[at]
                 }
             }
         }

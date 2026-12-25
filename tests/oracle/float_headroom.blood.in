@@ -1,0 +1,44 @@
+namespace opus
+
+@overflow(wrap)
+pub fn main() -> u8 needs {std.sys.Stdio} fails {std.sys.IoError} {
+    for rate in [48000u64,96000] {
+        for ch in [1u64,2] {
+            for app in [2051i32,2053] {
+                for units in [4u64,8,16] {
+                    for bitrate in [12000i32,64000,128000] {
+                        for mode in 0..4i32 {
+                            let e=match OpusEncoder.new(rate,ch,match app {2048=>.Voip,2049=>.Audio,2052=>.SilkOnly,2053=>.CeltOnly,_=>.LowDelay}) {.Some(v)=>v,_=>return 2}
+                            let k=OpusEncScratch.new()
+                            e.configure(OpusConfig {bitrate,complexity:if mode%2!=0 {9} else {0},signal:if mode%3==0 {.Voice} else if mode%3==1 {.Music} else {.Auto},
+                                vbr:mode%2==0,constrained:mode%3!=0,fec:mode%4==3,loss:if mode%4==3 {15} else {0}})
+                            let len=rate*units/400
+                            let pcm=[0i16;23040]
+                            let input=[0.0f32;23040]
+                            let out=[0u8;22956]
+                            let period=rate/500*ch
+                            for trial in 0..3u64 {
+                                let seed:u32=0x78a5b431+trial.to_u32()
+                                let scale:f32=if trial==0 {1.5} else if trial==1 {5.0} else {12.0}
+                                for i in 0..len*ch {
+                                    seed=celt_rand(seed)
+                                    let v=((seed&65535).to_i32()-32768)>>(trial%7).to_i32()
+                                    if i>=period&&trial%4!=0 {let p=pcm[i-period].to_i32();v=(v>>3)+p-(p>>3)}
+                                    pcm[i]=v.to_i16()
+                                    let q=pcm[i].to_i32()*256+if pcm[i]==0 {0} else {((i*137+trial*19)%256).to_i32()}
+                                    input[i]=(q.to_f32()/8388608.0)*scale
+                                }
+                                let n=match e.encode_float(mut k,input[..len*ch],mut out) {.Some(v)=>v,_=>return 3}
+                                let h:u64=14695981039346656037
+                                for v in out[..n] {h=(h^v.to_u64())*1099511628211}
+                                for v in [n.to_u32(),e.final_range(),out[0].to_u32()] {h=(h^v.to_u64())*1099511628211}
+                                std.sys.Stdio.write_out(std.bytes.of_str("$rate $ch $app $units $bitrate $mode $trial $h\n"))?
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    0
+}

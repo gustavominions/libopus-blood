@@ -79,9 +79,9 @@ priv fn info_resample(mut s: InfoState, mut k: InfoScratch, pcm: [f32], chans: u
     let from = at * rate / 24000
     let n = count * rate / 24000
     if chans == 2 {
-        for i in 0..n { k.mono[i] = 0.5 * (pcm[2 * (from + i)] + pcm[2 * (from + i) + 1]) }
+        for i in 0..n { k.mono[i] = 0.5*std.f32.max(-2.0,std.f32.min(2.0,pcm[2*(from+i)]+pcm[2*(from+i)+1])) }
     } else {
-        for i in 0..n { k.mono[i] = pcm[from + i] }
+        for i in 0..n { k.mono[i] = std.f32.max(-2.0,std.f32.min(2.0,pcm[from+i])) }
     }
     match rate {
         48000 => info_down2(mut s.down, mut s.input[to..to + count], k.mono, n)

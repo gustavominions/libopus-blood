@@ -224,8 +224,10 @@ priv fn celt_synthesis_mode_ext(mode:CeltMode,mut k:CeltSynthesisScratch,x:[f32]
 priv fn celt_preemphasis_mode(mode: CeltMode, pcm: [f32], mut out: [f32], mem: f32) -> f32 {
     let c=mode.preemph
     let m=mem
+    let clip=false
+    for v in pcm {if v.abs()>65536.0 {clip=true}}
     for i in 0..pcm.len() {
-        let x=32768.0*std.f32.max(-2.0,std.f32.min(2.0,pcm[i]))
+        let x=32768.0*(if clip {std.f32.max(-2.0,std.f32.min(2.0,pcm[i]))} else {pcm[i]})
         if c[1]!=0.0 {
             let t=c[2]*x
             out[i]=t+m
