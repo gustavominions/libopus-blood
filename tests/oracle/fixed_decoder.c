@@ -34,12 +34,24 @@ static void emit(int rate,int n,int channels,int coded,int lm,int signalling,int
     check(opus_custom_encoder_ctl(e,OPUS_SET_VBR(0)));
     int count=m->shortMdctSize<<lm;
     printf("test \"native fixed decoder %d %d %d %d %d %d %d %d\" {\n",rate,n,channels,coded,lm,signalling,down,start);
-    printf("    let mode=match celt_mode_new(%d,%d) { .Some(m)=>m, .None=>{ assert false; return } }\n",rate,n);
-    printf("    let m=match celt_fixed_mdct_new(mode) { .Some(m)=>m, .None=>{ assert false; return } }\n");
-    printf("    let d=celt_fixed_decoder_new(mode,%d)\n    let k=CeltFixedDecoderScratch {}\n    let pcm=[0i16;%d]\n",channels,count*channels/down);
-    printf("    d.signalling=%s\n    d.coded=%d\n    d.downsample=%d\n    d.start=%d\n",signalling?"true":"false",coded,down,start);
+    if(down==1) {
+        printf("    let mode=match OpusCustomMode.new_rate(%d,%d,%d) { .Some(m)=>m, .None=>{ assert false; return } }\n",rate,n,channels);
+        printf("    let d=match OpusCustomFixedDecoder.new(mode) { .Some(d)=>d, .None=>{ assert false; return } }\n");
+        printf("    let pcm=[0i16;%d]\n",count*channels);
+        printf("    d.set_signalling(%s)\n    assert d.set_channels(%d)\n    assert d.set_bands(%d,%d)\n",signalling?"true":"false",coded,start,m->effEBands);
+        printf("    assert d.lookahead()==%d\n",m->overlap);
+    } else {
+        printf("    let mode=match celt_mode_new(%d,%d) { .Some(m)=>m, .None=>{ assert false; return } }\n",rate,n);
+        printf("    let m=match celt_fixed_mdct_new(mode) { .Some(m)=>m, .None=>{ assert false; return } }\n");
+        printf("    let d=celt_fixed_decoder_new(mode,%d)\n    let k=CeltFixedDecoderScratch {}\n    let pcm=[0i16;%d]\n",channels,count*channels/down);
+        printf("    d.signalling=%s\n    d.coded=%d\n    d.downsample=%d\n    d.start=%d\n",signalling?"true":"false",coded,down,start);
+    }
     uint32_t rng=0x376d9c0f;
-    for(int frame=0;frame<8;frame++) {
+    int frames=8;
+#ifdef TEST_LONG_PLC
+    frames=49;
+#endif
+    for(int frame=0;frame<frames;frame++) {
         int16_t x[2048],y[2048];
         unsigned char p[1275];
         for(int i=0;i<count*coded;i++) {
@@ -47,16 +59,37 @@ static void emit(int rate,int n,int channels,int coded,int lm,int signalling,int
             x[i]=frame==0||frame==7?0:frame>=2?(((i/coded+frame*count)%101)<35?3932:-1966)+((int)(rng&65535)-32768)/32:((int)(rng&65535)-32768)/4;
         }
         int bytes=opus_custom_encode(e,x,count,p,sizeof(p));
-        if(bytes<=1||opus_custom_decode(d,p,bytes,y,count/down)!=count/down) abort();
+        int lost=0;
+#ifdef TEST_NOISE_PLC
+        lost=frame==0||frame==2||frame==3||frame==5||frame==7;
+#endif
+#ifdef TEST_PERIODIC_PLC
+        lost=frame==3||frame==4||frame==6;
+#endif
+#ifdef TEST_LONG_PLC
+        lost=(frame>=3&&frame<=45);
+#endif
+        if(bytes<=1||opus_custom_decode(d,lost?NULL:p,lost?0:bytes,y,count/down)!=count/down) abort();
         uint32_t range;
         check(opus_custom_decoder_ctl(d,OPUS_GET_FINAL_RANGE(&range)));
         uint64_t h=UINT64_C(14695981039346656037);
         for(int i=0;i<count*channels/down;i++) h=(h^(uint32_t)(int32_t)y[i])*UINT64_C(1099511628211);
-        printf("    let p%d=[%uu8",frame,p[0]);
-        for(int i=1;i<bytes;i++) printf(",%u",p[i]);
-        printf("]\n");
-        printf("    assert celt_fixed_packet(mut d,mode,m,mut k,p%d,%d,mut pcm) is .Some(%d)\n",frame,count/down,count/down);
-        printf("    assert d.rng==%uu32\n",range);
+        if(lost) {
+            if(down==1) printf("    assert d.conceal(%d,mut pcm) is .Some(%d)\n",count,count);
+            else printf("    assert celt_fixed_packet(mut d,mode,m,mut k,[],%d,mut pcm) is .Some(%d)\n",count/down,count/down);
+        }
+        else {
+            printf("    let p%d=[%uu8",frame,p[0]);
+            for(int i=1;i<bytes;i++) printf(",%u",p[i]);
+            printf("]\n");
+            if(down==1) printf("    assert d.decode_frame(p%d,%d,mut pcm) is .Some(%d)\n",frame,count,count);
+            else printf("    assert celt_fixed_packet(mut d,mode,m,mut k,p%d,%d,mut pcm) is .Some(%d)\n",frame,count/down,count/down);
+        }
+        if(down==1) {
+            int pitch;
+            check(opus_custom_decoder_ctl(d,OPUS_GET_PITCH(&pitch)));
+            printf("    assert d.final_range()==%uu32\n    assert d.pitch()==%d\n",range,pitch);
+        } else printf("    assert d.rng==%uu32\n",range);
         printf("    assert fixed_decoder_digest(pcm)==%" PRIu64 "u64\n",h);
     }
     printf("}\n");
@@ -67,6 +100,17 @@ static void emit(int rate,int n,int channels,int coded,int lm,int signalling,int
 
 int main(void)
 {
+#ifdef TEST_LONG_PLC
+    for(int ch=1;ch<=2;ch++) {
+        for(int lm=0;lm<4;lm++) {
+            emit(48000,960,ch,ch,lm,0,1,0);
+            emit(48000,960,ch,ch,lm,0,3,0);
+        }
+        emit(8000,80,ch,ch,0,1,1,0);
+        emit(96000,960,ch,ch,0,1,1,0);
+    }
+    return 0;
+#endif
     const int rates[]={8000,16000,22050,32000,44100,48000,64000,96000};
     const int sizes[]={40,48,60,64,80,96,120,160,240,320,480,512,720,960,1024};
     for(unsigned r=0;r<sizeof(rates)/sizeof(*rates);r++) {

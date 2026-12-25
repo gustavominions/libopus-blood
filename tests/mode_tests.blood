@@ -230,3 +230,24 @@ test "fixed celt packet decode" {
 
 @overflow(wrap)
 priv fn fix_decoder_hash_word(h:u64,v:i16) -> u64 { (h^v.to_i32().to_u32().to_u64())*1099511628211 }
+
+test "custom fixed decoder api" {
+    if OpusCustomMode.new_rate(8000,40,1) is .Some(mode) {
+        if OpusCustomFixedDecoder.new(mode) is .Some(d) {
+            let pcm=[0i16;40]
+            d.set_signalling(false)
+            assert d.set_channels(1)
+            assert d.set_complexity(9)
+            assert d.complexity()==9
+            let p=[104u8,145,94,107,109,92,63,93,209,92,199,71,161,103,65,166,220,9,93,81,188,184,91,232,214,148,60,239,243,236,171,69,130,18,210,235,9,3,227,59]
+            assert d.decode(p,mut pcm) is .Some(40)
+            assert d.conceal(40,mut pcm) is .Some(40)
+            let seed=d.final_range()
+            d.reset()
+            assert d.final_range()==0
+            assert d.decode(p,mut pcm) is .Some(40)
+            assert d.conceal(40,mut pcm) is .Some(40)
+            assert d.final_range()==seed
+        } else { assert false }
+    } else { assert false }
+}

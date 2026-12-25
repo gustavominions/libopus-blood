@@ -1,0 +1,75 @@
+namespace opus
+
+pub struct OpusCustomFixedDecoder {
+    descriptor:OpusCustomMode
+    mode:CeltMode
+    mdct:CeltFixedMdct
+    codec:CeltFixedDecoder
+    scratch:CeltFixedDecoderScratch = CeltFixedDecoderScratch {}
+    complexity:i32=0
+}
+
+pub fn OpusCustomFixedDecoder.new(descriptor:OpusCustomMode) -> Option<OpusCustomFixedDecoder> {
+    let mode=celt_mode_new(descriptor.rate,descriptor.frame_size)?
+    let mdct=celt_fixed_mdct_new(mode)?
+    let codec=celt_fixed_decoder_new(mode,descriptor.channels)
+    .Some(OpusCustomFixedDecoder {descriptor,mode,mdct,codec})
+}
+
+pub fn OpusCustomFixedDecoder.reset(mut d:OpusCustomFixedDecoder) {
+    let c=celt_fixed_decoder_new(d.mode,d.descriptor.channels)
+    c.signalling=d.codec.signalling
+    c.coded=d.codec.coded
+    c.start=d.codec.start
+    c.end=d.codec.end
+    c.no_inversion=d.codec.no_inversion
+    d.codec=c
+}
+
+pub fn OpusCustomFixedDecoder.set_signalling(mut d:OpusCustomFixedDecoder,v:bool) { d.codec.signalling=v }
+pub fn OpusCustomFixedDecoder.final_range(d:OpusCustomFixedDecoder) -> u32 { d.codec.rng }
+pub fn OpusCustomFixedDecoder.lookahead(d:OpusCustomFixedDecoder) -> u64 { d.mode.overlap }
+pub fn OpusCustomFixedDecoder.pitch(d:OpusCustomFixedDecoder) -> u64 { d.codec.comb.period }
+pub fn OpusCustomFixedDecoder.complexity(d:OpusCustomFixedDecoder) -> i32 { d.complexity }
+
+pub fn OpusCustomFixedDecoder.set_complexity(mut d:OpusCustomFixedDecoder,v:i32) -> bool {
+    if v<0 || v>10 { return false }
+    d.complexity=v
+    true
+}
+
+pub fn OpusCustomFixedDecoder.set_phase_inversion_disabled(mut d:OpusCustomFixedDecoder,v:bool) { d.codec.no_inversion=v }
+pub fn OpusCustomFixedDecoder.phase_inversion_disabled(d:OpusCustomFixedDecoder) -> bool { d.codec.no_inversion }
+
+pub fn OpusCustomFixedDecoder.set_channels(mut d:OpusCustomFixedDecoder,v:u64) -> bool {
+    if v<1 || v>2 { return false }
+    d.codec.coded=v
+    true
+}
+
+pub fn OpusCustomFixedDecoder.set_bands(mut d:OpusCustomFixedDecoder,start:u64,end:u64) -> bool {
+    if start>=end || end>d.mode.effective { return false }
+    d.codec.start=start
+    d.codec.end=end
+    true
+}
+
+pub fn OpusCustomFixedDecoder.get_and_clear_error(mut d:OpusCustomFixedDecoder) -> bool {
+    let error=d.codec.error
+    d.codec.error=false
+    error
+}
+
+pub fn OpusCustomFixedDecoder.decode_frame(mut d:OpusCustomFixedDecoder,packet:[u8],samples:u64,mut pcm:[i16]) -> Option<u64> {
+    if samples==0 || samples>d.mode.short<<d.mode.max_lm || pcm.len()<samples*d.descriptor.channels { return .None }
+    celt_fixed_packet(mut d.codec,d.mode,d.mdct,mut d.scratch,packet,samples,mut pcm)
+}
+
+pub fn OpusCustomFixedDecoder.decode(mut d:OpusCustomFixedDecoder,packet:[u8],mut pcm:[i16]) -> Option<u64> {
+    let n=if d.codec.signalling && packet.len()!=0 {std.num.min(pcm.len()/d.descriptor.channels,d.mode.short<<d.mode.max_lm)} else {d.descriptor.frame_size}
+    d.decode_frame(packet,n,mut pcm)
+}
+
+pub fn OpusCustomFixedDecoder.conceal(mut d:OpusCustomFixedDecoder,samples:u64,mut pcm:[i16]) -> Option<u64> {
+    d.decode_frame([],samples,mut pcm)
+}

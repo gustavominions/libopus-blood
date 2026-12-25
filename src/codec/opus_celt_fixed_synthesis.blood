@@ -102,6 +102,7 @@ priv fn celt_fixed_deemphasis(rate:u64,x:[i32],mut pcm:[i16],stride:u64,downsamp
     m
 }
 
+@derive(Copy)
 priv struct CeltFixedComb {
     period:u64=15
     gain:i32=0

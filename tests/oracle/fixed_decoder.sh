@@ -13,7 +13,14 @@ mkdir "$tmp/opus"
 git -C "$opus" archive HEAD | tar -x -C "$tmp/opus"
 opus="$tmp/opus"
 make -s -C "$opus" -f Makefile.unix -j"${JOBS:-4}" FIXED_POINT=1 CDEFINES='ENABLE_OPUS_CUSTOM_API CUSTOM_MODES' libopus.a
-cc -O2 -DFIXED_POINT -DDISABLE_FLOAT_API -DOPUS_BUILD -DUSE_ALLOCA -DENABLE_OPUS_CUSTOM_API -DCUSTOM_MODES -I"$opus/include" -I"$opus/celt" -I"$opus/silk" -I"$opus/src" "$test_dir/fixed_decoder.c" "$opus/libopus.a" -lm -o "$tmp/decoder"
+case "${2:-normal}" in
+    normal) flags= ;;
+    noise) flags=-DTEST_NOISE_PLC ;;
+    periodic) flags=-DTEST_PERIODIC_PLC ;;
+    long) flags=-DTEST_LONG_PLC ;;
+    *) exit 2 ;;
+esac
+cc -O2 $flags -DFIXED_POINT -DDISABLE_FLOAT_API -DOPUS_BUILD -DUSE_ALLOCA -DENABLE_OPUS_CUSTOM_API -DCUSTOM_MODES -I"$opus/include" -I"$opus/celt" -I"$opus/silk" -I"$opus/src" "$test_dir/fixed_decoder.c" "$opus/libopus.a" -lm -o "$tmp/decoder"
 mkdir -p "$tmp/blood/tests"
 cp "$root/package.blood" "$tmp/blood/"
 cp -R "$root/src" "$tmp/blood/"

@@ -1,0 +1,182 @@
+// Copyright (c) 2007-2008 CSIRO; 2007-2010 Xiph.Org Foundation.
+// See LICENSE.CELT.
+namespace opus
+
+@inline(always)
+@overflow(wrap)
+priv fn celt_fix_sround(x:i32) -> i16 { fix_max(-32767,fix_min(32767,celt_fix_pshr(x,12))).to_i16() }
+
+@overflow(wrap)
+priv fn celt_fixed_plc_peak(x:[i16]) -> i32 {
+    let m:i32=0
+    for v in x { m=fix_max(m,v.to_i32().abs()) }
+    m
+}
+
+@overflow(wrap)
+priv fn celt_fixed_plc_energy(x:[i16],shift:i32) -> i32 {
+    let e:i32=1
+    for v in x { e+=(v.to_i32()*v.to_i32())>>shift }
+    e
+}
+
+@overflow(wrap)
+priv fn celt_fixed_plc_fir(sig:[i16],lpc:[i16],mut exc:[i16]) {
+    for i in 0..exc.len() {
+        let sum=sig[i+24].to_i32()<<12
+        for j in 0..24u64 { sum+=lpc[j].to_i32()*sig[i+23-j].to_i32() }
+        exc[i]=celt_fix_sround(sum)
+    }
+}
+
+@overflow(wrap)
+priv fn celt_fixed_plc_iir(mut x:[i32],lpc:[i16],history:[i32]) {
+    let y=[0i16;1560]
+    for j in 0..24u64 { y[j]=-celt_fix_sround(history[j]) }
+    let full=x.len()&~3u64
+    for i in 0..full {
+        let sum=x[i]
+        for j in 0..24u64 { sum+=lpc[j].to_i32()*y[24+i-1-j].to_i32() }
+        y[i+24]=-celt_fix_sround(sum)
+        x[i]=sum
+    }
+    for i in full..x.len() {
+        let sum=x[i]
+        for j in 0..24u64 { sum-=lpc[j].to_i32()*y[24+i-1-j].to_i32() }
+        y[i+24]=celt_fix_sround(sum)
+        x[i]=sum
+    }
+}
+
+@overflow(wrap)
+priv fn celt_fixed_plc_fold(mut s:CeltFixedDecoder,m:CeltFixedMdct,n:u64) {
+    let overlap=m.overlap
+    let size=CELT_HISTORY+overlap
+    let tmp=[0i32;1024]
+    let a=s.comb_old
+    let b=s.comb
+    a.gain=-a.gain
+    b.gain=-b.gain
+    for c in 0..s.chans {
+        let at=c*size+CELT_HISTORY-n
+        celt_fixed_comb_copy(mut tmp[..overlap],s.mem,at,overlap,a,b,[])
+        for i in 0..overlap/2 {
+            s.mem[at+i]=celt_fix_mul16(m.window[i].to_i32(),tmp[overlap-1-i])+celt_fix_mul16(m.window[overlap-1-i].to_i32(),tmp[i])
+        }
+    }
+}
+
+@overflow(wrap)
+priv fn celt_fixed_periodic_plc(mut s:CeltFixedDecoder,mode:CeltMode,m:CeltFixedMdct,n:u64,lm:u64) {
+    let overlap=mode.overlap
+    let size=CELT_HISTORY+overlap
+    let fade:i32=32767
+    if !s.fold {
+        let lp=[0i16;1024]
+        celt_fixed_pitch_downsample(s.mem[..CELT_HISTORY],if s.chans==2 {s.mem[size..size+CELT_HISTORY]} else {s.mem[..0]},mut lp)
+        s.pitch=720-celt_fixed_pitch_search(lp[360..],lp,1328,620)
+    } else if s.plc.to_u64()*mode.short>=s.pitch { fade=26214 }
+    let sig=[0i16;1464]
+    let exc=[0i16;1440]
+    let saved=[0i32;512]
+    let etmp=[0i32;1024]
+    let length=std.num.max(1024,2*s.pitch)
+    for c in 0..s.chans {
+        let base=c*size
+        let at=base+CELT_HISTORY-n
+        let pitch=s.pitch
+        for i in 0..length+24 { sig[i]=celt_fix_sround(s.mem[base+CELT_HISTORY-length-24+i]) }
+        if !s.fold {
+            let ac=[0i32;25]
+            let _=celt_fixed_autocorr(sig[length+24-1024..length+24],m.window,mut ac)
+            celt_fixed_lpc_window(mut ac)
+            celt_fixed_lpc(ac,mut s.lpc[c*24..c*24+24])
+            loop {
+                let sum:i32=4096
+                for j in 0..24u64 { sum+=s.lpc[c*24+j].to_i32().abs() }
+                if sum<65535 { break }
+                let tmp:i32=32767
+                for j in 0..24u64 {
+                    tmp=celt_fix_q15(32440,tmp)
+                    s.lpc[c*24+j]=celt_fix_q15(s.lpc[c*24+j].to_i32(),tmp).to_i16()
+                }
+            }
+        }
+        celt_fixed_plc_fir(sig,s.lpc[c*24..c*24+24],mut exc[..length])
+        let decay=s.decay[c]
+        if !s.fold {
+            let shift=fix_max(0,2*celt_fix_logi(celt_fixed_plc_peak(exc[length-2*pitch..length]))-19)
+            let e1=celt_fixed_plc_energy(exc[length-pitch..length],shift)
+            let e2=celt_fixed_plc_energy(exc[length-2*pitch..length-pitch],shift)
+            decay=celt_fix_sqrt(celt_fix_frac(fix_min(e1,e2)>>1,e2))
+            s.decay[c]=decay
+        }
+        let sh=fix_max(0,2*celt_fix_logi(celt_fixed_plc_peak(exc[..length]))-19)
+        let e0=celt_fixed_plc_energy(exc[length-pitch..length],sh)
+        let k:u64=2
+        while k<=length/pitch {
+            let e=celt_fixed_plc_energy(exc[length-k*pitch..length-(k-1)*pitch],sh)
+            if e<celt_fix_mul16(8192,e0) || e0<celt_fix_mul16(8192,e) { break }
+            k+=1
+        }
+        pitch*=k-1
+        if s.normal { for i in 0..overlap/2 { saved[i]=s.mem[base+CELT_HISTORY+i] } }
+        s.mem.copy_within(base,base+n,CELT_HISTORY-n)
+        let offset=length-pitch
+        let ext=n+overlap
+        let attenuation=celt_fix_q15(fade,decay)
+        let shift1=fix_max(0,2*celt_fix_logi(celt_fix_q15(attenuation,celt_fixed_plc_peak(sig[24+offset..24+length])))-18)
+        let energy1:i32=0
+        let j:u64=0
+        for i in 0..ext {
+            if j>=pitch { j-=pitch; attenuation=celt_fix_q15(attenuation,decay) }
+            s.mem[at+i]=celt_fix_pshr(attenuation*exc[offset+j].to_i32(),3)
+            let v=celt_fix_q15(attenuation,sig[24+offset+j].to_i32())
+            energy1+=(v*v)>>shift1
+            j+=1
+        }
+        let old=[0i32;24]
+        for i in 0..24u64 { old[i]=s.mem[at-24+i] }
+        celt_fixed_plc_iir(mut s.mem[at..at+ext],s.lpc[c*24..c*24+24],old)
+        let peak:i32=0
+        for i in 0..ext {
+            s.mem[at+i]=celt_fixed_sig_sat(s.mem[at+i])
+            peak=fix_max(peak,s.mem[at+i].abs())
+        }
+        let shift2=fix_max(shift1,fix_max(0,2*celt_fix_logi(celt_fix_sround(peak).to_i32())-18))
+        energy1>>=shift2-shift1
+        let energy2:i32=0
+        for i in 0..ext {
+            let v=celt_fix_sround(s.mem[at+i]).to_i32()
+            energy2+=(v*v)>>shift2
+        }
+        if energy1<=energy2>>2 { for i in 0..ext { s.mem[at+i]=0 } }
+        else if energy1<energy2 {
+            let ratio=celt_fix_sqrt(celt_fix_frac((energy1>>1)+1,energy2+1))
+            for i in 0..overlap {
+                let g=32767-celt_fix_q15(m.window[i].to_i32(),32767-ratio)
+                s.mem[at+i]=celt_fix_mul16(g,s.mem[at+i])
+            }
+            for i in overlap..ext { s.mem[at+i]=celt_fix_mul16(ratio,s.mem[at+i]) }
+        }
+        if s.normal {
+            let a=s.comb_old
+            a.gain=-a.gain
+            celt_fixed_comb_copy(mut etmp[..overlap],s.mem,at,overlap,a,a,[])
+            for i in 0..overlap/2 {
+                let w1=m.window[i].to_i32()
+                let w2=m.window[overlap-1-i].to_i32()
+                let x2=saved[i]
+                let x1=celt_fix_mul16(w2,etmp[overlap-1-i])-celt_fix_mul16(w1,etmp[i])
+                s.mem[at+i]=celt_fixed_sig_sat(celt_fix_mul16(w2,x2)-celt_fix_mul16(w1,x1))
+                s.mem[at+overlap-1-i]=celt_fixed_sig_sat(celt_fix_mul16(w1,x2)+celt_fix_mul16(w2,x1))
+            }
+            celt_fixed_comb(mut s.mem,at,overlap,s.comb_old,s.comb_old,[])
+        }
+    }
+    s.fold=true
+    s.noise=false
+    s.normal=false
+    s.lost=fix_min(10000,s.lost+(1i32<<lm.to_i32()))
+    s.plc=fix_min(10000,s.plc+(1i32<<lm.to_i32()))
+}

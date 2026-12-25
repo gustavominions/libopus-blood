@@ -13,8 +13,17 @@ priv struct CeltFixedDecoder {
     error:bool=false
     mem:Vec<i32>
     rng:u32=0
-    comb:CeltFixedComb=CeltFixedComb {}
-    comb_old:CeltFixedComb=CeltFixedComb {}
+    lost:i32=0
+    plc:i32=0
+    skip_plc:bool=true
+    noise:bool=false
+    normal:bool=false
+    fold:bool=false
+    pitch:u64=0
+    decay:[i32;2]=[0;2]
+    lpc:[i16;48]=[0;48]
+    comb:CeltFixedComb=CeltFixedComb {period:0}
+    comb_old:CeltFixedComb=CeltFixedComb {period:0}
     preemph:[i32;2]=[0;2]
     energy:[i32;50]=[0;50]
     log1:[i32;50]=[-469762048;50]
@@ -101,14 +110,22 @@ priv fn celt_fixed_decode(
     while lm<=mode.max_lm && (mode.short<<lm)!=n { lm+=1 }
     let stride=mode.bands.len()-1
     if lm>mode.max_lm || bytes>1275 || chans==0 || chans>2 || start>=end || end>stride { return false }
-    if pcm.len()<n/s.downsample*s.chans || bytes<=1 { return false }
+    if pcm.len()<n/s.downsample*s.chans { return false }
+    if bytes<=1 {
+        if s.plc>=40 || start!=0 || s.skip_plc {
+            if !celt_fixed_noise_plc(mut s,mode,m,mut k,n,lm,start,end) { return false }
+        } else { celt_fixed_periodic_plc(mut s,mode,m,n,lm) }
+        celt_fixed_decoder_output(mut s,mode,mut pcm,n)
+        return true
+    }
+    if s.lost==0 { s.skip_plc=false }
     if chans==1 {
         for i in 0..stride { s.energy[i]=fix_max(s.energy[i],s.energy[stride+i]) }
     }
     let total = (bytes * 8).to_i32()
     let silence = r.tell() >= total || (r.tell() == 1 && r.bit_logp(15))
     if silence { r.total_bits += (total - r.tell()).to_u32() }
-    let comb = CeltFixedComb {}
+    let comb = CeltFixedComb {period:0}
     if start == 0 && r.tell() + 16 <= total && r.bit_logp(1) {
         let octave = r.uint(6)
         comb.period = ((16u32 << octave) + r.bits(4 + octave) - 1).to_u64()
@@ -118,6 +135,21 @@ priv fn celt_fixed_decode(
     }
     let transient = lm > 0 && r.tell() + 3 <= total && r.bit_logp(3)
     let intra = r.tell() + 3 <= total && r.bit_logp(3)
+    if !intra && s.lost!=0 {
+        let missing=fix_min(10,s.lost>>lm.to_i32())
+        let safety=if lm==0 { 3*(CELT_FIX_UNIT>>1) } else if lm==1 { CELT_FIX_UNIT>>1 } else { 0 }
+        for c in 0..2u64 {
+            for i in c*stride+start..c*stride+end {
+                let v=s.energy[i]
+                let a=s.log1[i]
+                let b=s.log2[i]
+                if v<fix_max(a,b) {
+                    let slope=fix_min(2*CELT_FIX_UNIT,fix_max(a-v,(b-v)>>1))
+                    s.energy[i]=fix_max(-20*CELT_FIX_UNIT,v-fix_max(0,(1+missing)*slope))-safety
+                } else { s.energy[i]=fix_min(v,fix_min(a,b))-safety }
+            }
+        }
+    }
     celt_fixed_energy_decode(mut r,mut s.energy,start,end,stride,chans,lm,intra)
     let tf = celt_read_tf_mode(mut r, start, end, transient, lm)
     let spread: i32 = if r.tell() + 4 <= total { r.icdf(CELT_SPREAD_ICDF, 0, 5) } else { 2 }
@@ -163,6 +195,8 @@ priv fn celt_fixed_decode(
     if !celt_fixed_decoder_synthesis(mut s,mode,m,mut k,n,lm,chans,start,end,transient,silence) { return false }
     let size=CELT_HISTORY+mode.overlap
     let at=CELT_HISTORY-n
+    s.comb.period=std.num.max(15,s.comb.period)
+    s.comb_old.period=std.num.max(15,s.comb_old.period)
     for c in 0..s.chans {
         let pos=c*size+at
         celt_fixed_comb(mut s.mem,pos,mode.short,s.comb_old,s.comb,m.window)
@@ -178,7 +212,7 @@ priv fn celt_fixed_decode(
         s.log2 = s.log1
         s.log1 = s.energy
     }
-    let rise=(1i32 << lm.to_i32())*16777
+    let rise=fix_min(160,s.lost+(1i32<<lm.to_i32()))*16777
     for i in 0..2*stride {
         let up = s.floor[i] + rise
         s.floor[i] = if up < s.energy[i] { up } else { s.energy[i] }
@@ -193,6 +227,11 @@ priv fn celt_fixed_decode(
     }
     s.rng = r.rng
     celt_fixed_decoder_output(mut s,mode,mut pcm,n)
+    s.lost=0
+    s.plc=0
+    s.noise=false
+    s.normal=true
+    s.fold=false
     r.tell() <= total
 }
 
@@ -203,6 +242,7 @@ priv fn celt_fixed_decoder_synthesis(mut s:CeltFixedDecoder,mode:CeltMode,m:Celt
     let size=CELT_HISTORY+mode.overlap
     let at=CELT_HISTORY-n
     for c in 0..s.chans { s.mem.copy_within(c*size,c*size+n,size-n) }
+    if s.fold { celt_fixed_plc_fold(mut s,m,n) }
     let tail=mode.overlap/2
     for i in 0..tail {
         k.left[i]=s.mem[at+i]
@@ -224,4 +264,46 @@ priv fn celt_fixed_decoder_output(mut s:CeltFixedDecoder,mode:CeltMode,mut pcm:[
     if s.chans==2 {
         s.preemph[1]=celt_fixed_deemphasis(mode.rate,s.mem[size+at..size+CELT_HISTORY],mut pcm[1..],s.chans,s.downsample,s.preemph[1],false)
     }
+}
+
+@overflow(wrap)
+priv fn celt_fixed_noise_plc(mut s:CeltFixedDecoder,mode:CeltMode,m:CeltFixedMdct,mut k:CeltFixedDecoderScratch,n:u64,lm:u64,start:u64,end:u64) -> bool {
+    let stride=mode.bands.len()-1
+    let decay=(1i32<<lm.to_i32())*(CELT_FIX_UNIT>>4)
+    if !s.noise { decay+=fix_max(CELT_FIX_UNIT,fix_min(160,s.lost)*(CELT_FIX_UNIT>>4)) }
+    let seed=s.rng
+    for c in 0..s.chans {
+        for i in start..end {
+            let b=c*stride+i
+            s.energy[b]=fix_max(s.floor[b],s.energy[b]-decay)
+        }
+        for i in start..std.num.min(end,mode.effective) {
+            let at=c*n+(mode.bands[i].to_u64()<<lm)
+            let len=(mode.bands[i+1]-mode.bands[i]).to_u64()<<lm
+            for j in at..at+len {
+                seed=celt_rand(seed)
+                k.w[j]=(seed.to_i32()>>20)<<(CELT_NORM_SHIFT-14)
+            }
+            celt_fixed_renormalise(mut k.w[at..at+len],2147483647)
+        }
+    }
+    s.rng=seed
+    let channels=s.chans
+    if !celt_fixed_decoder_synthesis(mut s,mode,m,mut k,n,lm,channels,start,end,false,false) { return false }
+    let size=CELT_HISTORY+mode.overlap
+    s.comb.period=std.num.max(15,s.comb.period)
+    s.comb_old.period=std.num.max(15,s.comb_old.period)
+    for c in 0..s.chans {
+        let at=c*size+CELT_HISTORY-n
+        celt_fixed_comb(mut s.mem,at,mode.short,s.comb_old,s.comb,m.window)
+        if lm!=0 { celt_fixed_comb(mut s.mem,at+mode.short,n-mode.short,s.comb,s.comb,m.window) }
+    }
+    s.comb_old=s.comb
+    s.skip_plc=true
+    s.noise=true
+    s.normal=false
+    s.fold=false
+    s.lost=fix_min(10000,s.lost+(1i32<<lm.to_i32()))
+    s.plc=fix_min(10000,s.plc+(1i32<<lm.to_i32()))
+    true
 }
