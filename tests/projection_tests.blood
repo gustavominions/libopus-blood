@@ -80,12 +80,17 @@ test "projection row blocks preserve scalar sums" {
             }
         }
         project_mix_encode24x4(coeff,dim,pcm24,mut tile)
+        let cached=Vec.with_capacity<f64>(coeff.len())
+        for v in coeff {cached.push(v.to_f64())}
+        let cached_tile=Vec.filled(4*rows,0.0f32)
+        project_mix_encode24x4_cached(cached,dim,pcm24,mut cached_tile)
         for i in 0..4u64 {
             project_mix_encode24(coeff,dim,pcm24[i*rows..(i+1)*rows],mut output)
             for j in 0..rows {
                 let expected=project_input(coeff,dim,j,rows,i,[],[],pcm24)
                 assert output[j].to_bits()==expected.to_bits()
                 assert tile[i*rows+j].to_bits()==expected.to_bits()
+                assert cached_tile[i*rows+j].to_bits()==expected.to_bits()
             }
         }
         let matrix=Vec.filled(rows*rows,0i16)
@@ -194,4 +199,19 @@ test "fixed projection pcm24 tiles preserve carries and saturation" {
             }
         }
     }
+}
+
+test "large projection caches pcm24 coefficients lazily" {
+    let e=match OpusProjectionEncoder.new_extended(48000,64,.CeltOnly) {.Some(v)=>v,_=>{assert false;return}}
+    assert e.matrix24.is_empty()
+    assert e.configure_checked(OpusConfig {bitrate:2048000,complexity:0})
+    assert e.encode24([0i32;1]) is .None
+    assert e.matrix24.is_empty()
+    let pcm=Vec.filled(64*480,0i32)
+    assert e.encode24(pcm) is .Some(_)
+    assert e.matrix24.len()==e.matrix.len()
+    for i in 0..e.matrix.len() {assert e.matrix24[i]==e.matrix[i].to_f64()}
+    e.reset()
+    assert e.matrix24.len()==e.matrix.len()
+    assert e.encode24(pcm) is .Some(_)
 }

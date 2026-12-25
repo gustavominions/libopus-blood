@@ -368,6 +368,58 @@ priv fn project_mix_encode24x4(coeff:[i16],dim:u64,values:[i32],mut out:[f32]) {
     }
 }
 
+@inline(always)
+@overflow(wrap)
+priv fn project_mix_encode24x4_cached(coeff:[f64],dim:u64,values:[i32],mut out:[f32]) {
+    let cols=values.len()/4
+    let rows=out.len()/4
+    let row=0u64
+    let scale=std.simd.f64x4.splat(1.0/274877906944.0)
+    while row+4<=rows {
+        let a=std.simd.f64x4.splat(0.0)
+        let b=a
+        let c=a
+        let d=a
+        for col in 0..cols {
+            let at=col*dim+row
+            let v=std.simd.f64x4.load_slice(coeff,at)
+            a+=v*std.simd.f64x4.splat(values[col].to_f64())
+            b+=v*std.simd.f64x4.splat(values[cols+col].to_f64())
+            c+=v*std.simd.f64x4.splat(values[2*cols+col].to_f64())
+            d+=v*std.simd.f64x4.splat(values[3*cols+col].to_f64())
+        }
+        let av=std.simd.f64x4.to_array(a*scale)
+        let bv=std.simd.f64x4.to_array(b*scale)
+        let cv=std.simd.f64x4.to_array(c*scale)
+        let dv=std.simd.f64x4.to_array(d*scale)
+        for j in 0..4u64 {
+            out[row+j]=av[j].to_f32()
+            out[rows+row+j]=bv[j].to_f32()
+            out[2*rows+row+j]=cv[j].to_f32()
+            out[3*rows+row+j]=dv[j].to_f32()
+        }
+        row+=4
+    }
+    while row<rows {
+        let a=0.0f64
+        let b=a
+        let c=a
+        let d=a
+        for col in 0..cols {
+            let v=coeff[col*dim+row]
+            a+=v*values[col].to_f64()
+            b+=v*values[cols+col].to_f64()
+            c+=v*values[2*cols+col].to_f64()
+            d+=v*values[3*cols+col].to_f64()
+        }
+        out[row]=(a*(1.0/274877906944.0)).to_f32()
+        out[rows+row]=(b*(1.0/274877906944.0)).to_f32()
+        out[2*rows+row]=(c*(1.0/274877906944.0)).to_f32()
+        out[3*rows+row]=(d*(1.0/274877906944.0)).to_f32()
+        row+=1
+    }
+}
+
 @overflow(wrap)
 priv fn fixed_project_mix_encode16(coeff:[i16],dim:u64,values:[i16],mut out:[i32],res24:bool) {
     let row=0u64
@@ -868,6 +920,7 @@ pub struct OpusProjectionEncoder {
     dimension: u64
     matrix: Vec<i16>
     multistream: OpusMultiEncoder
+    matrix24:Vec<f64>=Vec.new<f64>()
 }
 
 pub fn OpusProjectionEncoder.new(rate: u64, channels: u64, application: OpusApplication) -> Option<OpusProjectionEncoder> {
@@ -911,15 +964,19 @@ pub fn OpusProjectionEncoder.demixing_matrix(e: OpusProjectionEncoder) -> Vec<u8
 }
 
 pub fn OpusProjectionEncoder.encode(mut e: OpusProjectionEncoder, pcm: [i16]) -> Option<Vec<u8>> {
-    multi_encode(mut e.multistream, pcm, [], [], pcm.len(), e.matrix, e.dimension)
+    multi_encode(mut e.multistream, pcm, [], [], pcm.len(), e.matrix, e.dimension, [])
 }
 
 pub fn OpusProjectionEncoder.encode_float(mut e: OpusProjectionEncoder, pcm: [f32]) -> Option<Vec<u8>> {
-    multi_encode(mut e.multistream, [], pcm, [], pcm.len(), e.matrix, e.dimension)
+    multi_encode(mut e.multistream, [], pcm, [], pcm.len(), e.matrix, e.dimension, [])
 }
 
 pub fn OpusProjectionEncoder.encode24(mut e: OpusProjectionEncoder, pcm: [i32]) -> Option<Vec<u8>> {
-    multi_encode(mut e.multistream, [], [], pcm, pcm.len(), e.matrix, e.dimension)
+    if e.channels>=64&&pcm.len()>=e.channels&&pcm.len()%e.channels==0&&e.matrix24.is_empty() {
+        e.matrix24=Vec.with_capacity<f64>(e.matrix.len())
+        for v in e.matrix {e.matrix24.push(v.to_f64())}
+    }
+    multi_encode(mut e.multistream, [], [], pcm, pcm.len(), e.matrix, e.dimension,e.matrix24)
 }
 
 @overflow(wrap)

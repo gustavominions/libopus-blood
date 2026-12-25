@@ -227,15 +227,15 @@ pub fn OpusMultiEncoder.set_frame_duration(mut e: OpusMultiEncoder, units: u64) 
 }
 
 pub fn OpusMultiEncoder.encode(mut e: OpusMultiEncoder, pcm: [i16]) -> Option<Vec<u8>> {
-    multi_encode(mut e, pcm, [], [], pcm.len(), [], 0)
+    multi_encode(mut e, pcm, [], [], pcm.len(), [], 0, [])
 }
 
 pub fn OpusMultiEncoder.encode_float(mut e: OpusMultiEncoder, pcm: [f32]) -> Option<Vec<u8>> {
-    multi_encode(mut e, [], pcm, [], pcm.len(), [], 0)
+    multi_encode(mut e, [], pcm, [], pcm.len(), [], 0, [])
 }
 
 pub fn OpusMultiEncoder.encode24(mut e: OpusMultiEncoder, pcm: [i32]) -> Option<Vec<u8>> {
-    multi_encode(mut e, [], [], pcm, pcm.len(), [], 0)
+    multi_encode(mut e, [], [], pcm, pcm.len(), [], 0, [])
 }
 
 priv struct SurroundState {
@@ -398,7 +398,7 @@ priv fn multi_alloc_rates(mut e: OpusMultiEncoder, samples: u64) -> i32 {
 }
 
 @overflow(wrap)
-priv fn multi_encode(mut e: OpusMultiEncoder, pcm16: [i16], pcmf: [f32], pcm24: [i32], length: u64, projection: [i16], dimension: u64) -> Option<Vec<u8>> {
+priv fn multi_encode(mut e: OpusMultiEncoder, pcm16: [i16], pcmf: [f32], pcm24: [i32], length: u64, projection: [i16], dimension: u64,projection24:[f64]) -> Option<Vec<u8>> {
     if length == 0 || length % e.channels != 0 { return .None }
     let coded = e.encoders[0].channels
     let samples = enc_frame_size(e.encoders[0], length / e.channels * coded, OPUS_MAX_PACKET)?
@@ -444,7 +444,11 @@ priv fn multi_encode(mut e: OpusMultiEncoder, pcm16: [i16], pcmf: [f32], pcm24: 
         }
         else {
             while i+4<=samples {
-                project_mix_encode24x4(projection,dimension,pcm24[i*e.channels..(i+4)*e.channels],mut e.mixed[i*e.channels..(i+4)*e.channels])
+                if projection24.is_empty() {
+                    project_mix_encode24x4(projection,dimension,pcm24[i*e.channels..(i+4)*e.channels],mut e.mixed[i*e.channels..(i+4)*e.channels])
+                } else {
+                    project_mix_encode24x4_cached(projection24,dimension,pcm24[i*e.channels..(i+4)*e.channels],mut e.mixed[i*e.channels..(i+4)*e.channels])
+                }
                 i+=4
             }
         }
