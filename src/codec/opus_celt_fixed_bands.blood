@@ -16,8 +16,17 @@ priv struct CeltFixedSplit {
 
 @overflow(wrap)
 priv fn celt_fixed_read_theta(mode:CeltBandView,mut c:CeltBand,mut r:OpusRange,n:u64,bits:i32,blocks:u64,blocks0:u64,lm:i32,stereo:bool,fill:u32) -> CeltFixedSplit {
-    let t=celt_read_theta_raw(mode,mut c,mut r,n,bits,blocks0,lm,stereo)
-    celt_fixed_split(t.theta,t.inverted,t.cost,n,bits,blocks,fill)
+    let q=QextBandDec {r:OpusRange.new([])}
+    let extra:i32=0
+    celt_fixed_read_theta_ext(mode,mut c,mut r,n,bits,blocks,blocks0,lm,stereo,fill,mut q,mut extra)
+}
+
+@overflow(wrap)
+priv fn celt_fixed_read_theta_ext(mode:CeltBandView,mut c:CeltBand,mut r:OpusRange,n:u64,bits:i32,blocks:u64,blocks0:u64,lm:i32,stereo:bool,fill:u32,mut q:QextBandDec,mut extra:i32) -> CeltFixedSplit {
+    let t=celt_read_theta_raw_ext(mode,mut c,mut r,n,bits,blocks0,lm,stereo,mut q,mut extra)
+    let s=celt_fixed_split(t.theta,t.inverted,t.cost,n,bits,blocks,fill)
+    if q.enabled {s.mid=qext_fixed_cos(t.theta_q30);s.side=qext_fixed_cos(1073741824-t.theta_q30)}
+    s
 }
 
 @overflow(wrap)
@@ -84,6 +93,27 @@ priv fn celt_fixed_partition(mode: CeltBandView,
     gain: i32,
     fill0: u32,
 ) -> u32 {
+    let q=QextBandDec {r:OpusRange.new([])}
+    celt_fixed_partition_ext(mode,mut c,mut r,mut w,x,n0,bits,blocks0,low,lm0,gain,fill0,mut q,0)
+}
+
+@overflow(wrap)
+priv fn celt_fixed_partition_ext(mode: CeltBandView,
+    mut c: CeltBand,
+    mut r: OpusRange,
+    mut w: [i32],
+    x: u64,
+    n0: u64,
+    bits: i32,
+    blocks0: u64,
+    low: u64,
+    lm0: i32,
+    gain: i32,
+    fill0: u32,
+    mut q:QextBandDec, extra0:i32,
+) -> u32 {
+
+    let extra=extra0
     let cache = mode.cache_index[(lm0+1).to_u64()*mode.logn.len()+c.band].to_u64()
     let top = mode.cache_bits[cache].to_u64()
     if lm0 != -1 && bits > mode.cache_bits[cache + top].to_i32() + 12 && n0 > 2 {
@@ -91,7 +121,7 @@ priv fn celt_fixed_partition(mode: CeltBandView,
         let lm = lm0 - 1
         let fill = if blocks0 == 1 { (fill0 & 1) | (fill0 << 1) } else { fill0 }
         let blocks = (blocks0 + 1) >> 1
-        let s = celt_fixed_read_theta(mode, mut c, mut r, n, bits, blocks, blocks0, lm, false, fill)
+        let s = celt_fixed_read_theta_ext(mode,mut c,mut r,n,bits,blocks,blocks0,lm,false,fill,mut q,mut extra)
         let delta = s.delta
         if blocks0 > 1 && (s.theta & 0x3fff) != 0 {
             if s.theta > 8192 {
@@ -108,20 +138,28 @@ priv fn celt_fixed_partition(mode: CeltBandView,
         let up = (blocks0 >> 1).to_u32()
         let side_fill = s.fill >> blocks.to_u32()
         if mbits >= sbits {
-            let cm = celt_fixed_partition(mode, mut c, mut r, mut w, x, n, mbits, blocks, low, lm, celt_fix_q31(gain,s.mid), s.fill)
+            let cm = celt_fixed_partition_ext(mode, mut c, mut r, mut w, x, n, mbits, blocks, low, lm, celt_fix_q31(gain,s.mid),s.fill,mut q,extra/2)
             let spare = mbits - (before - c.left)
             if spare > 24 && s.theta != 0 { sbits += spare - 24 }
-            return cm | (celt_fixed_partition(mode, mut c, mut r, mut w, x + n, n, sbits, blocks, low2, lm, celt_fix_q31(gain,s.side), side_fill) << up)
+            return cm | (celt_fixed_partition_ext(mode, mut c, mut r, mut w, x + n, n, sbits, blocks, low2, lm, celt_fix_q31(gain,s.side),side_fill,mut q,extra/2) << up)
         }
-        let cm = celt_fixed_partition(mode, mut c, mut r, mut w, x + n, n, sbits, blocks, low2, lm, celt_fix_q31(gain,s.side), side_fill) << up
+        let cm = celt_fixed_partition_ext(mode, mut c, mut r, mut w, x + n, n, sbits, blocks, low2, lm, celt_fix_q31(gain,s.side),side_fill,mut q,extra/2) << up
         let spare = sbits - (before - c.left)
         if spare > 24 && s.theta != 16384 { mbits += spare - 24 }
-        return cm | celt_fixed_partition(mode, mut c, mut r, mut w, x, n, mbits, blocks, low, lm, celt_fix_q31(gain,s.mid), s.fill)
+        return cm | celt_fixed_partition_ext(mode, mut c, mut r, mut w, x, n, mbits, blocks, low, lm, celt_fix_q31(gain,s.mid),s.fill,mut q,extra/2)
     }
-    let q = celt_affordable(mode, mut c, cache, bits)
-    if q != 0 {
-        let k = if q < 8 { q } else { (8 + (q & 7)) << ((q >> 3) - 1) }
-        return celt_fixed_unquantise(mut r, mut w[x..x + n0], k, c.spread, blocks0, gain)
+    let pulse = celt_affordable(mode, mut c, cache, bits)
+    if pulse != 0 {
+        let k = if pulse < 8 { pulse } else { (8 + (pulse & 7)) << ((pulse >> 3) - 1) }
+        if q.enabled {
+            let eb=qext_leaf_bits(q,extra,n0)
+            if eb>=2 {return qext_unquantise_fixed(mut r,mut q.r,mut w[x..x+n0],k,c.spread,blocks0,gain,eb.to_u32())}
+            return celt_fixed_unquantise(mut r,mut w[x..x+n0],k,c.spread,blocks0,gain)
+        }
+        return celt_fixed_unquantise(mut r,mut w[x..x+n0],k,c.spread,blocks0,gain)
+    }
+    if q.enabled&&extra>16*n0.to_i32() {
+        return qext_cubic_decode_fixed(mut q.r,mut w[x..x+n0],qext_leaf_bits(q,extra,n0).to_u32(),blocks0,gain)
     }
     celt_fixed_fill(mut c.seed, mut w, x, n0, blocks0, low, gain, fill0)
 }
@@ -167,6 +205,26 @@ priv fn celt_fixed_band(mode: CeltBandView,
     gain: i32,
     fill0: u32,
 ) -> u32 {
+    let q=QextBandDec {r:OpusRange.new([])}
+    celt_fixed_band_ext(mode,mut c,mut r,mut w,x,n,bits,blocks0,low0,lm,keep,gain,fill0,mut q,0)
+}
+
+@overflow(wrap)
+priv fn celt_fixed_band_ext(mode: CeltBandView,
+    mut c: CeltBand,
+    mut r: OpusRange,
+    mut w: [i32],
+    x: u64,
+    n: u64,
+    bits: i32,
+    blocks0: u64,
+    low0: u64,
+    lm: i32,
+    keep: u64,
+    gain: i32,
+    fill0: u32,
+    mut q:QextBandDec,extra:i32,
+) -> u32 {
     if n == 1 {
         celt_fixed_band_one(mut c, mut r, mut w, x)
         if keep != CELT_NONE { w[keep] = w[x]>>4 }
@@ -202,7 +260,9 @@ priv fn celt_fixed_band(mode: CeltBandView,
     let stride = blocks << join
     let n0 = per >> join
     if blocks > 1 && low != CELT_NONE { celt_fixed_deinterleave(mut w, low, n0, stride, long) }
-    let cm = celt_fixed_partition(mode, mut c, mut r, mut w, x, n, bits, blocks, low, lm, gain, fill)
+    let cm=if q.highband&&bits>24*n.to_i32()+mode.logn[c.band].to_i32()+8+8*lm {
+        qext_fixed_cubic_partition(mut c,mut r,mut w[x..x+n],bits,blocks,lm,gain,mode.logn[c.band].to_i32())
+    } else {celt_fixed_partition_ext(mode,mut c,mut r,mut w,x,n,bits,blocks,low,lm,gain,fill,mut q,extra)}
     if blocks > 1 { celt_fixed_interleave(mut w, x, n0, stride, long) }
     for _ in 0..divide {
         blocks = blocks >> 1
@@ -238,20 +298,42 @@ priv fn celt_fixed_band_stereo(mode: CeltBandView,
     keep: u64,
     fill: u32,
 ) -> u32 {
+    let q=QextBandDec {r:OpusRange.new([])}
+    celt_fixed_band_stereo_ext(mode,mut c,mut r,mut w,x,y,n,bits,blocks,low,lm,keep,fill,mut q,0)
+}
+
+@overflow(wrap)
+priv fn celt_fixed_band_stereo_ext(mode: CeltBandView,
+    mut c: CeltBand,
+    mut r: OpusRange,
+    mut w: [i32],
+    x: u64,
+    y: u64,
+    n: u64,
+    bits: i32,
+    blocks: u64,
+    low: u64,
+    lm: i32,
+    keep: u64,
+    fill: u32,
+    mut q:QextBandDec, extra0:i32,
+) -> u32 {
+
+    let extra=extra0
     if n == 1 {
         celt_fixed_band_one(mut c, mut r, mut w, x)
         celt_fixed_band_one(mut c, mut r, mut w, y)
         if keep != CELT_NONE { w[keep] = w[x]>>4 }
         return 1
     }
-    let s = celt_fixed_read_theta(mode, mut c, mut r, n, bits, blocks, blocks, lm, true, fill)
+    let s = celt_fixed_read_theta_ext(mode,mut c,mut r,n,bits,blocks,blocks,lm,true,fill,mut q,mut extra)
     let cm: u32 = 0
     if n == 2 {
         let sbits: i32 = if s.theta != 0 && s.theta != 16384 { 8 } else { 0 }
         c.left -= s.cost + sbits
         let (a, b) = if s.theta > 8192 { (y, x) } else { (x, y) }
         let sign: i32 = if sbits != 0 && r.bits(1) != 0 { -1 } else { 1 }
-        cm = celt_fixed_band(mode, mut c, mut r, mut w, a, n, s.bits - sbits, blocks, low, lm, keep, 2147483647, fill)
+        cm = celt_fixed_band_ext(mode, mut c, mut r, mut w, a, n, s.bits-sbits,blocks,low,lm,keep,2147483647,fill,mut q,extra)
         w[b] = -sign * w[a + 1]
         w[b + 1] = sign * w[a]
         for j in 0..2u64 {
@@ -267,15 +349,19 @@ priv fn celt_fixed_band_stereo(mode: CeltBandView,
         let before = c.left
         let side_fill = s.fill >> blocks.to_u32()
         if mbits >= sbits {
-            cm = celt_fixed_band(mode, mut c, mut r, mut w, x, n, mbits, blocks, low, lm, keep, 2147483647, s.fill)
+            let more=if c.extra_cap>=0&&extra!=0 {fix_limit(mbits-c.extra_cap/2,0,extra/2)} else {0}
+            cm = celt_fixed_band_ext(mode, mut c, mut r, mut w, x, n, mbits,blocks,low,lm,keep,2147483647,s.fill,mut q,extra/2+more)
             let spare = mbits - (before - c.left)
-            if spare > 24 && s.theta != 0 { sbits += spare - 24 }
-            cm |= celt_fixed_band(mode, mut c, mut r, mut w, y, n, sbits, blocks, CELT_NONE, lm, CELT_NONE, s.side, side_fill)
+            if spare>24&&s.theta!=0 {sbits+=spare-24}
+            if q.highband {sbits=fix_min(sbits,c.left)}
+            cm |= celt_fixed_band_ext(mode, mut c, mut r, mut w, y, n, sbits,blocks,CELT_NONE,lm,CELT_NONE,s.side,side_fill,mut q,extra/2-more)
         } else {
-            cm = celt_fixed_band(mode, mut c, mut r, mut w, y, n, sbits, blocks, CELT_NONE, lm, CELT_NONE, s.side, side_fill)
+            let more=if c.extra_cap>=0&&extra!=0 {fix_limit(sbits-c.extra_cap/2,0,extra/2)} else {0}
+            cm = celt_fixed_band_ext(mode, mut c, mut r, mut w, y, n, sbits,blocks,CELT_NONE,lm,CELT_NONE,s.side,side_fill,mut q,extra/2+more)
             let spare = sbits - (before - c.left)
-            if spare > 24 && s.theta != 16384 { mbits += spare - 24 }
-            cm |= celt_fixed_band(mode, mut c, mut r, mut w, x, n, mbits, blocks, low, lm, keep, 2147483647, s.fill)
+            if spare>24&&s.theta!=16384 {mbits+=spare-24}
+            if q.highband {mbits=fix_min(mbits,c.left)}
+            cm |= celt_fixed_band_ext(mode, mut c, mut r, mut w, x, n, mbits,blocks,low,lm,keep,2147483647,s.fill,mut q,extra/2-more)
         }
         celt_fixed_merge(mut w, x, y, s.mid, n)
     }
@@ -314,6 +400,17 @@ priv fn celt_fixed_all_bands_mode(
     start: u64, end: u64, chans: u64, a: CeltAlloc, tf: [i32],
     transient: bool, total: i32, lm: u64,
 ) -> [u8;50] {
+    let q=QextBandDec {r:OpusRange.new([])}
+    celt_fixed_all_bands_mode_ext(mode,mut c,mut r,mut w,start,end,chans,a,tf,transient,total,lm,mut q,[],[])
+}
+
+@overflow(wrap)
+priv fn celt_fixed_all_bands_mode_ext(
+    mode: CeltBandView, mut c: CeltBand, mut r: OpusRange, mut w: [i32],
+    start: u64, end: u64, chans: u64, a: CeltAlloc, tf: [i32],
+    transient: bool, total: i32, lm: u64,
+    mut q:QextBandDec, extras:[i32], caps:[i32],
+) -> [u8;50] {
     let masks=[0u8;50]
     let m = 1u64 << lm
     let blocks = if transient { m } else { 1 }
@@ -322,7 +419,9 @@ priv fn celt_fixed_all_bands_mode(
     let balance = a.balance
     let refresh = true
     let source: u64 = 0
-    let slm = lm.to_i32()
+    let slm=lm.to_i32()
+    let ext_balance:i32=0
+    let ext_tell:i32=0
     for i in start..end {
         let last = i == end - 1
         let at = m * mode.bands[i].to_u64()
@@ -332,7 +431,15 @@ priv fn celt_fixed_all_bands_mode(
         let left = total - tell - 1
         c.band = i
         c.left = left
-        c.tf = tf[i]
+        c.tf=tf[i]
+        c.extra_cap=if caps.is_empty() {-1} else {caps[i]}
+        let extra:i32=0
+        if !extras.is_empty() {
+            if i!=start {ext_balance+=extras[i-1]+ext_tell}
+            ext_tell=q.r.tell_frac()
+            if i!=start {ext_balance-=ext_tell}
+            if i<a.coded {extra=fix_limit(fix_min(q.total-ext_tell,extras[i]+ext_balance/fix_min(3,(a.coded-i).to_i32())),0,16383)}
+        }
         let bits: i32 = 0
         if i < a.coded {
             let share = balance / fix_min(3, (a.coded - i).to_i32())
@@ -340,6 +447,7 @@ priv fn celt_fixed_all_bands_mode(
         }
         if (at - base >= n || i == start + 1) && (refresh || source == 0) { source = i }
         if i == start + 1 {
+            // Hybrid: the second band is wider than the first, so the end of the history is repeated.
             let n1 = m * (mode.bands[start+1]-mode.bands[start]).to_u64()
             let n2 = m * (mode.bands[start+2]-mode.bands[start+1]).to_u64()
             if n2 > n1 {
@@ -376,13 +484,13 @@ priv fn celt_fixed_all_bands_mode(
         if dual {
             let keep2 = if last { CELT_NONE } else { CELT_NORM2 + at - base }
             let low2 = if low == CELT_NONE { CELT_NONE } else { CELT_NORM2 + low }
-            xm = celt_fixed_band(mode, mut c, mut r, mut w, at, n, bits / 2, blocks, low1, slm, keep, 2147483647, xm)
-            ym = celt_fixed_band(mode, mut c, mut r, mut w, CELT_RIGHT + at, n, bits / 2, blocks, low2, slm, keep2, 2147483647, ym)
+            xm = celt_fixed_band_ext(mode, mut c, mut r, mut w, at, n, bits / 2, blocks, low1, slm, keep,2147483647,xm,mut q,extra/2)
+            ym = celt_fixed_band_ext(mode, mut c, mut r, mut w, CELT_RIGHT + at, n, bits / 2, blocks, low2, slm, keep2,2147483647,ym,mut q,extra/2)
         } else {
             xm = if chans == 2 {
-                celt_fixed_band_stereo(mode, mut c, mut r, mut w, at, CELT_RIGHT + at, n, bits, blocks, low1, slm, keep, xm | ym)
+                celt_fixed_band_stereo_ext(mode, mut c, mut r, mut w, at, CELT_RIGHT + at, n, bits, blocks, low1, slm, keep,xm|ym,mut q,extra)
             } else {
-                celt_fixed_band(mode, mut c, mut r, mut w, at, n, bits, blocks, low1, slm, keep, 2147483647, xm | ym)
+                celt_fixed_band_ext(mode, mut c, mut r, mut w, at, n, bits, blocks, low1, slm, keep,2147483647,xm|ym,mut q,extra)
             }
             ym = xm
         }
@@ -393,3 +501,4 @@ priv fn celt_fixed_all_bands_mode(
     }
     masks
 }
+

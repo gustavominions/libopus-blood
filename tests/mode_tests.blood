@@ -867,3 +867,29 @@ test "decode qext packet" {
     assert d.decode_float(mut scratch,packet,mut pcm)==.Some(20)
     assert d.final_range()==142050816
 }
+
+test "fixed qext band range" {
+    let mode=CeltBandView {bands:CELT_EBAND5MS,logn:CELT_LOGN400,cache_index:CELT_CACHE_INDEX50,cache_bits:CELT_CACHE_BITS50}
+    let buf=[0u8;512]
+    let ext=[0u8;1024]
+    let seed=0x2a66d07bu32
+    for i in 0..512u64 {seed=celt_rand(seed);buf[i]=(seed>>24).to_u8()}
+    for i in 0..1024u64 {seed=celt_rand(seed);ext[i]=(seed>>24).to_u8()}
+    let a=CeltAlloc {coded:21,intensity:12}
+    let extra=[0i32;21]
+    for i in 0..21u64 {
+        let n=(CELT_EBAND5MS[i+1]-CELT_EBAND5MS[i]).to_i32()
+        a.pulses[i]=n*10
+        extra[i]=n*18
+    }
+    let r=OpusRange.new(buf)
+    let q=QextBandDec {r:OpusRange.new(ext),enabled:true,total:65536}
+    let c=CeltBand {intensity:12,spread:0,seed,no_inversion:false}
+    let w=[0i32;4512]
+    let mask=celt_fixed_all_bands_mode_ext(mode,mut c,mut r,mut w,0,21,1,a,[0i32;21],false,32768,0,mut q,extra,celt_caps(0,1))
+    assert r.rng==35969792
+    assert q.r.rng==265725187
+    assert r.tell_frac()==1008
+    assert q.r.tell_frac()==1489
+    for i in 0..21u64 {assert mask[i]==1}
+}

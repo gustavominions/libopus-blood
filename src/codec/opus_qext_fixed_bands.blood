@@ -1,0 +1,33 @@
+// Copyright (c) 2007-2008 CSIRO; Xiph.Org Foundation. See LICENSE.CELT.
+namespace opus
+
+@overflow(wrap)
+priv fn qext_fixed_cos(x:i32) -> i32 {
+    if fix_abs(x)==1073741824 {return 0}
+    let sq=celt_fix_q31(x,x)
+    let t=-178761936+celt_fix_q31(sq,29487206)
+    t=544710848+celt_fix_q31(sq,t)
+    t=-662336704+celt_fix_q31(sq,t)
+    (134217720+celt_fix_q31(sq,t))<<4
+}
+
+@overflow(wrap)
+priv fn qext_fixed_cubic_partition(mut c:CeltBand,mut r:OpusRange,mut x:[i32],bits:i32,blocks:u64,lm:i32,gain:i32,logn:i32) -> u32 {
+    let n=x.len()
+    c.left=(r.storage*64).to_i32()-r.tell_frac()
+    let b=fix_min(bits,c.left)
+    if lm==0||b<=16*n.to_i32() {
+        b=fix_min(b+4*(n.to_i32()-1),c.left)
+        let res=fix_limit(((b-8-logn-8*lm-1)/(n.to_i32()-1))>>3,0,14)
+        let cm=qext_cubic_decode_fixed(mut r,mut x,res.to_u32(),blocks,gain)
+        c.left=(r.storage*64).to_i32()-r.tell_frac()
+        return cm
+    }
+    let theta_res=fix_min(16,(b>>3)/(n.to_i32()-1)+1)
+    let angle=r.uint(((1i32<<theta_res)+1).to_u32()).to_i32()<<(30-theta_res)
+    b-=theta_res*8
+    let delta=(n.to_i32()-1)*23*((angle>>16)-8192)>>14
+    let b1=if angle==0 {b} else if angle==1073741824 {0} else {fix_min(b,fix_max(0,(b-delta)/2))}
+    let cm=qext_fixed_cubic_partition(mut c,mut r,mut x[..n/2],b1,(blocks+1)>>1,lm-1,celt_fix_q31(gain,qext_fixed_cos(angle)),logn)
+    cm|qext_fixed_cubic_partition(mut c,mut r,mut x[n/2..],b-b1,(blocks+1)>>1,lm-1,celt_fix_q31(gain,qext_fixed_cos(1073741824-angle)),logn)
+}
