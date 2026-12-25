@@ -128,12 +128,24 @@ priv fn celt_fixed_pitch_downsample_mode(left:[i32],right:[i32],mut lp:[i16],fac
         lpc[i]=celt_fix_q15(lpc[i].to_i32(),tmp).to_i16()
     }
     let num=[lpc[0].to_i32()+3277,lpc[1].to_i32()+celt_fix_q15(26214,lpc[0].to_i32()),lpc[2].to_i32()+celt_fix_q15(26214,lpc[1].to_i32()),lpc[3].to_i32()+celt_fix_q15(26214,lpc[2].to_i32()),celt_fix_q15(26214,lpc[3].to_i32())]
-    let mem=[0i32;5]
+    let c0=num[0].to_i16().to_i32()
+    let c1=num[1].to_i16().to_i32()
+    let c2=num[2].to_i16().to_i32()
+    let c3=num[3].to_i16().to_i32()
+    let c4=num[4].to_i16().to_i32()
+    let m0:i32=0
+    let m1:i32=0
+    let m2:i32=0
+    let m3:i32=0
+    let m4:i32=0
     for i in 0..n {
-        let v=lp[i].to_i32()<<12
-        for j in 0..5u64 { v+=num[j].to_i16().to_i32()*mem[j] }
-        mem.copy_within(1,0,4)
-        mem[0]=lp[i].to_i32()
+        let x=lp[i].to_i32()
+        let v=(x<<12)+c0*m0+c1*m1+c2*m2+c3*m3+c4*m4
+        m4=m3
+        m3=m2
+        m2=m1
+        m1=m0
+        m0=x
         lp[i]=celt_fix_pshr(v,12).to_i16()
     }
 }
