@@ -149,5 +149,20 @@ test "projection decoder tiles preserve rounded sums" {
                 assert floats[j*rows+i].to_bits()==expected_float[i].to_bits()
             }
         }
+        let wide=Vec.filled(rows*4,0i32)
+        let single=Vec.filled(rows,0i32)
+        for i in 0..values.len() {seed=celt_rand(seed);values[i]=seed.to_i32()}
+        values[0]=0x80000000u32.to_i32()
+        values[1]=0x7fffffffu32.to_i32()
+        matrix[0]=-32768
+        project_mix24x4(matrix,values,mut wide)
+        for j in 0..4u64 {
+            project_mix24(matrix,values[j*rows..(j+1)*rows],mut single)
+            for row in 0..rows {
+                let sum=0i64
+                for col in 0..rows {sum+=(values[j*rows+col].to_i64()*matrix[col*rows+row].to_i64()+16384)>>15}
+                assert single[row]==sum.to_i32() && wide[j*rows+row]==sum.to_i32()
+            }
+        }
     }
 }

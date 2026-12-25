@@ -443,18 +443,91 @@ priv fn project_write16(d: OpusProjectionDecoder,n:u64,mut pcm:[i16]) {
     }
 }
 
+@inline(always)
 @overflow(wrap)
-priv fn project_write24(d: OpusProjectionDecoder, n: u64, mut pcm: [i32]) {
-    let rows = d.matrix.rows
-    for i in 0..rows*n { pcm[i] = 0i32 }
-    for col in 0..rows {
-        let coeff = d.matrix.data[col*rows..(col+1)*rows]
-        for i in 0..n {
-            let sample = opus_to_i24(opus_multi_sample(d.decoder, col, i)).to_i64()
-            for row in 0..rows {
-                pcm[i*rows+row] += ((sample*coeff[row].to_i64()+16384)>>15).to_i32()
-            }
+priv fn project_part24(v:i32,c:simd<i32,8>)->simd<i32,8> {
+    std.simd.i32x8.splat(v>>15)*c+
+        ((std.simd.i32x8.splat(v&32767)*c+std.simd.i32x8.splat(16384))>>std.simd.i32x8.splat(15))
+}
+
+@overflow(wrap)
+priv fn project_mix24(coeff:[i16],values:[i32],mut out:[i32]) {
+    let rows=out.len()
+    let row=0u64
+    while row+8<=rows {
+        let sum=std.simd.i32x8.splat(0)
+        for col in 0..values.len() {sum+=project_part24(values[col],project_coeff8(coeff,col*rows+row))}
+        std.simd.i32x8.store_slice(sum,mut out,row)
+        row+=8
+    }
+    while row<rows {
+        let sum=0i32
+        for col in 0..values.len() {sum+=((values[col].to_i64()*coeff[col*rows+row].to_i64()+16384)>>15).to_i32()}
+        out[row]=sum
+        row+=1
+    }
+}
+
+@overflow(wrap)
+priv fn project_mix24x4(coeff:[i16],values:[i32],mut out:[i32]) {
+    let rows=out.len()/4
+    let row=0u64
+    while row+8<=rows {
+        let a=std.simd.i32x8.splat(0)
+        let b=a
+        let c=a
+        let d=a
+        for col in 0..rows {
+            let v=project_coeff8(coeff,col*rows+row)
+            a+=project_part24(values[col],v)
+            b+=project_part24(values[rows+col],v)
+            c+=project_part24(values[2*rows+col],v)
+            d+=project_part24(values[3*rows+col],v)
         }
+        std.simd.i32x8.store_slice(a,mut out,row)
+        std.simd.i32x8.store_slice(b,mut out,rows+row)
+        std.simd.i32x8.store_slice(c,mut out,2*rows+row)
+        std.simd.i32x8.store_slice(d,mut out,3*rows+row)
+        row+=8
+    }
+    while row<rows {
+        let a=0i32
+        let b=a
+        let c=a
+        let d=a
+        for col in 0..rows {
+            let v=coeff[col*rows+row].to_i64()
+            a+=((values[col].to_i64()*v+16384)>>15).to_i32()
+            b+=((values[rows+col].to_i64()*v+16384)>>15).to_i32()
+            c+=((values[2*rows+col].to_i64()*v+16384)>>15).to_i32()
+            d+=((values[3*rows+col].to_i64()*v+16384)>>15).to_i32()
+        }
+        out[row]=a
+        out[rows+row]=b
+        out[2*rows+row]=c
+        out[3*rows+row]=d
+        row+=1
+    }
+}
+
+@overflow(wrap)
+priv fn project_write24(d:OpusProjectionDecoder,n:u64,mut pcm:[i32]) {
+    let rows=d.matrix.rows
+    let samples=[0i32;1020]
+    let i=0u64
+    if rows>=8 {
+        while i+4<=n {
+            for j in 0..4u64 {
+                for col in 0..rows {samples[j*rows+col]=opus_to_i24(opus_multi_sample(d.decoder,col,i+j))}
+            }
+            project_mix24x4(d.matrix.data,samples[..4*rows],mut pcm[i*rows..(i+4)*rows])
+            i+=4
+        }
+    }
+    while i<n {
+        for col in 0..rows {samples[col]=opus_to_i24(opus_multi_sample(d.decoder,col,i))}
+        project_mix24(d.matrix.data,samples[..rows],mut pcm[i*rows..(i+1)*rows])
+        i+=1
     }
 }
 

@@ -57,7 +57,14 @@ static void emit(int rate, int channels, int format)
     printf("test \"native projection %d %dch format%d\" {\n",rate,channels,format);
     printf("    let matrix = [%uu8",matrix[0]);
     for(int i=1;i<coded*channels*2;i++) printf(",%u",matrix[i]);
-    printf("]\n    let d = match OpusProjectionDecoder.new_rate(%d,%d,2,1,matrix) { .Some(d) => d, .None => { assert false\n        return } }\n",rate,channels);
+#if defined(FIXED_POINT) && defined(ENABLE_RES24)
+    const char *decoder="OpusFixedProjectionDecoder.new_res24";
+#elif defined(FIXED_POINT)
+    const char *decoder="OpusFixedProjectionDecoder.new_rate";
+#else
+    const char *decoder="OpusProjectionDecoder.new_rate";
+#endif
+    printf("]\n    let d = match %s(%d,%d,2,1,matrix) { .Some(d) => d, .None => { assert false\n        return } }\n",decoder,rate,channels);
     printf("    let output = [%s; %d]\n",format==0?"0i16":format==1?"0i32":"0.0f32",samples*channels);
     int order[]={0,2,2,3,-1,5,6};
     for(int f=0;f<7;f++) {
@@ -70,8 +77,12 @@ static void emit(int rate, int channels, int format)
         }
         opus_int16 short_pcm[2880]; opus_int32 pcm24[2880]; float fp[2880];
         int n=format==0?opus_projection_decode(d,p,len,short_pcm,samples,lost):
+#if defined(FIXED_POINT)
+            opus_projection_decode24(d,p,len,pcm24,samples,lost);
+#else
             format==1?opus_projection_decode24(d,p,len,pcm24,samples,lost):
             opus_projection_decode_float(d,p,len,fp,samples,lost);
+#endif
         if(n!=samples) abort();
         opus_uint32 range;
         check(opus_projection_decoder_ctl(d,OPUS_GET_FINAL_RANGE(&range)));
@@ -94,9 +105,13 @@ static void emit(int rate, int channels, int format)
             else printf("%.9ff32",fp[i]);
         }
         puts("]");
+#if defined(FIXED_POINT)
+        printf("    for i in 0..output.len() { assert output[i] == expected%d[i] }\n",f);
+#else
         if(format==0) printf("    for i in 0..output.len() { assert (output[i].to_i32()-expected%d[i].to_i32()).abs() <= 4 }\n",f);
         else if(format==1) printf("    for i in 0..output.len() { assert (output[i]-expected%d[i]).abs() <= 1024 }\n",f);
         else printf("    for i in 0..output.len() { assert (output[i]-expected%d[i]).abs() <= 0.00013 }\n",f);
+#endif
     }
     puts("    d.reset()\n    assert d.gain() == -1536\n    assert d.final_range() == 0\n}");
     opus_multistream_encoder_destroy(e);
@@ -107,7 +122,12 @@ int main(void)
 {
     int rates[]={8000,12000,16000,24000,48000};
     puts("namespace opus\n");
-    for(int r=0;r<5;r++) for(int channels=2;channels<=3;channels++) for(int format=0;format<3;format++)
+#if defined(FIXED_POINT)
+    int formats=2;
+#else
+    int formats=3;
+#endif
+    for(int r=0;r<5;r++) for(int channels=2;channels<=3;channels++) for(int format=0;format<formats;format++)
         emit(rates[r],channels,format);
     return 0;
 }

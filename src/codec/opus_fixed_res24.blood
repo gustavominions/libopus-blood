@@ -167,13 +167,21 @@ pub fn OpusFixedProjectionDecoder.new_extended_res24(rate:u64,channels:u64) -> O
 @overflow(wrap)
 priv fn fixed_project_write24(d:OpusFixedProjectionDecoder,n:u64,mut pcm:[i32]) {
     let rows=d.matrix.rows
-    for i in 0..rows*n {pcm[i]=0}
-    for col in 0..rows {
-        let coeff=d.matrix.data[col*rows..(col+1)*rows]
-        for i in 0..n {
-            let x=opus_fixed_multi_sample24(d.decoder,col,i).to_i64()
-            for row in 0..rows {pcm[i*rows+row]+=((x*coeff[row].to_i64()+16384)>>15).to_i32()}
+    let samples=[0i32;1020]
+    let i=0u64
+    if rows>=8 {
+        while i+4<=n {
+            for j in 0..4u64 {
+                for col in 0..rows {samples[j*rows+col]=opus_fixed_multi_sample24(d.decoder,col,i+j)}
+            }
+            project_mix24x4(d.matrix.data,samples[..4*rows],mut pcm[i*rows..(i+4)*rows])
+            i+=4
         }
+    }
+    while i<n {
+        for col in 0..rows {samples[col]=opus_fixed_multi_sample24(d.decoder,col,i)}
+        project_mix24(d.matrix.data,samples[..rows],mut pcm[i*rows..(i+1)*rows])
+        i+=1
     }
 }
 
