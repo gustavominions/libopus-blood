@@ -2,3 +2,5 @@ url=https://github.com/xiph/opus
 commit=02ba31e11009478dfde4a0604f2e56a8cefd7548
 date=2026-12-18
 source=upstream main
+model_url=https://media.xiph.org/opus/models/opus_data-a5177ec6fb7d15058e99e57029746100121f68e4890b1467d4094aa336b6013e.tar.gz
+model_sha256=a5177ec6fb7d15058e99e57029746100121f68e4890b1467d4094aa336b6013e

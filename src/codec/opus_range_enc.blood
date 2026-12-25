@@ -134,6 +134,22 @@ pub fn OpusRangeEnc.icdf(mut r: OpusRangeEnc, v: i32, t: [u8], at: u64, bits: u3
     renc_normalize(mut r)
 }
 
+@inline
+@overflow(wrap)
+pub fn OpusRangeEnc.icdf16(mut r: OpusRangeEnc, v: i32, t: [u16], at: u64, bits: u32) {
+    let q = r.s.rng >> bits
+    let i = at + v.to_u64()
+    let low = t[i].to_u32()
+    if v > 0 {
+        let high = t[i - 1].to_u32()
+        r.s.val += r.s.rng - q * high
+        r.s.rng = q * (high - low)
+    } else {
+        r.s.rng -= q * low
+    }
+    renc_normalize(mut r)
+}
+
 /// Encodes a uniformly distributed `v` in `[0, ft)`, `ft >= 2`.
 @overflow(wrap)
 pub fn OpusRangeEnc.uint(mut r: OpusRangeEnc, v: u32, ft: u32) {

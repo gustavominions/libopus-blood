@@ -73,6 +73,26 @@ pub fn OpusRange.icdf(mut r: OpusRange, t: [u8], at: u64, bits: u32) -> i32 {
     (i - at).to_i32()
 }
 
+@inline
+@overflow(wrap)
+pub fn OpusRange.icdf16(mut r: OpusRange, t: [u16], at: u64, bits: u32) -> i32 {
+    let d = r.val
+    let q = r.rng >> bits
+    let s = r.rng
+    let i = at
+    let top = s
+    loop {
+        top = s
+        s = q * t[i].to_u32()
+        if d >= s { break }
+        i += 1
+    }
+    r.val = d - s
+    r.rng = top - s
+    range_normalize(mut r)
+    (i - at).to_i32()
+}
+
 /// Decodes a bit that is 1 with probability `1 / (1 << logp)`.
 @inline
 @overflow(wrap)

@@ -1,0 +1,43 @@
+namespace opus
+@overflow(wrap)
+priv fn dred_hash(h:u64,v:u64) -> u64 {(h^v)*1099511628211}
+
+@overflow(wrap)
+pub fn main() -> u8 needs {std.sys.Stdio} fails {std.sys.IoError} {
+    for kind in 0..2u64 {
+        for trial in 0..1024u64 {
+            let seed:u32=0x49371f13+trial.to_u32()
+            let q0=(trial%16).to_i32()
+            let dq=(trial/16)%8
+            let qm=if q0>=14||dq==0 {15} else {q0+1+(trial.to_i32()/128)%(15-q0)}
+            let count=1+trial%26
+            let offset=16-(trial%7000).to_i32()
+            let limit=if kind==0 {if trial%4==0 {32+trial%128} else {1000}} else {1+trial%120}
+            let features=1+trial%104
+            let p=DredLatentPacket {offset,count}
+            for i in 0..50u64 {seed=celt_rand(seed);p.state[i]=((seed>>16).to_i32()-32768).to_f32()/8192.0}
+            for i in 0..count {
+                for j in 0..25u64 {seed=celt_rand(seed);p.latents[i][j]=((seed>>16).to_i32()-32768).to_f32()/8192.0}
+            }
+            let payload=Vec.new<u8>()
+            if kind==0 {
+                if p.encode_payload(DredQuantizer {initial:q0,increase:dq,maximum:qm},limit) is .Some(v) {payload=v}
+            } else {
+                for i in 0..limit {seed=celt_rand(seed);payload.push((seed>>24).to_u8())}
+            }
+            let h:u64=0
+            if payload.len()>0 {
+                h=14695981039346656037
+                for v in payload {h=dred_hash(h,v.to_u64())}
+                h=dred_hash(h,payload.len())
+                let d=match DredLatentPacket.decode_payload(payload,features,(trial%8).to_i32()) {.Some(v)=>v,_=>return 2}
+                h=dred_hash(h,d.offset.to_u32().to_u64())
+                h=dred_hash(h,d.count)
+                for v in d.state {h=dred_hash(h,v.to_bits().to_u64())}
+                for i in 0..d.count {for v in d.latents[i] {h=dred_hash(h,v.to_bits().to_u64())}}
+            }
+            std.sys.Stdio.write_out(std.bytes.of_str("$kind $trial $q0 $dq $qm $count $offset $limit $features $h\n"))?
+        }
+    }
+    0
+}

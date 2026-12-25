@@ -1,0 +1,177 @@
+// Copyright (c) 2022 Amazon.
+// See LICENSE.
+namespace opus
+
+priv const DRED_EXTENSION_ID:u8=126
+priv const DRED_VERSION:u8=12
+priv const DRED_LATENTS:u64=26
+priv const DRED_DIM:u64=25
+priv const DRED_STATE:u64=50
+
+@overflow(wrap)
+priv fn dred_laplace_table(decay:i32) -> [u16;8] {
+    let t=[0u16;8]
+    t[0]=fix_max(7,decay).to_u16()
+    for i in 1..7u64 {t[i]=fix_max(7-i.to_i32(),(t[i-1].to_i32()*decay)>>15).to_u16()}
+    t
+}
+
+@overflow(wrap)
+priv fn dred_laplace_encode(mut r:OpusRangeEnc,value:i32,p0:i32,decay:i32) {
+    let p=32768-p0
+    r.icdf16(if value==0 {0} else if value>0 {1} else {2},[p.to_u16(),(p>>1).to_u16(),0u16],0,15)
+    let q=fix_abs(value)
+    if q==0 {return}
+    let t=dred_laplace_table(decay)
+    q-=1
+    while q>=0 {
+        r.icdf16(fix_min(q,7),t,0,15)
+        q-=7
+    }
+}
+
+@overflow(wrap)
+priv fn dred_laplace_decode(mut r:OpusRange,p0:i32,decay:i32) -> i32 {
+    let p=32768-p0
+    let s=r.icdf16([p.to_u16(),(p>>1).to_u16(),0u16],0,15)
+    if s==0 {return 0}
+    let t=dred_laplace_table(decay)
+    let value:i32=1
+    loop {
+        let v=r.icdf16(t,0,15)
+        value=fix_min(1024,value+v)
+        if v!=7 {break}
+    }
+    if s==1 {value} else {-value}
+}
+
+@overflow(wrap)
+priv fn dred_quantizer(q0:i32,dq:u64,qmax:i32,i:u64) -> i32 {
+    fix_min(qmax,q0+([0i32,2,3,4,6,8,12,16][dq]*i.to_i32()+8)/16)
+}
+
+priv fn neural_tanh(x:f32) -> f32 {
+    let x2=x*x
+    let num=(0.60863042*x2+96.39235687)*x2+952.52801514
+    let den=(11.88600922*x2+413.36801147)*x2+952.72399902
+    std.f32.max(-1.0,std.f32.min(1.0,num*x/den))
+}
+
+@overflow(wrap)
+priv fn dred_encode_vector(mut r:OpusRangeEnc,x:[f32],scale:[u8],dead:[u8],decay:[u8],p0:[u8]) {
+    for i in 0..x.len() {
+        if decay[i]==0||p0[i]==255 {continue}
+        let d=dead[i].to_f32()/256.0
+        let v=x[i]*scale[i].to_f32()/256.0
+        let q=(0.5+v-d*neural_tanh(v/(d+0.1))).floor().to_i32()
+        dred_laplace_encode(mut r,q,p0[i].to_i32()<<7,decay[i].to_i32()<<7)
+    }
+}
+
+@overflow(wrap)
+priv fn dred_decode_vector(mut r:OpusRange,mut x:[f32],scale:[u8],decay:[u8],p0:[u8]) {
+    for i in 0..x.len() {
+        let q=if decay[i]==0||p0[i]==255 {0} else {dred_laplace_decode(mut r,p0[i].to_i32()<<7,decay[i].to_i32()<<7)}
+        x[i]=fix_limit(q,-1024,1024).to_f32()*256.0/fix_max(1,scale[i].to_i32()).to_f32()
+    }
+}
+
+pub struct DredLatentPacket {
+    pub offset:i32=0
+    pub count:u64=0
+    pub state:[f32;50]=[0.0;50]
+    pub latents:[[f32;26];26]=[[0.0;26];26]
+}
+
+pub struct DredQuantizer {
+    pub initial:i32=6
+    pub increase:u64=3
+    pub maximum:i32=15
+}
+
+@overflow(wrap)
+pub fn DredLatentPacket.decode_payload(data:[u8],max_features:u64,frame_offset:i32) -> Option<DredLatentPacket> {
+    if data.is_empty()||max_features>100000 {return .None}
+    let r=OpusRange.new(data)
+    let q0=r.uint(16).to_i32()
+    let dq=r.uint(8).to_u64()
+    let extra=if r.uint(2)!=0 {32*r.uint(256).to_i32()} else {0}
+    let out=DredLatentPacket {offset:16-r.uint(32).to_i32()-extra+frame_offset}
+    let min_frames=fix_max(0,(4*max_features.to_i32()+out.offset+3)/4)
+    let qmax:i32=15
+    if q0<14&&dq>0 {
+        let n=(14-q0).to_u32()
+        let ft=2*n
+        let s=r.decode(ft)
+        if s>=n {
+            qmax=q0+(s-n).to_i32()+1
+            r.update(s,s+1,ft)
+        } else {r.update(0,n,ft)}
+    }
+    let at=q0.to_u64()*DRED_STATE
+    dred_decode_vector(mut r,mut out.state,DRED_STATE_QUANT_SCALES_Q8[at..at+DRED_STATE],DRED_STATE_R_Q8[at..at+DRED_STATE],DRED_STATE_P0_Q8[at..at+DRED_STATE])
+    let frames=fix_min(52,(min_frames+1)/2)
+    for i in 0..((frames+1)/2).to_u64() {
+        if (data.len()*8).to_i32()-r.tell()<=7 {break}
+        let q=dred_quantizer(q0,dq,qmax,i)
+        let at=q.to_u64()*DRED_DIM
+        dred_decode_vector(mut r,mut out.latents[i][..DRED_DIM],DRED_LATENT_QUANT_SCALES_Q8[at..at+DRED_DIM],DRED_LATENT_R_Q8[at..at+DRED_DIM],DRED_LATENT_P0_Q8[at..at+DRED_DIM])
+        out.latents[i][DRED_DIM]=q.to_f32()*0.125-1.0
+        out.count+=1
+    }
+    .Some(out)
+}
+
+pub fn DredLatentPacket.from_packet(packet:[u8],max_features:u64) -> Option<DredLatentPacket> {
+    let p=opus_parse_packet(packet)?
+    let data=packet[p.consumed-p.padding..p.consumed]
+    let it=opus.packet.ExtensionIterator.new(data.len(),p.count)?
+    while it.find(data,DRED_EXTENSION_ID) is .Some(ext) {
+        if ext.len>2&&data[ext.offset]==68&&data[ext.offset+1]==DRED_VERSION {
+            return DredLatentPacket.decode_payload(data[ext.offset+2..ext.offset+ext.len],max_features,(ext.frame*p.frame/120).to_i32())
+        }
+    }
+    .None
+}
+
+@overflow(wrap)
+pub fn DredLatentPacket.encode_payload(p:DredLatentPacket,q:DredQuantizer,capacity:u64) -> Option<Vec<u8>> {
+    if capacity==0||capacity>1000||p.count==0||p.count>DRED_LATENTS||q.initial<0||q.initial>15||q.increase>7||q.maximum<q.initial||q.maximum>15 {return .None}
+    if q.increase>0&&((q.initial<14&&q.maximum==q.initial)||(q.initial==14&&q.maximum!=15)) {return .None}
+    for v in p.state {if !v.is_finite()||v.abs()>1024.0 {return .None}}
+    for i in 0..p.count {for v in p.latents[i][..DRED_DIM] {if !v.is_finite()||v.abs()>1024.0 {return .None}}}
+    let off=16-p.offset
+    if off<0||off>8191 {return .None}
+    let r=OpusRangeEnc.new(capacity)
+    r.uint(q.initial.to_u32(),16)
+    r.uint(q.increase.to_u32(),8)
+    r.uint(if off>31 {1} else {0},2)
+    if off>31 {r.uint((off>>5).to_u32(),256)}
+    r.uint((off&31).to_u32(),32)
+    if q.initial<14&&q.increase>0 {
+        let n=14-q.initial
+        let a=if q.maximum>=15 {0} else {n+q.maximum-q.initial-1}
+        let b=if q.maximum>=15 {n} else {a+1}
+        r.encode(a.to_u32(),b.to_u32(),(2*n).to_u32())
+    }
+    let at=q.initial.to_u64()*DRED_STATE
+    dred_encode_vector(mut r,p.state,DRED_STATE_QUANT_SCALES_Q8[at..at+DRED_STATE],DRED_STATE_DEAD_ZONE_Q8[at..at+DRED_STATE],DRED_STATE_R_Q8[at..at+DRED_STATE],DRED_STATE_P0_Q8[at..at+DRED_STATE])
+    if r.tell()>(capacity*8).to_i32() {return .None}
+    let saved=r.s
+    let encoded:u64=0
+    for i in 0..p.count {
+        let level=dred_quantizer(q.initial,q.increase,q.maximum,i)
+        let at=level.to_u64()*DRED_DIM
+        dred_encode_vector(mut r,p.latents[i][..DRED_DIM],DRED_LATENT_QUANT_SCALES_Q8[at..at+DRED_DIM],DRED_LATENT_DEAD_ZONE_Q8[at..at+DRED_DIM],DRED_LATENT_R_Q8[at..at+DRED_DIM],DRED_LATENT_P0_Q8[at..at+DRED_DIM])
+        if r.tell()>(capacity*8).to_i32() {break}
+        saved=r.s
+        encoded+=1
+    }
+    if encoded==0 {return .None}
+    r.s=saved
+    let bytes=((r.tell()+7)>>3).to_u64()
+    r.shrink(bytes)
+    r.finish()
+    if r.s.error {return .None}
+    .Some(r.buf[..bytes].to_vec())
+}

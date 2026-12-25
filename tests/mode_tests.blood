@@ -575,3 +575,15 @@ test "fixed surround encoding" {
         } else {assert false}
     } else {assert false}
 }
+
+test "dred latent payload" {
+    let p=DredLatentPacket {offset:6,count:4}
+    for i in 0..50u64 {p.state[i]=((i%11).to_f32()-5.0)/2.0}
+    for i in 0..4u64 {for j in 0..25u64 {p.latents[i][j]=((i+j).to_f32()-15.0)/4.0}}
+    if p.encode_payload(DredQuantizer {initial:3,increase:1,maximum:15},1000) is .Some(payload) {
+        if DredLatentPacket.decode_payload(payload,104,0) is .Some(d) {
+            assert d.offset==6
+            assert d.count>0&&d.count<=4
+        } else {assert false}
+    } else {assert false}
+}
