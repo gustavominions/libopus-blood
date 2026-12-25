@@ -1,0 +1,90 @@
+namespace opus
+
+pub struct PitchDnnModel {
+    dense_if_upsampler_1:NeuralLinear
+    dense_if_upsampler_2:NeuralLinear
+    dense_downsampler:NeuralLinear
+    dense_final_upsampler:NeuralLinear
+    gru_1_input:NeuralLinear
+    gru_1_recurrent:NeuralLinear
+    conv1_bias:Vec<f32>
+    conv1:Vec<f32>
+    conv2_bias:Vec<f32>
+    conv2:Vec<f32>
+}
+
+pub fn PitchDnnModel.new(w:NeuralWeights) -> Option<PitchDnnModel> {
+    .Some(PitchDnnModel {
+        dense_if_upsampler_1:neural_load_linear(w,NeuralLinearSpec {bias:"dense_if_upsampler_1_bias", subias:"dense_if_upsampler_1_subias", weights:"dense_if_upsampler_1_weights_int8", floats:"dense_if_upsampler_1_weights_float", scale:"dense_if_upsampler_1_scale", inputs:88, outputs:64})?,
+        dense_if_upsampler_2:neural_load_linear(w,NeuralLinearSpec {bias:"dense_if_upsampler_2_bias", subias:"dense_if_upsampler_2_subias", weights:"dense_if_upsampler_2_weights_int8", floats:"dense_if_upsampler_2_weights_float", scale:"dense_if_upsampler_2_scale", inputs:64, outputs:64})?,
+        dense_downsampler:neural_load_linear(w,NeuralLinearSpec {bias:"dense_downsampler_bias", subias:"dense_downsampler_subias", weights:"dense_downsampler_weights_int8", floats:"dense_downsampler_weights_float", scale:"dense_downsampler_scale", inputs:288, outputs:64})?,
+        dense_final_upsampler:neural_load_linear(w,NeuralLinearSpec {bias:"dense_final_upsampler_bias", subias:"dense_final_upsampler_subias", weights:"dense_final_upsampler_weights_int8", floats:"dense_final_upsampler_weights_float", scale:"dense_final_upsampler_scale", inputs:64, outputs:192})?,
+        gru_1_input:neural_load_linear(w,NeuralLinearSpec {bias:"gru_1_input_bias", subias:"gru_1_input_subias", weights:"gru_1_input_weights_int8", floats:"gru_1_input_weights_float", scale:"gru_1_input_scale", inputs:64, outputs:192})?,
+        gru_1_recurrent:neural_load_linear(w,NeuralLinearSpec {bias:"gru_1_recurrent_bias", subias:"gru_1_recurrent_subias", weights:"gru_1_recurrent_weights_int8", floats:"gru_1_recurrent_weights_float", scale:"gru_1_recurrent_scale", inputs:64, outputs:192})?,
+        conv1_bias:neural_floats(w,"conv2d_1_bias",4,false)?,
+        conv1:neural_floats(w,"conv2d_1_weight_float",36,false)?,
+        conv2_bias:neural_floats(w,"conv2d_2_bias",1,false)?,
+        conv2:neural_floats(w,"conv2d_2_weight_float",36,false)?,
+    })
+}
+
+pub struct PitchDnnState {
+    gru:[f32;64]=[0.0;64]
+    mem1:[f32;452]=[0.0;452]
+    mem2:[f32;1808]=[0.0;1808]
+}
+
+pub fn PitchDnnState.new() -> PitchDnnState {PitchDnnState {}}
+pub fn PitchDnnState.reset(mut s:PitchDnnState) {s=PitchDnnState {}}
+
+priv fn pitch_conv(weights:[f32],bias:[f32],mut mem:[f32],x:[f32],mut y:[f32],ic:u64,oc:u64,stride:u64) {
+    let n=226*ic
+    let buf=[0.0f32;2712]
+    for i in 0..2*n {buf[i]=mem[i]}
+    for i in 0..n {buf[2*n+i]=x[i]}
+    for i in 0..2*n {mem[i]=buf[n+i]}
+    for c in 0..oc {
+        for j in 0..224u64 {
+            let sum:f32=0.0
+            for m in 0..ic {
+                let w=9*(c*ic+m)
+                let a=m*226+j
+                sum+=weights[w]*buf[a]+weights[w+1]*buf[a+1]+weights[w+2]*buf[a+2]
+                    +weights[w+3]*buf[n+a]+weights[w+4]*buf[n+a+1]+weights[w+5]*buf[n+a+2]
+                    +weights[w+6]*buf[2*n+a]+weights[w+7]*buf[2*n+a+1]+weights[w+8]*buf[2*n+a+2]
+            }
+            y[c*stride+j]=neural_tanh(sum+bias[c])
+        }
+    }
+}
+
+pub fn PitchDnnState.pitch(mut s:PitchDnnState,m:PitchDnnModel,if_features:[f32],xcorr:[f32]) -> Option<f32> {
+    if if_features.len()!=88||xcorr.len()!=224 {return .None}
+    for v in if_features {if !v.is_finite() {return .None}}
+    for v in xcorr {if !v.is_finite() {return .None}}
+    let hidden=[0.0f32;64]
+    let input=[0.0f32;288]
+    let x=[0.0f32;226]
+    let conv=[0.0f32;904]
+    let down=[0.0f32;64]
+    let output=[0.0f32;192]
+    neural_dense(m.dense_if_upsampler_1,mut hidden,if_features,.Tanh)
+    neural_dense(m.dense_if_upsampler_2,mut input[224..],hidden,.Tanh)
+    for i in 0..224u64 {x[i+1]=xcorr[i]}
+    pitch_conv(m.conv1,m.conv1_bias,mut s.mem1,x,mut conv[1..],1,4,226)
+    pitch_conv(m.conv2,m.conv2_bias,mut s.mem2,conv,mut input[..224],4,1,224)
+    neural_dense(m.dense_downsampler,mut down,input,.Tanh)
+    neural_gru(m.gru_1_input,m.gru_1_recurrent,mut s.gru,down)
+    neural_dense(m.dense_final_upsampler,mut output,s.gru,.Linear)
+    let pos:u64=0
+    let max:f32 = -1.0
+    for i in 0..180u64 {if output[i]>max {max=output[i];pos=i}}
+    let sum:f32=0.0
+    let count:f32=0.0
+    for i in fix_max(0,pos.to_i32()-2).to_u64()..(fix_min(179,pos.to_i32()+2)+1).to_u64() {
+        let p=std.f64.exp(output[i].to_f64()).to_f32()
+        sum+=p*i.to_f32()
+        count+=p
+    }
+    .Some(((1.0f32/60.0f32)*(sum/count))-1.5)
+}
