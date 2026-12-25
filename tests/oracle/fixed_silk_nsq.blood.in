@@ -1,0 +1,56 @@
+namespace opus
+@overflow(wrap)
+priv fn nsq_digest(x:[i32],h0:u64) -> u64 {
+    let h=h0
+    for v in x {h=(h^v.to_u32().to_u64())*1099511628211}
+    h
+}
+@overflow(wrap)
+pub fn main() -> u8 needs {std.sys.Stdio} fails {std.sys.IoError} {
+    for fs in [8u64,12,16] {
+        for parts in [2u64,4] {
+            for shape in [12u64,14,16,20,24] {
+                for states in 1..5i32 {
+                let len=fs*5
+                let mem=fs*20
+                let order=if fs==16 {16u64} else {10u64}
+                let c=SilkEncChannel {ltp_mem:mem,subfr_len:len,frame_len:parts*len,subframes:parts,order,shape_order:shape,states,warping:if states>1 {fs.to_i32()*983} else {0}}
+                let s=NsqState {}
+                let k=SilkEncScratch {}
+                for trial in 0..128u64 {
+                    let seed:u32=0x7ad35431+trial.to_u32()
+                    let f=SilkFixedNsq {}
+                    for i in 0..parts*len {
+                        seed=celt_rand(seed);k.x16[i]=(((seed&65535).to_i32()-32768)>>(trial%9).to_i32()).to_i16()
+                    }
+                    for i in 0..order {
+                        seed=celt_rand(seed);f.a0[i]=(((seed&65535).to_i32()-32768)>>7).to_i16()
+                        seed=celt_rand(seed);f.a1[i]=(((seed&65535).to_i32()-32768)>>7).to_i16()
+                    }
+                    for j in 0..parts {
+                        for i in 0..5u64 {seed=celt_rand(seed);f.ltp[j*5+i]=(((seed&65535).to_i32()-32768)>>5).to_i16()}
+                        for i in 0..shape {seed=celt_rand(seed);f.ar[j][i]=(((seed&65535).to_i32()-32768)>>7).to_i16()}
+                        seed=celt_rand(seed);f.gains[j]=131072+(seed&65535).to_i32()*16
+                        f.harm[j]=(trial%11).to_i32()*512
+                        f.tilt[j]=-(trial%9).to_i32()*500
+                        f.lf[j]=(13000<<16)|((-15000i32).to_u16().to_i32())
+                        f.pitch[j]=if trial%3==2 {(23+trial%39+j).to_i32()} else {0}
+                    }
+                    f.lambda=500+(trial%17).to_i32()*160
+                    f.scale=SILK_LTPSCALES_TABLE_Q14[trial%3].to_i32()
+                    let ix=SilkIndices {seed:(trial&3).to_i32(),signal_type:(trial%3).to_i32(),quant_offset:(trial%2).to_i32(),nlsf_interp:(trial%5).to_i32()}
+                    if states==1 {silk_fixed_nsq_single(mut s,c,f,ix,mut k)}
+                    else {silk_fixed_nsq_delayed(mut s,c,f,mut ix,mut k)}
+                    let h:u64=14695981039346656037
+                    for v in k.pulses[..parts*len] {h=nsq_digest([v.to_i32()],h)}
+                    for v in s.xq[..mem] {h=nsq_digest([v.to_i32()],h)}
+                    h=nsq_digest(s.shape[..mem],h);h=nsq_digest(s.lpc,h);h=nsq_digest(s.ar,h)
+                    h=nsq_digest([s.lf,s.diff,s.lag,s.gain,ix.seed],h)
+                    std.sys.Stdio.write_out(std.bytes.of_str("$fs $parts $shape $states $trial $h\n"))?
+                }
+                }
+            }
+        }
+    }
+    0
+}

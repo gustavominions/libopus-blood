@@ -73,13 +73,13 @@ priv fn nsq_cheapest(k: SilkEncScratch, n: u64) -> u64 {
 
 /// Writes out the last `delay` samples of path `p`, which end before sample `at` of the frame.
 @overflow(wrap)
-priv fn nsq_flush(mut s: NsqState, mut k: SilkEncScratch, p: u64, at: u64, slot: u64, delay: u64, mem: u64, gain: i32) {
+priv fn nsq_flush(mut s: NsqState, mut k: SilkEncScratch, p: u64, at: u64, slot: u64, delay: u64, mem: u64, gain: i32, shift:i32) {
     let i = slot + delay
     for j in 0..delay {
         i -= 1
         let c = i % 40
         k.pulses[at - delay + j] = fix_round(k.paths[p].q[c], 10).to_i8()
-        s.xq[mem + at - delay + j] = fix_sat16(fix_round(fix_mulww(k.paths[p].xq[c], gain), 8))
+        s.xq[mem + at - delay + j] = fix_sat16(fix_round(fix_mulww(k.paths[p].xq[c], gain), shift))
         s.shape[mem + at - delay + j] = k.paths[p].shape[c]
     }
 }
@@ -87,15 +87,36 @@ priv fn nsq_flush(mut s: NsqState, mut k: SilkEncScratch, p: u64, at: u64, slot:
 /// Quantizes the frame `k.x16` into `k.pulses` and picks the seed in `ix`.
 @overflow(wrap)
 priv fn nsq_run(mut s: NsqState, c: SilkEncChannel, f: SilkEncFrame, mut ix: SilkIndices, mut k: SilkEncScratch) {
+    let q=SilkFixedNsq {}
+    q.pitch=f.pitch
+    q.gains=f.gains_q16
+    q.lambda=fix_nearest(f.lambda*1024.0)
+    q.scale=if ix.signal_type==SILK_VOICED {SILK_LTPSCALES_TABLE_Q14[ix.ltp_scale.to_u64()].to_i32()} else {0}
+    for i in 0..c.order {
+        q.a0[i]=fix_nearest(f.lpc0[i]*4096.0).to_i16()
+        q.a1[i]=fix_nearest(f.lpc1[i]*4096.0).to_i16()
+    }
+    for n in 0..c.subframes {
+        for i in 0..5u64 {q.ltp[n*5+i]=fix_nearest(f.ltp[n*5+i]*16384.0).to_i16()}
+        for i in 0..c.shape_order {q.ar[n][i]=fix_nearest(f.ar[n][i]*8192.0).to_i16()}
+        q.harm[n]=fix_nearest(f.harm[n]*16384.0)
+        q.tilt[n]=fix_nearest(f.tilt[n]*16384.0)
+        q.lf[n]=(fix_nearest(f.lf_ar[n]*16384.0)<<16)|fix_nearest(f.lf_ma[n]*16384.0).to_u16().to_i32()
+    }
+    silk_fixed_nsq_delayed(mut s,c,q,mut ix,mut k)
+}
+
+@overflow(wrap)
+priv fn silk_fixed_nsq_delayed(mut s:NsqState,c:SilkEncChannel,f:SilkFixedNsq,mut ix:SilkIndices,mut k:SilkEncScratch) {
     let mem = c.ltp_mem
     let len = c.subfr_len
     let voiced = ix.signal_type == SILK_VOICED
     let t = NsqFilters {
         order: c.order, shape_order: c.shape_order, warping: c.warping, paths: c.states.to_u64(), voiced,
-        lambda: fix_nearest(f.lambda * 1024.0),
+        lambda: f.lambda,
         offset: SILK_QUANTIZATION_OFFSETS_Q10[((ix.signal_type >> 1) * 2 + ix.quant_offset).to_u64()].to_i32(),
     }
-    let ltp_scale = if voiced { SILK_LTPSCALES_TABLE_Q14[ix.ltp_scale.to_u64()].to_i32() } else { 0 }
+    let ltp_scale = f.scale
     let lag = s.lag
     let delay = fix_min(40, len.to_i32())
     if voiced {
@@ -122,19 +143,15 @@ priv fn nsq_run(mut s: NsqState, c: SilkEncChannel, f: SilkEncFrame, mut ix: Sil
     let since: u64 = 0
     for n in 0..c.subframes {
         let at = n * len
-        let lpc = if split && n < 2 { f.lpc0 } else { f.lpc1 }
-        let a16 = [0i16; 16]
-        for i in 0..t.order {
-            t.lpc[i] = fix_nearest(lpc[i] * 4096.0).to_i16().to_i32()
-            a16[i] = t.lpc[i].to_i16()
-        }
-        for i in 0..5u64 { t.ltp[i] = fix_nearest(f.ltp[n * 5 + i] * 16384.0) }
-        for i in 0..t.shape_order { t.ar[i] = fix_nearest(f.ar[n][i] * 8192.0) }
-        t.harm = fix_nearest(f.harm[n] * 16384.0)
-        t.tilt = fix_nearest(f.tilt[n] * 16384.0)
-        t.lf_ar = fix_nearest(f.lf_ar[n] * 16384.0)
-        t.lf_ma = fix_nearest(f.lf_ma[n] * 16384.0)
-        t.gain = f.gains_q16[n]
+        let a16 = if split && n < 2 { f.a0 } else { f.a1 }
+        for i in 0..t.order { t.lpc[i]=a16[i].to_i32() }
+        for i in 0..5u64 { t.ltp[i]=f.ltp[n*5+i].to_i32() }
+        for i in 0..t.shape_order { t.ar[i]=f.ar[n][i].to_i32() }
+        t.harm=f.harm[n]
+        t.tilt=f.tilt[n]
+        t.lf_ar=f.lf[n]>>16
+        t.lf_ma=f.lf[n].to_i16().to_i32()
+        t.gain=f.gains[n]
         let rewhite = false
         if voiced {
             lag = f.pitch[n]
@@ -142,7 +159,7 @@ priv fn nsq_run(mut s: NsqState, c: SilkEncChannel, f: SilkEncFrame, mut ix: Sil
                 if n == 2 {
                     let w = nsq_cheapest(k, t.paths)
                     for i in 0..t.paths { if i != w { k.paths[i].cost += 0x07ff_ffff } }
-                    nsq_flush(mut s, mut k, w, at, slot, t.delay, mem, f.gains_q16[1] >> 6)
+                    nsq_flush(mut s, mut k, w, at, slot, t.delay, mem, f.gains[1], 14)
                     since = 0
                 }
                 let start = mem - lag.to_u64() - t.order - 2
@@ -183,7 +200,7 @@ priv fn nsq_run(mut s: NsqState, c: SilkEncChannel, f: SilkEncFrame, mut ix: Sil
     }
     let w = nsq_cheapest(k, t.paths)
     ix.seed = k.paths[w].first_seed
-    nsq_flush(mut s, mut k, w, c.frame_len, slot, t.delay, mem, t.gain >> 6)
+    nsq_flush(mut s, mut k, w, c.frame_len, slot, t.delay, mem, t.gain >> 6, 8)
     // `nsq_subframe` leaves the last sixteen samples at the start.
     for i in 0..16u64 { s.lpc[i] = k.paths[w].lpc[i] }
     s.ar = k.paths[w].ar

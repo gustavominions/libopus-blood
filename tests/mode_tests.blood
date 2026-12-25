@@ -453,3 +453,18 @@ test "fixed silk noise shaping" {
     assert harm>0 && tilt<0
     for g in r.gains {assert g>0}
 }
+
+test "fixed silk quantizer state" {
+    let c=SilkEncChannel {ltp_mem:320,subfr_len:80,frame_len:320,subframes:4,order:16,shape_order:16,states:2,warping:15728}
+    let f=SilkFixedNsq {gains:[65536;4],lambda:1024}
+    let k=SilkEncScratch {}
+    for i in 0..320u64 {k.x16[i]=(((i*137)%1009).to_i32()-504).to_i16()}
+    let ix=SilkIndices {signal_type:1,nlsf_interp:4}
+    let s=NsqState {}
+    silk_fixed_nsq_single(mut s,c,f,ix,mut k)
+    assert s.lag==0 && s.gain==65536
+    s=NsqState {}
+    silk_fixed_nsq_delayed(mut s,c,f,mut ix,mut k)
+    assert ix.seed>=0 && ix.seed<4
+    assert s.lag==0 && s.gain==65536
+}
