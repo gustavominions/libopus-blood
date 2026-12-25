@@ -1,0 +1,131 @@
+namespace opus
+@overflow(wrap)
+priv fn fixed_opus_enc_digest(x:[i32],h0:u64) -> u64 {
+    let h=h0
+    for v in x {h=(h^v.to_u32().to_u64())*1099511628211}
+    h
+}
+@overflow(wrap)
+pub fn main() -> u8 needs {std.sys.Stdio} fails {std.sys.IoError} {
+    for rate in [8000u64,12000,16000,24000,48000] {
+        for ch in [1u64,2] {
+            for app in [2048i32,2049,2051] {
+                for units in [1u64,2,4,8,16,24,32,40,48] {
+                    for bitrate in [12000i32,24000,64000] {
+                        for mode in 0..4i32 {
+                            let e=match OpusFixedEncoder.new(rate,ch,match app {2048=>.Voip,2049=>.Audio,_=>.LowDelay}) {.Some(v)=>v,_=>return 2}
+                            let k=OpusFixedEncScratch.new()
+                            let c=OpusConfig {bitrate,complexity:if mode%2!=0 {9} else {0},signal:if mode%3==0 {.Voice} else if mode%3==1 {.Music} else {.Auto},
+                                vbr:mode%2==0,constrained:mode%3!=0,fec:mode%4==3,loss:if mode%4==3 {15} else {0}}
+                            e.configure(c)
+                            let len=rate*units/400
+                            let pcm=[0i16;11520]
+                            let out=[0u8;7664]
+                            let period=rate/500*ch
+                            for trial in 0..3u64 {
+                                let seed:u32=0x78a5b431+trial.to_u32()
+                                for i in 0..len*ch {
+                                    seed=celt_rand(seed)
+                                    let v=((seed&65535).to_i32()-32768)>>(trial%7).to_i32()
+                                    if i>=period&&trial%4!=0 {let p=pcm[i-period].to_i32();v=(v>>3)+p-(p>>3)}
+                                    pcm[i]=v.to_i16()
+                                }
+                                let n=match e.encode(mut k,pcm[..len*ch],mut out) {.Some(v)=>v,_=>return 3}
+                                let range=e.final_range()
+                                let h:u64=14695981039346656037
+                                for v in out[..n] {h=fixed_opus_enc_digest([v.to_i32()],h)}
+                                h=fixed_opus_enc_digest([n.to_i32(),range.to_i32(),out[0].to_i32()],h)
+                                std.sys.Stdio.write_out(std.bytes.of_str("$rate $ch $app $units $bitrate $mode $trial $h\n"))?
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    for rate in [8000u64,12000,16000,24000,48000] {
+        for ch in [1u64,2] {
+            for app in [2048i32,2049,2051] {
+                for units in [4u64,8] {
+                    for bitrate in [24000i32] {
+                        for mode in 4..6i32 {
+                            let e=match OpusFixedEncoder.new(rate,ch,match app {2048=>.Voip,2049=>.Audio,_=>.LowDelay}) {.Some(v)=>v,_=>return 2}
+                            let k=OpusFixedEncScratch.new()
+                            let c=OpusConfig {bitrate,complexity:if mode%2!=0 {9} else {0},signal:if mode%3==0 {.Voice} else if mode%3==1 {.Music} else {.Auto},
+                                vbr:mode%2==0,constrained:mode%3!=0,fec:mode%4==3,loss:if mode%4==3 {15} else {0}}
+                            e.configure(c)
+                            let len=rate*units/400
+                            let pcm=[0i16;11520]
+                            let out=[0u8;7664]
+                            let period=rate/500*ch
+                            for trial in 0..32u64 {
+                                let variation=trial/4%4
+                                let settings=c
+                                settings.bitrate=(if variation==0 {12000} else if variation==1 {36000} else if variation==2 {96000} else {18000})*ch.to_i32()
+                                settings.signal=if variation==2 {.Music} else {.Voice}
+                                settings.bandwidth=if variation==0 {.Narrow} else if variation==1 {.Wide} else {.Auto}
+                                settings.channels=if ch==2&&variation==0 {1} else {0}
+                                settings.dtx=mode==5
+                                settings.fec=variation==0
+                                settings.loss=if variation==0 {15} else {0}
+                                e.configure(settings)
+                                let seed:u32=0x78a5b431+trial.to_u32()
+                                for i in 0..len*ch {
+                                    seed=celt_rand(seed)
+                                    let v=((seed&65535).to_i32()-32768)>>(trial%7).to_i32()
+                                    if i>=period&&trial%4!=0 {let p=pcm[i-period].to_i32();v=(v>>3)+p-(p>>3)}
+                                    pcm[i]=if mode==5&&trial>=8&&trial<24 {0} else {v.to_i16()}
+                                }
+                                let n=match e.encode(mut k,pcm[..len*ch],mut out) {.Some(v)=>v,_=>return 3}
+                                let range=e.final_range()
+                                let h:u64=14695981039346656037
+                                for v in out[..n] {h=fixed_opus_enc_digest([v.to_i32()],h)}
+                                h=fixed_opus_enc_digest([n.to_i32(),range.to_i32(),out[0].to_i32()],h)
+                                std.sys.Stdio.write_out(std.bytes.of_str("$rate $ch $app $units $bitrate $mode $trial $h\n"))?
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    for rate in [8000u64,12000,16000,24000,48000] {
+        for ch in [1u64,2] {
+            for app in [2051i32] {
+                for units in [8u64] {
+                    for bitrate in [32000i32] {
+                        for mode in 6..7i32 {
+                            let e=match OpusFixedEncoder.new(rate,ch,match app {2048=>.Voip,2049=>.Audio,_=>.LowDelay}) {.Some(v)=>v,_=>return 2}
+                            let k=OpusFixedEncScratch.new()
+                            let c=OpusConfig {bitrate,complexity:if mode%2!=0 {9} else {0},signal:if mode%3==0 {.Voice} else if mode%3==1 {.Music} else {.Auto},
+                                vbr:mode%2==0,constrained:mode%3!=0,fec:mode%4==3,loss:if mode%4==3 {15} else {0}}
+                            c.dtx=true
+                            c.signal=.Music
+                            e.configure(c)
+                            let len=rate*units/400
+                            let pcm=[0i16;11520]
+                            let out=[0u8;7664]
+                            let period=rate/500*ch
+                            for trial in 0..90u64 {
+                                let seed:u32=0x78a5b431+trial.to_u32()
+                                for i in 0..len*ch {
+                                    seed=celt_rand(seed)
+                                    let v=((seed&65535).to_i32()-32768)>>(trial%7).to_i32()
+                                    if i>=period&&trial%4!=0 {let p=pcm[i-period].to_i32();v=(v>>3)+p-(p>>3)}
+                                    pcm[i]=if trial>=4&&trial<84 {if trial<44 {(v>>11).to_i16()} else {0i16}} else {v.to_i16()}
+                                }
+                                let n=match e.encode(mut k,pcm[..len*ch],mut out) {.Some(v)=>v,_=>return 3}
+                                let range=e.final_range()
+                                let h:u64=14695981039346656037
+                                for v in out[..n] {h=fixed_opus_enc_digest([v.to_i32()],h)}
+                                h=fixed_opus_enc_digest([n.to_i32(),range.to_i32(),out[0].to_i32()],h)
+                                std.sys.Stdio.write_out(std.bytes.of_str("$rate $ch $app $units $bitrate $mode $trial $h\n"))?
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    0
+}

@@ -483,3 +483,31 @@ test "fixed silk packet encoding" {
         r.finish()
     }
 }
+
+test "fixed opus encode and decode" {
+    for rate in [8000u64,16000,48000] {
+        for app in [OpusApplication.Voip,OpusApplication.Audio,OpusApplication.LowDelay] {
+            if OpusFixedEncoder.new(rate,2,app) is .Some(e) {
+                if OpusFixedDecoder.new_rate(rate,2) is .Some(d) {
+                    let k=OpusFixedEncScratch.new()
+                    let r=OpusFixedScratch.new()
+                    let n=rate/50
+                    let pcm=[0i16;1920]
+                    let out=[0i16;1920]
+                    let packet=[0u8;1276]
+                    let seed:u32=1
+                    for i in 0..2*n {seed=celt_rand(seed);pcm[i]=((seed>>17).to_i32()-16384).to_i16()}
+                    for bitrate in [16000i32,32000,96000,24000] {
+                        assert e.set_bitrate(bitrate)
+                        if e.encode(mut k,pcm[..2*n],mut packet) is .Some(bytes) {
+                            if d.decode(mut r,packet[..bytes],mut out) is .Some(got) {
+                                assert got==n
+                                assert d.final_range()==e.final_range()
+                            } else {assert false}
+                        } else {assert false}
+                    }
+                } else {assert false}
+            } else {assert false}
+        }
+    }
+}
