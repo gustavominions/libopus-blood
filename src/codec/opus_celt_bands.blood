@@ -345,20 +345,24 @@ priv fn celt_theta_steps(mode: CeltBandView, c: CeltBand, n: u64, bits: i32, lm:
     qn
 }
 
+@derive(Copy)
+priv struct CeltTheta {
+    theta:i32
+    inverted:bool
+    cost:i32
+}
+
 /// Reads the angle that splits a band of `n` samples into halves (`stereo == false`) or channels.
 @overflow(wrap)
-priv fn celt_read_theta(mode: CeltBandView,
+priv fn celt_read_theta_raw(mode: CeltBandView,
     mut c: CeltBand,
     mut r: OpusRange,
     n: u64,
     bits: i32,
-    blocks: u64,
     blocks0: u64,
     lm: i32,
     stereo: bool,
-    fill: u32,
-) -> CeltSplit {
-    let ni = n.to_i32()
+) -> CeltTheta {
     let qn = celt_theta_steps(mode, c, n, bits, lm, stereo)
     let before = r.tell_frac()
     let theta: i32 = 0
@@ -397,7 +401,23 @@ priv fn celt_read_theta(mode: CeltBandView,
         if c.no_inversion { inverted = false }
     }
     let cost = r.tell_frac() - before
-    celt_split(theta, inverted, ni, bits, cost, blocks, fill)
+    CeltTheta {theta,inverted,cost}
+}
+
+@overflow(wrap)
+priv fn celt_read_theta(mode: CeltBandView,
+    mut c: CeltBand,
+    mut r: OpusRange,
+    n: u64,
+    bits: i32,
+    blocks: u64,
+    blocks0: u64,
+    lm: i32,
+    stereo: bool,
+    fill: u32,
+) -> CeltSplit {
+    let t=celt_read_theta_raw(mode,mut c,mut r,n,bits,blocks0,lm,stereo)
+    celt_split(t.theta,t.inverted,n.to_i32(),bits,t.cost,blocks,fill)
 }
 
 /// Gains and bit shares of the two parts for a quantized angle.

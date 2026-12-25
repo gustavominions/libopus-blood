@@ -1,0 +1,390 @@
+// Copyright (c) 2007-2008 CSIRO; 2007-2009 Xiph.Org Foundation.
+// See LICENSE.CELT.
+namespace opus
+
+@derive(Copy)
+priv struct CeltFixedSplit {
+    inverted:bool
+    mid:i32
+    side:i32
+    delta:i32
+    theta:i32
+    cost:i32
+    bits:i32
+    fill:u32
+}
+
+@overflow(wrap)
+priv fn celt_fixed_read_theta(mode:CeltBandView,mut c:CeltBand,mut r:OpusRange,n:u64,bits:i32,blocks:u64,blocks0:u64,lm:i32,stereo:bool,fill:u32) -> CeltFixedSplit {
+    let t=celt_read_theta_raw(mode,mut c,mut r,n,bits,blocks0,lm,stereo)
+    let all=(1u32<<blocks.to_u32())-1
+    let s=CeltFixedSplit {inverted:t.inverted,mid:32767<<16,side:0,delta:-16384,theta:t.theta,cost:t.cost,bits:bits-t.cost,fill}
+    if t.theta==0 { s.fill&=all }
+    else if t.theta==16384 {
+        s.mid=0
+        s.side=32767<<16
+        s.delta=16384
+        s.fill&=all<<blocks.to_u32()
+    } else {
+        let m=celt_cos(t.theta)
+        let d=celt_cos(16384-t.theta)
+        s.mid=m<<16
+        s.side=d<<16
+        s.delta=celt_frac((n.to_i32()-1)<<7,celt_log2tan(d,m))
+    }
+    s
+}
+
+@overflow(wrap)
+priv fn celt_fixed_deinterleave(mut w: [i32], x: u64, n0: u64, stride: u64, hadamard: bool) {
+    for i in 0..stride {
+        let row = if hadamard { CELT_ORDERY_TABLE[stride - 2 + i].to_u64() } else { i }
+        let to = CELT_SHUFFLE + row * n0
+        for j in 0..n0 { w[to + j] = w[x + j * stride + i] }
+    }
+    w.copy_within(x, CELT_SHUFFLE, n0 * stride)
+}
+
+@overflow(wrap)
+priv fn celt_fixed_interleave(mut w: [i32], x: u64, n0: u64, stride: u64, hadamard: bool) {
+    for i in 0..stride {
+        let row = if hadamard { CELT_ORDERY_TABLE[stride - 2 + i].to_u64() } else { i }
+        let from = x + row * n0
+        for j in 0..n0 { w[CELT_SHUFFLE + j * stride + i] = w[from + j] }
+    }
+    w.copy_within(x, CELT_SHUFFLE, n0 * stride)
+}
+
+@overflow(wrap)
+priv fn celt_fixed_band_one(mut c: CeltBand, mut r: OpusRange, mut w: [i32], x: u64) {
+    let v: i32 = 1<<CELT_NORM_SHIFT
+    if c.left >= 8 {
+        if r.bits(1) != 0 { v = -v }
+        c.left -= 8
+    }
+    w[x] = v
+}
+
+@overflow(wrap)
+priv fn celt_fixed_partition(mode: CeltBandView,
+    mut c: CeltBand,
+    mut r: OpusRange,
+    mut w: [i32],
+    x: u64,
+    n0: u64,
+    bits: i32,
+    blocks0: u64,
+    low: u64,
+    lm0: i32,
+    gain: i32,
+    fill0: u32,
+) -> u32 {
+    let cache = mode.cache_index[(lm0+1).to_u64()*mode.logn.len()+c.band].to_u64()
+    let top = mode.cache_bits[cache].to_u64()
+    if lm0 != -1 && bits > mode.cache_bits[cache + top].to_i32() + 12 && n0 > 2 {
+        let n = n0 / 2
+        let lm = lm0 - 1
+        let fill = if blocks0 == 1 { (fill0 & 1) | (fill0 << 1) } else { fill0 }
+        let blocks = (blocks0 + 1) >> 1
+        let s = celt_fixed_read_theta(mode, mut c, mut r, n, bits, blocks, blocks0, lm, false, fill)
+        let delta = s.delta
+        if blocks0 > 1 && (s.theta & 0x3fff) != 0 {
+            if s.theta > 8192 {
+                delta -= delta >> (4 - lm)
+            } else {
+                delta = fix_min(0, delta + ((n.to_i32() << 3) >> (5 - lm)))
+            }
+        }
+        let mbits = fix_max(0, fix_min(s.bits, (s.bits - delta) / 2))
+        let sbits = s.bits - mbits
+        c.left -= s.cost
+        let low2 = if low == CELT_NONE { CELT_NONE } else { low + n }
+        let before = c.left
+        let up = (blocks0 >> 1).to_u32()
+        let side_fill = s.fill >> blocks.to_u32()
+        if mbits >= sbits {
+            let cm = celt_fixed_partition(mode, mut c, mut r, mut w, x, n, mbits, blocks, low, lm, celt_fix_q31(gain,s.mid), s.fill)
+            let spare = mbits - (before - c.left)
+            if spare > 24 && s.theta != 0 { sbits += spare - 24 }
+            return cm | (celt_fixed_partition(mode, mut c, mut r, mut w, x + n, n, sbits, blocks, low2, lm, celt_fix_q31(gain,s.side), side_fill) << up)
+        }
+        let cm = celt_fixed_partition(mode, mut c, mut r, mut w, x + n, n, sbits, blocks, low2, lm, celt_fix_q31(gain,s.side), side_fill) << up
+        let spare = sbits - (before - c.left)
+        if spare > 24 && s.theta != 16384 { mbits += spare - 24 }
+        return cm | celt_fixed_partition(mode, mut c, mut r, mut w, x, n, mbits, blocks, low, lm, celt_fix_q31(gain,s.mid), s.fill)
+    }
+    let q = celt_affordable(mode, mut c, cache, bits)
+    if q != 0 {
+        let k = if q < 8 { q } else { (8 + (q & 7)) << ((q >> 3) - 1) }
+        return celt_fixed_unquantise(mut r, mut w[x..x + n0], k, c.spread, blocks0, gain)
+    }
+    celt_fixed_fill(mut c.seed, mut w, x, n0, blocks0, low, gain, fill0)
+}
+
+@overflow(wrap)
+priv fn celt_fixed_fill(mut seed0: u32, mut w: [i32], x: u64, n0: u64, blocks: u64, low: u64, gain: i32, fill0: u32) -> u32 {
+    let all = (1u32 << blocks.to_u32()) - 1
+    let fill = fill0 & all
+    if fill == 0 {
+        for j in x..x+n0 { w[j]=0 }
+        return 0
+    }
+    let seed = seed0
+    if low == CELT_NONE {
+        for j in x..x + n0 {
+            seed = celt_rand(seed)
+            w[j] = (seed.to_i32() >> 20) << (CELT_NORM_SHIFT-14)
+        }
+        fill = all
+    } else {
+        for j in 0..n0 {
+            seed = celt_rand(seed)
+            w[x + j] = w[low + j] + if (seed & 0x8000) != 0 { 4096 } else { -4096 }
+        }
+    }
+    seed0 = seed
+    celt_fixed_renormalise(mut w[x..x + n0], gain)
+    fill
+}
+
+@overflow(wrap)
+priv fn celt_fixed_band(mode: CeltBandView,
+    mut c: CeltBand,
+    mut r: OpusRange,
+    mut w: [i32],
+    x: u64,
+    n: u64,
+    bits: i32,
+    blocks0: u64,
+    low0: u64,
+    lm: i32,
+    keep: u64,
+    gain: i32,
+    fill0: u32,
+) -> u32 {
+    if n == 1 {
+        celt_fixed_band_one(mut c, mut r, mut w, x)
+        if keep != CELT_NONE { w[keep] = w[x]>>4 }
+        return 1
+    }
+    let tf = c.tf
+    let long = blocks0 == 1
+    let per = n / blocks0
+    let blocks = blocks0
+    let join: u64 = if tf > 0 { tf.to_u64() } else { 0 }
+    let fill = fill0
+    let low = low0
+    if low != CELT_NONE && (join > 0 || ((per & 1) == 0 && tf < 0) || blocks0 > 1) {
+        w.copy_within(CELT_COPY, low, n)
+        low = CELT_COPY
+    }
+    for k in 0..join {
+        if low != CELT_NONE { celt_fixed_haar(mut w[low..low + n], n >> k, 1u64 << k) }
+        fill = CELT_BIT_INTERLEAVE_TABLE[(fill & 15).to_u64()].to_u32()
+            | (CELT_BIT_INTERLEAVE_TABLE[((fill >> 4) & 15).to_u64()].to_u32() << 2)
+    }
+    blocks = blocks >> join
+    per = per << join
+    let divide: u64 = 0
+    while (per & 1) == 0 && tf < 0 {
+        if low != CELT_NONE { celt_fixed_haar(mut w[low..low + n], per, blocks) }
+        fill |= fill << blocks.to_u32()
+        blocks *= 2
+        per = per >> 1
+        divide += 1
+        tf += 1
+    }
+    let stride = blocks << join
+    let n0 = per >> join
+    if blocks > 1 && low != CELT_NONE { celt_fixed_deinterleave(mut w, low, n0, stride, long) }
+    let cm = celt_fixed_partition(mode, mut c, mut r, mut w, x, n, bits, blocks, low, lm, gain, fill)
+    if blocks > 1 { celt_fixed_interleave(mut w, x, n0, stride, long) }
+    for _ in 0..divide {
+        blocks = blocks >> 1
+        per = per << 1
+        cm |= cm >> blocks.to_u32()
+        celt_fixed_haar(mut w[x..x + n], per, blocks)
+    }
+    for k in 0..join {
+        cm = CELT_BIT_DEINTERLEAVE_TABLE[(cm & 15).to_u64()].to_u32()
+        celt_fixed_haar(mut w[x..x + n], n >> k, 1u64 << k)
+    }
+    blocks = blocks << join
+    if keep != CELT_NONE {
+        w.copy_within(keep, x, n)
+        let scale=celt_fix_sqrt(n.to_i32()<<22)
+        for j in keep..keep+n { w[j]=celt_fix_mul16(scale,w[j]) }
+    }
+    cm & ((1u32 << blocks.to_u32()) - 1)
+}
+
+@overflow(wrap)
+priv fn celt_fixed_band_stereo(mode: CeltBandView,
+    mut c: CeltBand,
+    mut r: OpusRange,
+    mut w: [i32],
+    x: u64,
+    y: u64,
+    n: u64,
+    bits: i32,
+    blocks: u64,
+    low: u64,
+    lm: i32,
+    keep: u64,
+    fill: u32,
+) -> u32 {
+    if n == 1 {
+        celt_fixed_band_one(mut c, mut r, mut w, x)
+        celt_fixed_band_one(mut c, mut r, mut w, y)
+        if keep != CELT_NONE { w[keep] = w[x]>>4 }
+        return 1
+    }
+    let s = celt_fixed_read_theta(mode, mut c, mut r, n, bits, blocks, blocks, lm, true, fill)
+    let cm: u32 = 0
+    if n == 2 {
+        let sbits: i32 = if s.theta != 0 && s.theta != 16384 { 8 } else { 0 }
+        c.left -= s.cost + sbits
+        let (a, b) = if s.theta > 8192 { (y, x) } else { (x, y) }
+        let sign: i32 = if sbits != 0 && r.bits(1) != 0 { -1 } else { 1 }
+        cm = celt_fixed_band(mode, mut c, mut r, mut w, a, n, s.bits - sbits, blocks, low, lm, keep, 2147483647, fill)
+        w[b] = -sign * w[a + 1]
+        w[b + 1] = sign * w[a]
+        for j in 0..2u64 {
+            let p = celt_fix_q31(s.mid,w[x+j])
+            let q = celt_fix_q31(s.side,w[y+j])
+            w[x + j] = p - q
+            w[y + j] = p + q
+        }
+    } else {
+        let mbits = fix_max(0, fix_min(s.bits, (s.bits - s.delta) / 2))
+        let sbits = s.bits - mbits
+        c.left -= s.cost
+        let before = c.left
+        let side_fill = s.fill >> blocks.to_u32()
+        if mbits >= sbits {
+            cm = celt_fixed_band(mode, mut c, mut r, mut w, x, n, mbits, blocks, low, lm, keep, 2147483647, s.fill)
+            let spare = mbits - (before - c.left)
+            if spare > 24 && s.theta != 0 { sbits += spare - 24 }
+            cm |= celt_fixed_band(mode, mut c, mut r, mut w, y, n, sbits, blocks, CELT_NONE, lm, CELT_NONE, s.side, side_fill)
+        } else {
+            cm = celt_fixed_band(mode, mut c, mut r, mut w, y, n, sbits, blocks, CELT_NONE, lm, CELT_NONE, s.side, side_fill)
+            let spare = sbits - (before - c.left)
+            if spare > 24 && s.theta != 16384 { mbits += spare - 24 }
+            cm |= celt_fixed_band(mode, mut c, mut r, mut w, x, n, mbits, blocks, low, lm, keep, 2147483647, s.fill)
+        }
+        celt_fixed_merge(mut w, x, y, s.mid, n)
+    }
+    if s.inverted { for j in y..y + n { w[j] = -w[j] } }
+    cm
+}
+
+@overflow(wrap)
+priv fn celt_fixed_merge(mut w:[i32],x:u64,y:u64,mid:i32,n:u64) {
+    let cross:i64=0
+    let side:i64=0
+    for j in 0..n {
+        cross+=w[y+j].to_i64()*w[x+j].to_i64()
+        side+=w[y+j].to_i64()*w[y+j].to_i64()
+    }
+    let xp=celt_fix_q31(mid,(cross>>20).to_i32())
+    let mid_energy=celt_fix_q31(mid,mid)>>3
+    let el=mid_energy+(side>>20).to_i32()-2*xp
+    let er=mid_energy+(side>>20).to_i32()+2*xp
+    if er<161061 || el<161061 { w.copy_within(y,x,n); return }
+    let kl=celt_fix_logi(el)>>1
+    let kr=celt_fix_logi(er)>>1
+    let lg=celt_fix_rsqrt32(celt_fix_shift(el,2*kl-29))
+    let rg=celt_fix_rsqrt32(celt_fix_shift(er,2*kr-29))
+    for j in 0..n {
+        let l=celt_fix_q31(mid,w[x+j])
+        let r=w[y+j]
+        w[x+j]=celt_fix_shift(celt_fix_q31(lg,l-r),fix_max(7,kl)-15)
+        w[y+j]=celt_fix_shift(celt_fix_q31(rg,l+r),fix_max(7,kr)-15)
+    }
+}
+
+@overflow(wrap)
+priv fn celt_fixed_all_bands_mode(
+    mode: CeltBandView, mut c: CeltBand, mut r: OpusRange, mut w: [i32],
+    start: u64, end: u64, chans: u64, a: CeltAlloc, tf: [i32],
+    transient: bool, total: i32, lm: u64,
+) -> [u8;50] {
+    let masks=[0u8;50]
+    let m = 1u64 << lm
+    let blocks = if transient { m } else { 1 }
+    let base = m * mode.bands[start].to_u64()
+    let dual = a.dual
+    let balance = a.balance
+    let refresh = true
+    let source: u64 = 0
+    let slm = lm.to_i32()
+    for i in start..end {
+        let last = i == end - 1
+        let at = m * mode.bands[i].to_u64()
+        let n = m * mode.bands[i + 1].to_u64() - at
+        let tell = r.tell_frac()
+        if i != start { balance -= tell }
+        let left = total - tell - 1
+        c.band = i
+        c.left = left
+        c.tf = tf[i]
+        let bits: i32 = 0
+        if i < a.coded {
+            let share = balance / fix_min(3, (a.coded - i).to_i32())
+            bits = fix_max(0, fix_min(16383, fix_min(left + 1, a.pulses[i] + share)))
+        }
+        if (at - base >= n || i == start + 1) && (refresh || source == 0) { source = i }
+        if i == start + 1 {
+            let n1 = m * (mode.bands[start+1]-mode.bands[start]).to_u64()
+            let n2 = m * (mode.bands[start+2]-mode.bands[start+1]).to_u64()
+            if n2 > n1 {
+                w.copy_within(CELT_NORM + n1, CELT_NORM + 2 * n1 - n2, n2 - n1)
+                if dual { w.copy_within(CELT_NORM2 + n1, CELT_NORM2 + 2 * n1 - n2, n2 - n1) }
+            }
+        }
+        let low = CELT_NONE
+        let xm = (1u32 << blocks.to_u32()) - 1
+        let ym = xm
+        if source != 0 && (c.spread != 3 || blocks > 1 || c.tf < 0) {
+            let from = m * mode.bands[source].to_u64() - base
+            low = if from > n { from - n } else { 0 }
+            let first = source
+            loop {
+                first -= 1
+                if m * mode.bands[first].to_u64() <= low + base { break }
+            }
+            let stop = source
+            while stop < i && m * mode.bands[stop].to_u64() < low + base + n { stop += 1 }
+            xm = 0
+            ym = 0
+            for f in first..stop {
+                xm |= masks[f * chans].to_u32()
+                ym |= masks[f * chans + chans - 1].to_u32()
+            }
+        }
+        if dual && i == a.intensity {
+            dual = false
+            for j in 0..at - base { w[CELT_NORM + j] = (w[CELT_NORM + j] + w[CELT_NORM2 + j])>>1 }
+        }
+        let keep = if last { CELT_NONE } else { CELT_NORM + at - base }
+        let low1 = if low == CELT_NONE { CELT_NONE } else { CELT_NORM + low }
+        if dual {
+            let keep2 = if last { CELT_NONE } else { CELT_NORM2 + at - base }
+            let low2 = if low == CELT_NONE { CELT_NONE } else { CELT_NORM2 + low }
+            xm = celt_fixed_band(mode, mut c, mut r, mut w, at, n, bits / 2, blocks, low1, slm, keep, 2147483647, xm)
+            ym = celt_fixed_band(mode, mut c, mut r, mut w, CELT_RIGHT + at, n, bits / 2, blocks, low2, slm, keep2, 2147483647, ym)
+        } else {
+            xm = if chans == 2 {
+                celt_fixed_band_stereo(mode, mut c, mut r, mut w, at, CELT_RIGHT + at, n, bits, blocks, low1, slm, keep, xm | ym)
+            } else {
+                celt_fixed_band(mode, mut c, mut r, mut w, at, n, bits, blocks, low1, slm, keep, 2147483647, xm | ym)
+            }
+            ym = xm
+        }
+        masks[i * chans] = xm.to_u8()
+        masks[i * chans + chans - 1] = ym.to_u8()
+        balance += a.pulses[i] + tell
+        refresh = bits > n.to_i32() << 3
+    }
+    masks
+}

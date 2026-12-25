@@ -186,3 +186,21 @@ test "fixed celt synthesis and filters" {
         } else { assert false }
     } else { assert false }
 }
+
+test "fixed celt spectrum folding" {
+    if celt_mode_new(8000,80) is .Some(m) {
+        let mode=CeltBandView {bands:m.bands,logn:m.logn,cache_index:m.cache_index,cache_bits:m.cache_bits}
+        let a=CeltAlloc {coded:m.effective,intensity:m.effective}
+        let band=CeltBand {intensity:a.intensity,spread:0,seed:0x456731cf,no_inversion:false}
+        let packet=[0u8;512]
+        let r=OpusRange.new(packet)
+        let w=[0i32;4512]
+        let tf=[0i32;25]
+        for i in 0..m.effective { tf[i]=if i%2==0 {0} else {-1} }
+        let masks=celt_fixed_all_bands_mode(mode,mut band,mut r,mut w,0,m.effective,1,a,tf,false,32767,0)
+        assert r.rng==2147483648u32
+        assert band.seed==306446459
+        assert w[0]==16777216
+        for i in 0..m.effective { assert masks[i]==1 }
+    } else { assert false }
+}
