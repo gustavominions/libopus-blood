@@ -1,0 +1,37 @@
+namespace opus
+
+@overflow(wrap)
+pub fn main() -> u8 needs {std.sys.Stdio} fails {std.sys.IoError} {
+    let seed:u32=0x31e4a85f
+    let pcm=[0i16;23040]
+    let out=[0u8;1277]
+    let k=OpusEncScratch.new()
+    for rate in [8000u64,12000,16000,24000,48000] {
+        for channels in [1u64,2] {
+            for app in [2048i32,2049,2051,2052,2053] {
+                let e=match OpusEncoder.new(rate,channels,match app {2048=>.Voip,2049=>.Audio,2051=>.LowDelay,2052=>.SilkOnly,_=>.CeltOnly}) {.Some(v)=>v,_=>return 1}
+                for units in [0u64,1,2,3,4,5,8,16,24,32,40,48] {
+                    for capacity in [0u64,1,2,3,4,5,7,12,20,31,64,127,512,1276] {
+                        for mode in [0u64,1,2,3] {
+                            e.reset()
+                            let bitrate=(match mode {0=>500i32,1=>64000,2=>6000,_=>128000})*channels.to_i32()
+                            e.configure(OpusConfig {bitrate,vbr:mode==1||mode==2,complexity:if mode>=2 {9} else {0}})
+                            let n=rate*units/400
+                            for i in 0..n*channels {seed=celt_rand(seed);pcm[i]=((seed>>16).to_i32()-32768).to_i16()}
+                            out.fill(0xdd)
+                            let used=match e.encode(mut k,pcm[..n*channels],mut out[..capacity]) {.Some(v)=>v,_=>0}
+                            if used>capacity {return 3}
+                            for v in out[capacity..] {if v!=0xdd {return 3}}
+                            let rng=e.final_range()
+                            let b=std.bytes.Bytes.with_capacity(2*used+1)
+                            if used==0 {b.push_bytes(std.bytes.of_str("-"))} else {for v in out[..used] {b.push_hex(v.to_u64(),2,.Lower)}}
+                            let hex=std.text.from_utf8_lossy(b.view_of())
+                            std.sys.Stdio.write_out(std.bytes.of_str("$rate $channels $app $units $capacity $mode $used $rng $hex\n"))?
+                        }
+                    }
+                }
+            }
+        }
+    }
+    0
+}
