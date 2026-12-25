@@ -439,3 +439,17 @@ test "fixed silk prediction coefficients" {
     for j in 1..16u64 {assert r.nlsf[j]>r.nlsf[j-1]}
     for j in 0..4u64 {assert r.res.energy[j]>0}
 }
+
+test "fixed silk noise shaping" {
+    let x=[0i16;480]
+    for i in 0..480u64 {x[i]=(((i%43)*137%1009).to_i32()-504).to_i16()}
+    let p=SilkFixedShapeConfig {fs:16,parts:4,order:24,lookahead:80,warping:15728,signal:2,snr:3000,
+        activity:128,quality0:24000,quality1:24000,cbr:false,corr:25000,pred_gain:131072}
+    let harm:i32=0
+    let tilt:i32=0
+    let r=silk_fixed_shape(p,x,x[80..],[43;4],mut harm,mut tilt)
+    assert r.offset==0
+    assert r.input_quality==12000
+    assert harm>0 && tilt<0
+    for g in r.gains {assert g>0}
+}

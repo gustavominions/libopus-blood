@@ -1,0 +1,43 @@
+namespace opus
+@overflow(wrap)
+priv fn shape_digest(x:[i32],h0:u64) -> u64 {
+    let h=h0
+    for v in x {h=(h^v.to_u32().to_u64())*1099511628211}
+    h
+}
+@overflow(wrap)
+pub fn main() -> u8 needs {std.sys.Stdio} fails {std.sys.IoError} {
+    for fs in [8u64,12,16] {
+        for parts in [2u64,4] {
+            for complexity in 0..5u64 {
+                for trial in 0..128u64 {
+                    let seed:u32=0x7ad35431+trial.to_u32()
+                    let x=[0i16;480]
+                    let period=23+trial%101
+                    let la=(if complexity==0 {3u64} else {5u64})*fs
+                    for i in 0..2*la+parts*5*fs {
+                        seed=celt_rand(seed)
+                        let v=((seed&65535).to_i32()-32768)>>(trial%9).to_i32()
+                        if i>=period && trial%4!=0 {let p=x[i-period].to_i32();v=(v>>3)+p-(p>>3)}
+                        x[i]=v.to_i16()
+                    }
+                    let lags=[0i32;4]
+                    for i in 0..parts {lags[i]=(period+if trial%3==0 {i} else {0}).to_i32()}
+                    seed=celt_rand(seed)
+                    let p=SilkFixedShapeConfig {fs,parts,order:[12u64,14,16,20,24][complexity],lookahead:la,warping:if complexity>=2 {fs.to_i32()*983} else {0},
+                        signal:(trial%3).to_i32(),snr:1600+(trial%20).to_i32()*128,activity:(trial%17).to_i32()*15,
+                        quality0:(trial%19).to_i32()*1700,quality1:(trial%13).to_i32()*2400,cbr:trial%2!=0,corr:(trial%17).to_i32()*1900,pred_gain:65536+(seed&65535).to_i32()*8}
+                    let harm=(trial%11).to_i32()*1000
+                    let tilt=-(trial%9).to_i32()*2000
+                    let r=silk_fixed_shape(p,x,x[la..],lags,mut harm,mut tilt)
+                    let h=shape_digest(r.gains,14695981039346656037)
+                    for row in r.a {for v in row {h=shape_digest([v.to_i32()],h)}}
+                    h=shape_digest(r.lf,h);h=shape_digest(r.harm,h);h=shape_digest(r.tilt,h)
+                    h=shape_digest([r.offset,r.input_quality,r.coding_quality,harm,tilt],h)
+                    std.sys.Stdio.write_out(std.bytes.of_str("$fs $parts $complexity $trial $h\n"))?
+                }
+            }
+        }
+    }
+    0
+}

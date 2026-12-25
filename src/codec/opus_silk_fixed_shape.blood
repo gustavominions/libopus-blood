@@ -1,0 +1,195 @@
+// Copyright (c) 2006-2011, Skype Limited.
+// See LICENSE.
+namespace opus
+
+@overflow(wrap)
+priv fn silk_fixed_warped_gain(a:[i32],w:i32) -> i32 {
+    let i=a.len()-1
+    let g=a[i]
+    while i>0 {i-=1;g=fix_mlawb(a[i],g,-w)}
+    fix_inverse(fix_mlawb(1<<24,g,w),40)
+}
+
+@overflow(wrap)
+priv fn silk_fixed_shape_expand(mut a:[i32],chirp0:i32) {
+    let chirp=chirp0
+    let step=chirp-65536
+    for i in 0..a.len() {
+        a[i]=fix_mulww(chirp,a[i])
+        chirp+=fix_round(chirp*step,16)
+    }
+}
+
+@overflow(wrap)
+priv fn silk_fixed_monic(mut a:[i32],w:i32) -> i32 {
+    let i=a.len()-1
+    while i>0 {a[i-1]=fix_mlawb(a[i-1],a[i],-w);i-=1}
+    let g=fix_div(fix_mlawb(65536,-w,w),fix_mlawb(1<<24,a[0],w),24)
+    for j in 0..a.len() {a[j]=fix_mulww(g,a[j])}
+    g
+}
+
+@overflow(wrap)
+priv fn silk_fixed_limit_warped(mut a:[i32],w:i32) {
+    let gain=silk_fixed_monic(mut a,w)
+    let limit=67092087>>4
+    for iter in 0..10i32 {
+        let maxabs:i32=-1
+        let idx:u64=0
+        for i in 0..a.len() {
+            let v=fix_abs(a[i])
+            if v>maxabs {maxabs=v;idx=i}
+        }
+        let top=maxabs>>4
+        if top<=limit {return}
+        for i in 1..a.len() {a[i-1]=fix_mlawb(a[i-1],a[i],w)}
+        gain=fix_inverse(gain,32)
+        for i in 0..a.len() {a[i]=fix_mulww(gain,a[i])}
+        let chirp=64881-fix_div(fix_mulwb(top-limit,819+102*iter),top*(idx+1).to_i32(),22)
+        silk_fixed_shape_expand(mut a,chirp)
+        gain=silk_fixed_monic(mut a,w)
+    }
+}
+
+@overflow(wrap)
+priv fn silk_fixed_shape_fit(mut out:[i16],mut a:[i32]) {
+    for _ in 0..10u64 {
+        let top:i32=0
+        let idx:u64=0
+        for k in 0..a.len() {
+            let v=fix_abs(a[k])
+            if v>top {top=v;idx=k}
+        }
+        top=fix_round(top,11)
+        if top<=32767 {
+            for i in 0..a.len() {out[i]=fix_round(a[i],11).to_i16()}
+            return
+        }
+        top=fix_min(top,163838)
+        silk_fixed_shape_expand(mut a,65470-((top-32767)<<14)/((top*(idx+1).to_i32())>>2))
+    }
+    for i in 0..a.len() {out[i]=fix_sat16(fix_round(a[i],11))}
+}
+
+@derive(Copy)
+priv struct SilkFixedShapeConfig {
+    fs:u64
+    parts:u64
+    order:u64
+    lookahead:u64
+    warping:i32
+    signal:i32
+    snr:i32
+    activity:i32
+    quality0:i32
+    quality1:i32
+    cbr:bool
+    corr:i32
+    pred_gain:i32
+}
+
+priv struct SilkFixedShape {
+    gains:[i32;4]=[0;4]
+    a:[[i16;24];4]=[[0;24];4]
+    lf:[i32;4]=[0;4]
+    harm:[i32;4]=[0;4]
+    tilt:[i32;4]=[0;4]
+    offset:i32=0
+    input_quality:i32=0
+    coding_quality:i32=0
+}
+
+@overflow(wrap)
+priv fn silk_fixed_shape(p:SilkFixedShapeConfig,x:[i16],pitch_res:[i16],lags:[i32;4],mut harm_state:i32,mut tilt_state:i32) -> SilkFixedShape {
+    let out=SilkFixedShape {}
+    let sub=p.fs*5
+    let snr=p.snr
+    out.input_quality=(p.quality0+p.quality1)>>2
+    out.coding_quality=fix_sigmoid(fix_round(snr-2560,4))>>1
+    if !p.cbr {
+        let b=256-p.activity
+        b=fix_mulwb(b<<8,b)
+        snr=fix_mlawb(snr,fix_mulbb(-8,b),fix_mulwb(16384+out.input_quality,out.coding_quality))
+    }
+    if p.signal==2 {snr=fix_mlawb(snr,512,p.corr)}
+    else {
+        snr=fix_mlawb(snr,fix_mlawb(3072,-104858,p.snr),16384-out.input_quality)
+        let n=p.fs*2
+        let segs=5*p.parts/2
+        let variation:i32=0
+        let last:i32=0
+        for k in 0..segs {
+            let (e,q)=fix_energy(pitch_res[k*n..(k+1)*n])
+            let v=fix_lin2log(e+(n.to_i32()>>q))
+            if k>0 {variation+=fix_abs(v-last)}
+            last=v
+        }
+        out.offset=if variation>77*(segs-1).to_i32() {0} else {1}
+    }
+    let strength=fix_mulwb(p.pred_gain,66)
+    let bwe=fix_div(61604,65536+fix_mulww(strength,strength),16)
+    let warp=if p.warping>0 {fix_mlawb(p.warping,out.coding_quality,2621)} else {0}
+    let win=sub+2*p.lookahead
+    let flat=p.fs*3
+    let slope=(win-flat)/2
+    let window=[0i16;240]
+    for k in 0..p.parts {
+        let at=k*sub
+        silk_fixed_sine_window(mut window[..slope],x[at..at+slope],false)
+        for j in 0..flat {window[slope+j]=x[at+slope+j]}
+        silk_fixed_sine_window(mut window[slope+flat..win],x[at+slope+flat..at+win],true)
+        let ac=[0i32;25]
+        let scale=if warp>0 {silk_fixed_warped_autocorrelation(window[..win],warp,mut ac[..p.order+1])}
+            else {silk_fixed_autocorrelation(window[..win],mut ac[..p.order+1])}
+        ac[0]+=fix_max(fix_mulwb(ac[0]>>4,31),1)
+        let rc=[0i32;24]
+        let nrg=silk_fixed_schur64(ac[..p.order+1],mut rc[..p.order])
+        let a=[0i32;24]
+        silk_fixed_k2a16(rc[..p.order],mut a[..p.order])
+        let q=-scale
+        if q&1!=0 {q-=1;nrg>>=1}
+        let g=fix_shl_sat(fix_sqrt(nrg),16-(q>>1))
+        if warp>0 {
+            let adjust=silk_fixed_warped_gain(a[..p.order],warp)
+            if g<16384 {g=fix_mulww(g,adjust)}
+            else {
+                g=fix_mulww(fix_round(g,1),adjust)
+                g=if g>=1073741823 {2147483647} else {g<<1}
+            }
+        }
+        out.gains[k]=g
+        silk_fixed_shape_expand(mut a[..p.order],bwe)
+        if warp>0 {
+            silk_fixed_limit_warped(mut a[..p.order],warp)
+            for j in 0..p.order {out.a[k][j]=fix_sat16(fix_round(a[j],11))}
+        } else {silk_fixed_shape_fit(mut out.a[k][..p.order],mut a[..p.order])}
+    }
+    let mult=fix_log2lin(-fix_mlawb(-2048,snr,10486))
+    let add=fix_log2lin(fix_mlawb(2048,256,10486))
+    for k in 0..p.parts {out.gains[k]=fix_add_pos_sat(fix_mulww(out.gains[k],mult),add)}
+    strength=64*fix_mlawb(4096,4096,p.quality0-32768)
+    strength=strength*p.activity>>8
+    let fs=p.fs.to_i32()
+    let tilt:i32=-16384
+    let harmonic:i32=0
+    if p.signal==2 {
+        for k in 0..p.parts {
+            let b=3277/fs+49152/lags[k]
+            out.lf[k]=((16384-b-fix_mulwb(strength,b))<<16)|(b-16384).to_u16().to_i32()
+        }
+        tilt-=fix_mulwb(49152,fix_mulwb(5872026,p.activity))
+        harmonic=fix_mlawb(19661,65536-fix_mulwb(262144-(out.coding_quality<<4),out.input_quality),13107)
+        harmonic=fix_mulwb(harmonic<<1,fix_sqrt(p.corr<<15))
+    } else {
+        let b=21299/fs
+        let v=((16384-b-fix_mulwb(strength,fix_mulwb(39322,b)))<<16)|(b-16384).to_u16().to_i32()
+        for k in 0..p.parts {out.lf[k]=v}
+    }
+    for k in 0..4u64 {
+        harm_state=fix_mlawb(harm_state,harmonic-harm_state,26214)
+        tilt_state=fix_mlawb(tilt_state,tilt-tilt_state,26214)
+        out.harm[k]=fix_round(harm_state,2)
+        out.tilt[k]=fix_round(tilt_state,2)
+    }
+    out
+}
