@@ -642,3 +642,19 @@ test "pitch convolution memory" {
     s.reset()
     assert s.mem1[0]==0.0&&s.mem2[1807]==0.0&&s.gru[63]==0.0
 }
+
+test "lpcnet spectral impulse" {
+    let x=[0.0f32;320]
+    x[0]=320.0
+    let freq=[LpcnetComplex {};161]
+    lpcnet_forward(mut freq,x)
+    for v in freq {assert v.r==1.0 && v.i==0.0}
+    lpcnet_inverse(mut x,freq)
+    assert x[0]==320.0
+    for i in 1..320u64 {assert x[i].abs()<0.0001}
+    let s=LpcnetFeatureState.new()
+    s.preemph=1.0
+    s.lp[415]=1.0
+    s.reset()
+    assert s.preemph==0.0&&s.lp[415]==0.0
+}

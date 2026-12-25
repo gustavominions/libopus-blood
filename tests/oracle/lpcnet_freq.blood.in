@@ -1,0 +1,36 @@
+namespace opus
+@overflow(wrap)
+priv fn lpcnet_hash(h0:u64,x:[f32]) -> u64 {
+    let h=h0
+    for v in x {h=(h^v.to_bits().to_u64())*1099511628211}
+    h
+}
+@overflow(wrap)
+pub fn main() -> u8 needs {std.sys.Stdio} fails {std.sys.IoError} {
+    for trial in 0..256u64 {
+        let seed:u32=0x49371f13+trial.to_u32()
+        let x=[0.0f32;320]
+        let freq=[LpcnetComplex {};161]
+        let e=[0.0f32;18]
+        let d=[0.0f32;18]
+        let lpc=[0.0f32;16]
+        for i in 0..320u64 {seed=celt_rand(seed);x[i]=((seed>>16).to_i32()-32768).to_f32()}
+        lpcnet_window(mut x)
+        let h0=lpcnet_hash(14695981039346656037,x)
+        lpcnet_forward(mut freq,x)
+        let h1:u64=14695981039346656037
+        for v in freq {h1=lpcnet_hash(h1,[v.r,v.i])}
+        lpcnet_band_energy(mut e,freq,false)
+        let h2=lpcnet_hash(14695981039346656037,e)
+        for i in 0..18u64 {seed=celt_rand(seed);e[i]=((seed>>16).to_i32()-32768).to_f32()/65536.0}
+        lpcnet_dct(mut d,e,false)
+        let h3=lpcnet_hash(14695981039346656037,d)
+        let err=lpcnet_lpc(mut lpc,d)
+        let h4=lpcnet_hash(lpcnet_hash(14695981039346656037,lpc),[err])
+        let burg=[0.0f32;36]
+        lpcnet_burg_features(mut burg,x[..160])
+        let h5=lpcnet_hash(14695981039346656037,burg)
+        std.sys.Stdio.write_out(std.bytes.of_str("$trial $h0 $h1 $h2 $h3 $h4 $h5\n"))?
+    }
+    0
+}

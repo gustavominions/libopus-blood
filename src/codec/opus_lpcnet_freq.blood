@@ -1,0 +1,306 @@
+// Copyright (c) 2003-2004 Mark Borgerding; 2005-2008 Xiph.Org Foundation; 2008 CSIRO. See LICENSE.FFT.
+// Copyright (c) 2017-2018 Mozilla. See LICENSE.
+namespace opus
+
+@derive(Copy)
+priv struct LpcnetComplex {
+    r:f32=0.0
+    i:f32=0.0
+}
+
+@inline
+priv fn lpcnet_add(a:LpcnetComplex,b:LpcnetComplex) -> LpcnetComplex {LpcnetComplex {r:a.r+b.r,i:a.i+b.i}}
+@inline
+priv fn lpcnet_sub(a:LpcnetComplex,b:LpcnetComplex) -> LpcnetComplex {LpcnetComplex {r:a.r-b.r,i:a.i-b.i}}
+@inline
+priv fn lpcnet_scale(a:LpcnetComplex,b:f32) -> LpcnetComplex {LpcnetComplex {r:a.r*b,i:a.i*b}}
+@inline
+priv fn lpcnet_rotate(a:LpcnetComplex,k:u64) -> LpcnetComplex {
+    let r=LPCNET_FFT_TWIDDLES[2*k]
+    let i=LPCNET_FFT_TWIDDLES[2*k+1]
+    LpcnetComplex {r:a.r*r-a.i*i,i:a.r*i+a.i*r}
+}
+
+priv fn lpcnet_fft(mut x:[LpcnetComplex],in0:[LpcnetComplex]) {
+    for i in 0..320u64 {x[LPCNET_FFT_BITREV[i]]=lpcnet_scale(in0[i],0.003125)}
+    for stage in 0..3u64 {
+        let m=1u64<<(2*stage)
+        let stride=80/m
+        for g in 0..stride {
+            for j in 0..m {
+                let p=4*m*g+j
+                let a=x[p]
+                let b=if m==1 {x[p+m]} else {lpcnet_rotate(x[p+m],j*stride)}
+                let c=if m==1 {x[p+2*m]} else {lpcnet_rotate(x[p+2*m],2*j*stride)}
+                let d=if m==1 {x[p+3*m]} else {lpcnet_rotate(x[p+3*m],3*j*stride)}
+                let s0=lpcnet_sub(a,c)
+                let s1=lpcnet_add(a,c)
+                let s2=lpcnet_add(b,d)
+                let s3=lpcnet_sub(b,d)
+                x[p]=lpcnet_add(s1,s2)
+                x[p+2*m]=lpcnet_sub(s1,s2)
+                x[p+m]=LpcnetComplex {r:s0.r+s3.i,i:s0.i-s3.r}
+                x[p+3*m]=LpcnetComplex {r:s0.r-s3.i,i:s0.i+s3.r}
+            }
+        }
+    }
+    let ar=LPCNET_FFT_TWIDDLES[128]
+    let ai=LPCNET_FFT_TWIDDLES[129]
+    let br=LPCNET_FFT_TWIDDLES[256]
+    let bi=LPCNET_FFT_TWIDDLES[257]
+    for j in 0..64u64 {
+        let a=x[j]
+        let b=lpcnet_rotate(x[j+64],j)
+        let c=lpcnet_rotate(x[j+128],2*j)
+        let d=lpcnet_rotate(x[j+192],3*j)
+        let e=lpcnet_rotate(x[j+256],4*j)
+        let s7=lpcnet_add(b,e)
+        let s10=lpcnet_sub(b,e)
+        let s8=lpcnet_add(c,d)
+        let s9=lpcnet_sub(c,d)
+        x[j]=lpcnet_add(a,lpcnet_add(s7,s8))
+        let s5=lpcnet_add(a,lpcnet_add(lpcnet_scale(s7,ar),lpcnet_scale(s8,br)))
+        let s6=LpcnetComplex {r:s10.i*ai+s9.i*bi,i:-(s10.r*ai+s9.r*bi)}
+        x[j+64]=lpcnet_sub(s5,s6)
+        x[j+256]=lpcnet_add(s5,s6)
+        let s11=lpcnet_add(a,lpcnet_add(lpcnet_scale(s7,br),lpcnet_scale(s8,ar)))
+        let s12=LpcnetComplex {r:s9.i*ai-s10.i*bi,i:s10.r*bi-s9.r*ai}
+        x[j+128]=lpcnet_add(s11,s12)
+        x[j+192]=lpcnet_sub(s11,s12)
+    }
+}
+
+priv fn lpcnet_forward(mut x:[LpcnetComplex],in0:[f32]) {
+    let input=[LpcnetComplex {};320]
+    let output=[LpcnetComplex {};320]
+    for i in 0..320u64 {input[i].r=in0[i]}
+    lpcnet_fft(mut output,input)
+    for i in 0..161u64 {x[i]=output[i]}
+}
+
+priv fn lpcnet_inverse(mut x:[f32],in0:[LpcnetComplex]) {
+    let input=[LpcnetComplex {};320]
+    let output=[LpcnetComplex {};320]
+    for i in 0..161u64 {input[i]=in0[i]}
+    for i in 161..320u64 {input[i]=LpcnetComplex {r:in0[320-i].r,i:-in0[320-i].i}}
+    lpcnet_fft(mut output,input)
+    x[0]=320.0*output[0].r
+    for i in 1..320u64 {x[i]=320.0*output[320-i].r}
+}
+
+priv const LPCNET_BANDS:[u64;18]=[0,1,2,3,4,5,6,7,8,10,12,14,16,20,24,28,34,40]
+priv const LPCNET_COMP:[f32;18]=[0.8,1.0,1.0,1.0,1.0,1.0,1.0,1.0,0.666667,0.5,0.5,0.5,0.333333,0.25,0.25,0.2,0.166667,0.173913]
+
+priv fn lpcnet_band_energy(mut e:[f32],x:[LpcnetComplex],inverse:bool) {
+    for i in 0..18u64 {e[i]=0.0}
+    for i in 0..17u64 {
+        let n=4*(LPCNET_BANDS[i+1]-LPCNET_BANDS[i])
+        let off=4*LPCNET_BANDS[i]
+        for j in 0..n {
+            let v=x[off+j]
+            let f=j.to_f32()/n.to_f32()
+            let t=v.r*v.r+v.i*v.i
+            if inverse {t=(1.0/(t.to_f64()+1.0e-9)).to_f32()}
+            e[i]+=(1.0-f)*t
+            e[i+1]+=f*t
+        }
+    }
+    e[0]*=2.0;e[17]*=2.0
+}
+
+priv fn lpcnet_dct(mut out:[f32],input:[f32],inverse:bool) {
+    for i in 0..18u64 {
+        let sum:f32=0.0
+        for j in 0..18u64 {sum+=input[j]*LPCNET_DCT_TABLE[if inverse {18*i+j} else {18*j+i}]}
+        out[i]=(sum.to_f64()/3.0).to_f32()
+    }
+}
+
+priv fn lpcnet_window(mut x:[f32]) {
+    for i in 0..160u64 {
+        let w=LPCNET_HALF_WINDOW[i]
+        x[i]*=w;x[319-i]*=w
+    }
+}
+
+priv fn lpcnet_lpc(mut lpc:[f32],cep:[f32]) -> f32 {
+    let e=[0.0f32;18]
+    let tmp=[0.0f32;18]
+    for i in 0..18u64 {tmp[i]=cep[i]}
+    tmp[0]+=4.0
+    lpcnet_dct(mut e,tmp,true)
+    for i in 0..18u64 {e[i]=(std.f64.pow(10.0,e[i].to_f64())*LPCNET_COMP[i].to_f64()).to_f32()}
+    let x=[LpcnetComplex {};161]
+    for i in 0..17u64 {
+        let n=4*(LPCNET_BANDS[i+1]-LPCNET_BANDS[i])
+        for j in 0..n {
+            let f=j.to_f32()/n.to_f32()
+            x[4*LPCNET_BANDS[i]+j].r=(1.0-f)*e[i]+f*e[i+1]
+        }
+    }
+    let ac=[0.0f32;320]
+    lpcnet_inverse(mut ac,x)
+    ac[0]=(ac[0].to_f64()+ac[0].to_f64()*1.0e-4+26.0/38.0).to_f32()
+    for i in 1..17u64 {ac[i]=(ac[i].to_f64()*(1.0-6.0e-5*i.to_f64()*i.to_f64())).to_f32()}
+    for i in 0..16u64 {lpc[i]=0.0}
+    let err=ac[0]
+    if err!=0.0 {
+        for i in 0..16u64 {
+            let rr:f32=0.0
+            for j in 0..i {rr+=lpc[j]*ac[i-j]}
+            rr+=ac[i+1]
+            let r=-rr/err
+            lpc[i]=r
+            for j in 0..(i+1)/2 {
+                let a=lpc[j]
+                let b=lpc[i-1-j]
+                lpc[j]=a+r*b
+                lpc[i-1-j]=b+r*a
+            }
+            err-=r*r*err
+            if err<0.001*ac[0] {break}
+        }
+    }
+    err
+}
+
+priv fn lpcnet_dot64(x:[f32],y:[f32]) -> f64 {
+    let i:u64=0
+    let sum:f64=0.0
+    while i+4<=x.len() {
+        sum+=x[i].to_f64()*y[i].to_f64()+x[i+1].to_f64()*y[i+1].to_f64()
+            +x[i+2].to_f64()*y[i+2].to_f64()+x[i+3].to_f64()*y[i+3].to_f64()
+        i+=4
+    }
+    while i<x.len() {sum+=x[i].to_f64()*y[i].to_f64();i+=1}
+    sum
+}
+
+@overflow(wrap)
+priv fn lpcnet_burg(mut out: [f32; 16], x: [f32], min_inverse: f32, len: u64, parts: u64, order: u64) -> f32 {
+    let c0 = lpcnet_dot64(x[..parts * len], x[..parts * len])
+    let first = [0.0f64; 16]
+    for s in 0..parts {
+        let p = x[s * len..(s + 1) * len]
+        for n in 1..order + 1 { first[n - 1] = first[n - 1] + lpcnet_dot64(p[..len - n], p[n..len]) }
+    }
+    let last = first
+    let caf = [0.0f64; 17]
+    let cab = [0.0f64; 17]
+    let af = [0.0f64; 16]
+    caf[0] = c0 + 1.0e-5f32.to_f64() * c0 + 1.0e-9f32.to_f64()
+    cab[0] = caf[0]
+    let limit = min_inverse.to_f64()
+    let inverse: f64 = 1.0
+    let capped = false
+    for n in 0..order {
+        for s in 0..parts {
+            let p = x[s * len..(s + 1) * len]
+            let head = p[n].to_f64()
+            let tail = p[len - n - 1].to_f64()
+            let t1 = head
+            let t2 = tail
+            for k in 0..n {
+                let a = p[n - k - 1].to_f64()
+                let b = p[len - n + k].to_f64()
+                first[k] = first[k] - (p[n]*p[n-k-1]).to_f64()
+                last[k] = last[k] - (p[len-n-1]*p[len-n+k]).to_f64()
+                t1 += a * af[k]
+                t2 += b * af[k]
+            }
+            for k in 0..n + 1 {
+                caf[k] = caf[k] - t1 * p[n - k].to_f64()
+                cab[k] = cab[k] - t2 * p[len - n + k - 1].to_f64()
+            }
+        }
+        let t1 = first[n]
+        let t2 = last[n]
+        for k in 0..n {
+            t1 += last[n - k - 1] * af[k]
+            t2 += first[n - k - 1] * af[k]
+        }
+        caf[n + 1] = t1
+        cab[n + 1] = t2
+        let num = t2
+        let back = cab[0]
+        let fore = caf[0]
+        for k in 0..n {
+            num += cab[n - k] * af[k]
+            back += cab[k + 1] * af[k]
+            fore += caf[k + 1] * af[k]
+        }
+        let rc = -2.0 * num / (fore + back)
+        let next = inverse * (1.0 - rc * rc)
+        if next <= limit {
+            rc = (1.0 - limit / inverse).sqrt()
+            if num > 0.0 { rc = -rc }
+            inverse = limit
+            capped = true
+        } else {
+            inverse = next
+        }
+        for k in 0..(n + 1) / 2 {
+            let a = af[k]
+            let b = af[n - k - 1]
+            af[k] = a + rc * b
+            af[n - k - 1] = b + rc * a
+        }
+        af[n] = rc
+        if capped { break }
+        for k in 0..n + 2 {
+            let a = caf[k]
+            caf[k] = a + rc * cab[n + 1 - k]
+            cab[n + 1 - k] = cab[n + 1 - k] + rc * a
+        }
+    }
+    for k in 0..order { out[k] = (-af[k]).to_f32() }
+    if capped {
+        let left = c0
+        for s in 0..parts { left -= lpcnet_dot64(x[s * len..s * len + order], x[s * len..s * len + order]) }
+        return std.f32.max(0.0,(left * inverse).to_f32())
+    }
+    let nrg = caf[0]
+    let sum: f64 = 1.0
+    for k in 0..order {
+        nrg += caf[k + 1] * af[k]
+        sum += af[k] * af[k]
+    }
+    std.f32.max(0.0,(nrg - 1.0e-5f32.to_f64() * c0 * sum).to_f32())
+}
+
+
+priv fn lpcnet_burg_cepstrum(mut out:[f32],pcm:[f32]) {
+    let x=[0.0f32;320]
+    let pred=[0.0f32;79]
+    let lpc=[0.0f32;16]
+    for i in 0..79u64 {pred[i]=pcm[i+1]-0.85*pcm[i]}
+    let g=lpcnet_burg(mut lpc,pred,0.001,79,1,16)/50.0
+    x[0]=1.0
+    for i in 0..16u64 {x[i+1]=(-lpc[i].to_f64()*std.f64.pow(0.995,(i+1).to_f64())).to_f32()}
+    let freq=[LpcnetComplex {};161]
+    let e=[0.0f32;18]
+    let logmax:f32 = -2.0
+    let follow:f32 = -2.0
+    lpcnet_forward(mut freq,x)
+    lpcnet_band_energy(mut e,freq,true)
+    for i in 0..18u64 {
+        e[i]=(e[i].to_f64()*(0.45*g.to_f64()*(1.0f32/(320.0f32*320.0f32*320.0f32)).to_f64())).to_f32()
+        let v=((1.0e-2+e[i].to_f64()).log10()).to_f32()
+        e[i]=std.f32.max(logmax-8.0,std.f32.max(follow-2.5,v))
+        logmax=std.f32.max(logmax,e[i])
+        follow=std.f32.max(follow-2.5,e[i])
+    }
+    lpcnet_dct(mut out,e,false)
+    out[0]-=4.0
+}
+
+priv fn lpcnet_burg_features(mut out:[f32],x:[f32]) {
+    lpcnet_burg_cepstrum(mut out[..18],x[..80])
+    lpcnet_burg_cepstrum(mut out[18..36],x[80..160])
+    for i in 0..18u64 {
+        let a=out[i]
+        let b=out[i+18]
+        out[i]=0.5*(a+b)
+        out[i+18]=a-b
+    }
+}
