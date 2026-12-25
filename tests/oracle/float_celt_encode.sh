@@ -18,6 +18,7 @@ mkdir "$tmp/blood"
 cp "$root/package.blood" "$tmp/blood/"
 cp -R "$root/src" "$tmp/blood/"
 cp "$test_dir/float_celt_encode.blood.in" "$tmp/blood/main.blood"
+if [ "${SILK:-0}" = 1 ]; then sed -i 's/ORACLE_SILK:bool=false/ORACLE_SILK:bool=true/' "$tmp/blood/main.blood"; fi
 cd "$tmp/blood"
 blood run --release opus.main > "$tmp/values"
 "$tmp/encode" < "$tmp/values"

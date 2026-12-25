@@ -103,7 +103,8 @@ priv fn nsq_run(mut s: NsqState, c: SilkEncChannel, f: SilkEncFrame, mut ix: Sil
         q.tilt[n]=fix_nearest(f.tilt[n]*16384.0)
         q.lf[n]=(fix_nearest(f.lf_ar[n]*16384.0)<<16)|fix_nearest(f.lf_ma[n]*16384.0).to_u16().to_i32()
     }
-    silk_fixed_nsq_delayed(mut s,c,q,mut ix,mut k)
+    if c.states==1&&c.warping==0 {silk_fixed_nsq_single(mut s,c,q,ix,mut k)}
+    else {silk_fixed_nsq_delayed(mut s,c,q,mut ix,mut k)}
 }
 
 @overflow(wrap)
