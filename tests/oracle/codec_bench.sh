@@ -10,27 +10,46 @@ tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT HUP INT TERM
 mkdir "$tmp/opus" "$tmp/blood"
 git -C "$opus" archive HEAD | tar -x -C "$tmp/opus"
-make -s -C "$tmp/opus" -f Makefile.unix -j"${JOBS:-4}" libopus.a
-cc -O2 -I"$tmp/opus/include" "$test_dir/codec_bench.c" "$tmp/opus/libopus.a" -lm -o "$tmp/native"
+native=${NATIVE:-scalar}
+flags=-O2
+defs=
+case "$native" in
+    scalar) ;;
+    tuned|avx2)
+        flags="-O3 -march=native -ffp-contract=off"
+        sed -i "s/CFLAGS  += -O2 -g/CFLAGS  += $flags -g/" "$tmp/opus/Makefile.unix"
+        ;;
+    *) echo "native must be scalar, tuned or avx2" >&2; exit 1 ;;
+esac
+if [ "$native" = avx2 ]; then
+    test "$(uname -m)" = x86_64
+    grep -qw avx2 /proc/cpuinfo
+    grep -qw fma /proc/cpuinfo
+    defs="OPUS_X86_MAY_HAVE_SSE OPUS_X86_MAY_HAVE_SSE2 OPUS_X86_MAY_HAVE_SSE4_1 OPUS_X86_MAY_HAVE_AVX2 OPUS_X86_PRESUME_SSE OPUS_X86_PRESUME_SSE2 OPUS_X86_PRESUME_SSE4_1 OPUS_X86_PRESUME_AVX2"
+    sed -i 's/^CINCLUDES = /CINCLUDES = . /;s/^SRCS_C = .*/& $(CELT_SOURCES_SSE) $(CELT_SOURCES_SSE2) $(CELT_SOURCES_SSE4_1) $(CELT_SOURCES_AVX2) $(SILK_SOURCES_SSE4_1) $(SILK_SOURCES_AVX2) $(SILK_SOURCES_FLOAT_AVX2)/' "$tmp/opus/Makefile.unix"
+fi
+make -s -C "$tmp/opus" -f Makefile.unix -j"${JOBS:-4}" CDEFINES="$defs" libopus.a
+cc $flags -I"$tmp/opus/include" "$test_dir/codec_bench.c" "$tmp/opus/libopus.a" -lm -o "$tmp/native"
 cp "$root/package.blood" "$tmp/blood/"
 cp -R "$root/src" "$tmp/blood/"
 cp "$test_dir/codec_bench.blood.in" "$tmp/blood/main.blood"
 (cd "$tmp/blood"; blood build opus.main --release -o "$tmp/port")
-python3 - "$tmp" <<'PY'
+python3 - "$tmp" "$native" <<'PY'
 import os
 import statistics
 import subprocess
 import sys
 import time
 
-root = sys.argv[1]
+root, native_mode = sys.argv[1:]
 cpu = os.environ.get("CPU")
 prefix = ["taskset", "-c", cpu] if cpu else []
 repeats = int(os.environ.get("REPEATS", "5"))
 if repeats < 3:
     raise SystemExit("use at least three repeats")
 
-print("mode action frames native_ms blood_ms blood/native", flush=True)
+print(f"native build: {native_mode}", flush=True)
+print("mode action frames native_ms blood_ms blood/native checksum", flush=True)
 for profile in ("silk", "hybrid", "celt"):
     for action in ("encode", "decode"):
         values = {"native": [], "port": []}
@@ -43,12 +62,14 @@ for profile in ("silk", "hybrid", "celt"):
                 if impl in digest and digest[impl] != out:
                     raise SystemExit("unstable checksum")
                 digest[impl] = out
-        if digest["native"] != digest["port"]:
+        exact = digest["native"] == digest["port"]
+        if not exact and native_mode != "avx2":
             raise SystemExit(f"checksum mismatch: {profile} {action}")
-        modes = tuple(map(int, digest["port"].split()[1:]))
-        if modes != {"silk": (64, 0, 0), "hybrid": (0, 64, 0), "celt": (0, 0, 64)}[profile]:
-            raise SystemExit("unexpected codec mode")
+        expected = {"silk": (64, 0, 0), "hybrid": (0, 64, 0), "celt": (0, 0, 64)}[profile]
+        for value in digest.values():
+            if tuple(map(int, value.split()[1:])) != expected:
+                raise SystemExit("unexpected codec mode")
         native, port = (statistics.median(values[k]) for k in ("native", "port"))
         frames = 2048 if action == "encode" else 16384
-        print(f"{profile} {action} {frames} {native:.2f} {port:.2f} {port/native:.3f}", flush=True)
+        print(f"{profile} {action} {frames} {native:.2f} {port:.2f} {port/native:.3f} {'exact' if exact else 'different'}", flush=True)
 PY
