@@ -468,3 +468,18 @@ test "fixed silk quantizer state" {
     assert ix.seed>=0 && ix.seed<4
     assert s.lag==0 && s.gain==65536
 }
+
+test "fixed silk packet encoding" {
+    let s=SilkEncoder {fixed:true}
+    let k=SilkEncScratch {}
+    let q=SilkEncControl {api_rate:16000,want_khz:16,ms:20,bitrate:24000,max_bits:480,complexity:9}
+    let pcm=[0i16;320]
+    for i in 0..320u64 {pcm[i]=(((i*137)%1009).to_i32()-504).to_i16()}
+    for _ in 0..3u64 {
+        let r=OpusRangeEnc.new(1276)
+        let n=s.encode(mut q,mut k,pcm,mut r,0,-1)
+        assert n>0 && n<1276
+        assert q.khz==16
+        r.finish()
+    }
+}

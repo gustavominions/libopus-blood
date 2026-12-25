@@ -1,0 +1,51 @@
+namespace opus
+@overflow(wrap)
+priv fn encode_digest(x:[i32],h0:u64) -> u64 {
+    let h=h0
+    for v in x {h=(h^v.to_u32().to_u64())*1099511628211}
+    h
+}
+@overflow(wrap)
+pub fn main() -> u8 needs {std.sys.Stdio} fails {std.sys.IoError} {
+    for fs in [8u64,12,16] {
+        for parts in [2u64,4] {
+            for level in 0..10i32 {
+                for budget in [240i32,480,960] {
+                    let c=SilkEncChannel {fixed:true}
+                    let q=SilkEncControl {api_rate:fs.to_i32()*1000,want_khz:fs.to_i32(),min_khz:fs.to_i32(),max_khz:fs.to_i32(),ms:(parts*5).to_i32(),complexity:level}
+                    senc_setup(mut c,mut q,false,0)
+                    let k=SilkEncScratch {}
+                    for trial in 0..32u64 {
+                        let seed:u32=0x78a5b431+trial.to_u32()
+                        c.ix.signal_type=if trial%7==0 {0} else {1}
+                        c.activity=if trial%7==0 {5} else {200}
+                        c.tilt_q15=((trial%17).to_i32()-8)*3000
+                        c.quality[0]=(trial%19).to_i32()*1700
+                        c.quality[1]=(trial%13).to_i32()*2400
+                        c.snr_q7=1400+(trial%20).to_i32()*100
+                        c.loss=(trial%20).to_i32()
+                        c.cbr=trial%2!=0
+                        let period=23+trial%29
+                        for i in 0..c.frame_len {
+                            seed=celt_rand(seed)
+                            let v=((seed&65535).to_i32()-32768)>>(trial%7).to_i32()
+                            if i>=period&&trial%4!=0 {let p=c.input[1+i-period].to_i32();v=(v>>3)+p-(p>>3)}
+                            c.input[1+i]=v.to_i16()
+                        }
+                        let r=OpusRangeEnc.new(1276)
+                        senc_frame(mut c,mut k,mut r,0,if trial%3==0 {.Independent} else {.Conditional},budget,c.cbr)
+                        let bits=r.tell()
+                        let range=r.s.rng
+                        let nbytes=((bits+7)>>3).to_u64()
+                        r.finish()
+                        let h:u64=14695981039346656037
+                        for v in r.buf[..nbytes] {h=encode_digest([v.to_i32()],h)}
+                        h=encode_digest([nbytes.to_i32(),bits,range.to_i32(),c.prev_lag,c.prev_signal,c.corr_fixed,c.last_gain],h)
+                        std.sys.Stdio.write_out(std.bytes.of_str("$fs $parts $level $budget $trial $h\n"))?
+                    }
+                }
+            }
+        }
+    }
+    0
+}

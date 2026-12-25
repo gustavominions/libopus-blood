@@ -54,6 +54,12 @@ priv struct SilkEncChannel {
     prev_nlsf: [i16; 16] = [0; 16]
     /// 20 ms of history, the frame and 5 ms of look-ahead.
     x: [f32; 720] = [0.0; 720]
+    fixed: bool = false
+    x_fixed: [i16;720] = [0;720]
+    harm_fixed: i32 = 0
+    tilt_fixed: i32 = 0
+    corr_fixed: i32 = 0
+    threshold_fixed: i32 = 0
     /// Two samples of history, then the frame.
     input: [i16; 322] = [0; 322]
     rs: SencResampler = SencResampler {}
@@ -101,6 +107,7 @@ priv struct SilkEncChannel {
 
 /// Parameters of the frame being encoded.
 priv struct SilkEncFrame {
+    fixed: SilkFixedNsq = SilkFixedNsq {}
     pitch: [i32; 4] = [0; 4]
     gains: [f32; 4] = [0.0; 4]
     gains_q16: [i32; 4] = [0; 4]
@@ -145,6 +152,7 @@ priv struct SilkEncScratch {
 }
 
 struct SilkEncoder {
+    fixed: bool = false
     ch: [SilkEncChannel; 2] = [SilkEncChannel {}, SilkEncChannel {}]
     stereo: SencStereo = SencStereo {}
     api_channels: u64 = 0
@@ -158,6 +166,7 @@ struct SilkEncoder {
 }
 
 pub fn SilkEncoder.new() -> SilkEncoder { SilkEncoder {} }
+
 
 /// Smoothed cutoff of the input high-pass filter, log2 in Q15.
 pub fn SilkEncoder.cutoff(s: SilkEncoder) -> i32 { s.ch[0].cutoff }
@@ -202,6 +211,9 @@ priv fn senc_pick_rate(mut c: SilkEncChannel, mut q: SilkEncControl, allow: bool
 
 /// Puts the predictors back to the start of a stream.
 priv fn senc_forget(mut c: SilkEncChannel) {
+    c.harm_fixed = 0
+    c.tilt_fixed = 0
+    c.corr_fixed = 0
     c.harm_smooth = 0.0
     c.tilt_smooth = 0.0
     c.nsq = NsqState {}
@@ -226,13 +238,13 @@ priv fn senc_setup(mut c: SilkEncChannel, mut q: SilkEncControl, allow: bool, fo
             let own = [0i16; 720]
             let wide = [0i16; 2160]
             let n = ms * c.fs_khz.to_u64()
-            for i in 0..n { own[i] = fix_sat16(fix_nearest(c.x[i])) }
+            for i in 0..n { own[i] = if c.fixed {c.x_fixed[i]} else {fix_sat16(fix_nearest(c.x[i]))} }
             let back = senc_resampler(c.fs_khz.to_u64(), api.to_u64(), false)
             back.run(own[..n], mut wide[..ms * api.to_u64()])
             c.rs = senc_resampler(api.to_u64(), khz.to_u64(), true)
             let m = ms * khz.to_u64()
             c.rs.run(wide[..ms * api.to_u64()], mut own[..m])
-            for i in 0..m { c.x[i] = own[i].to_f32() }
+            for i in 0..m { if c.fixed {c.x_fixed[i]=own[i]} else {c.x[i]=own[i].to_f32()} }
         } else {
             c.rs = senc_resampler(api.to_u64(), khz.to_u64(), true)
         }
@@ -289,6 +301,7 @@ priv fn senc_setup(mut c: SilkEncChannel, mut q: SilkEncControl, allow: bool, fo
         c.states = 4
         c.survivors = 16
     }
+    c.threshold_fixed=if level<1||level==2 {52429} else if level<4 {49807} else if level<6 {48497} else if level<8 {47186} else {45875}
     if c.pitch_order > c.order { c.pitch_order = c.order }
     c.shape_win = 5 * fs + 2 * c.la_shape
     c.loss = q.loss
@@ -347,7 +360,7 @@ priv fn senc_make_copy(mut c: SilkEncChannel, f: SilkEncFrame, mut k: SilkEncScr
     let g = f.clone()
     g.gains_q16 = senc_dequantize_gains(ix.gains, mut c.lbrr_last_gain, conditional, c.subframes)
     let nsq = c.nsq.clone()
-    nsq_run(mut nsq, c, g, mut ix, mut k)
+    senc_quantize_frame(mut nsq,c,g,mut ix,mut k)
     c.lbrr_ix[at] = move ix
     for i in 0..c.frame_len { c.lbrr_pulses[at][i] = k.pulses[i] }
 }
@@ -363,6 +376,20 @@ priv fn senc_frame(
     c.ix.seed = c.count & 3
     c.count += 1
     senc_slide(mut c.slide, mut c.input[1..1 + n])
+    if c.fixed {
+        for i in 0..n {c.x_fixed[mem+ahead+i]=c.input[1+i]}
+        if !c.prefill {
+            let f=SilkEncFrame {}
+            senc_fixed_analysis(mut c,mut f,mut k,coding)
+            senc_make_copy(mut c,f,mut k,at,coding is .Conditional)
+            senc_fit(mut c,mut f,mut k,mut r,coding,max_bits,cbr)
+            c.prev_lag=f.pitch[c.subframes-1]
+            c.prev_signal=c.ix.signal_type
+            c.first=false
+        }
+        for i in 0..mem+ahead {c.x_fixed[i]=c.x_fixed[n+i]}
+        return
+    }
     for i in 0..n { c.x[mem + ahead + i] = c.input[1 + i].to_f32() }
     for i in 0..8u64 { c.x[mem + ahead + i * (n >> 3)] += if (i & 2) == 0 { 1.0e-6 } else { -1.0e-6 } }
     if !c.prefill {
@@ -427,7 +454,7 @@ priv fn senc_fit(
             }
             let ix = c.ix.clone()
             let nsq = c.nsq.clone()
-            nsq_run(mut nsq, c, f, mut ix, mut k)
+            senc_quantize_frame(mut nsq,c,f,mut ix,mut k)
             c.nsq = move nsq
             c.ix.seed = ix.seed
             ix = c.ix.clone()
@@ -461,8 +488,8 @@ priv fn senc_fit(
         }
         if bits > max_bits {
             if !low && iter >= 2 {
-                f.lambda = std.f32.max(f.lambda * 1.5, 1.5)
-                c.ix.quant_offset = 0
+                if c.fixed {f.fixed.lambda+=f.fixed.lambda>>1}
+                else {f.lambda = std.f32.max(f.lambda * 1.5, 1.5);c.ix.quant_offset = 0}
                 high = false
                 high_id = -1
             } else {
@@ -599,6 +626,7 @@ pub fn SilkEncoder.encode(
         q.complexity = 0
     }
     for n in 0..chans {
+        s.ch[n].fixed=s.fixed
         senc_setup(mut s.ch[n], mut q, s.allow_switch, if n == 1 { s.ch[0].fs_khz } else { 0 })
         if s.ch[n].first || transition { s.ch[n].lbrr = [false; 3] }
         if q.reduced_dependency { s.ch[n].first = true }

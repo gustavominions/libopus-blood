@@ -1,0 +1,54 @@
+// Copyright (c) 2006-2011, Skype Limited.
+// See LICENSE.
+namespace opus
+
+@overflow(wrap)
+priv fn senc_fixed_analysis(mut c:SilkEncChannel,mut f:SilkEncFrame,mut k:SilkEncScratch,coding:SilkCoding) {
+    let fs=c.fs_khz.to_u64()
+    let at=c.ltp_mem
+    let res=[0i16;672]
+    let p=silk_fixed_find_pitch(c.x_fixed,fs,c.subframes,c.pitch_order,c.pitch_complexity,c.threshold_fixed,
+        c.prev_lag,c.corr_fixed,c.prev_signal,c.activity,c.tilt_q15,c.ix.signal_type,c.first,mut res)
+    c.ix.signal_type=p.signal
+    c.ix.lag=p.pitch.index
+    c.ix.contour=p.pitch.contour
+    c.corr_fixed=p.pitch.correlation
+    f.pitch=p.pitch.lag
+    let shape=SilkFixedShapeConfig {fs,parts:c.subframes,order:c.shape_order,lookahead:c.la_shape,warping:c.warping,signal:p.signal,
+        snr:c.snr_q7,activity:c.activity,quality0:c.quality[0],quality1:c.quality[1],cbr:c.cbr,corr:c.corr_fixed,pred_gain:p.gain}
+    let sh=silk_fixed_shape(shape,c.x_fixed[at-c.la_shape..],res[at..],f.pitch,mut c.harm_fixed,mut c.tilt_fixed)
+    let config=SilkFixedPredConfig {len:c.subfr_len,parts:c.subframes,order:c.order,voiced:p.signal==2,signal:p.signal,
+        first:c.first,interp:c.interpolate,survivors:c.survivors,activity:c.activity,quality:sh.coding_quality,loss:c.loss,
+        frames:c.frames_per_packet.to_i32(),lbrr:c.lbrr_flag,snr:c.snr_q7,independent:coding is .Independent}
+    let pred=silk_fixed_find_prediction(c.x_fixed,res,at,f.pitch,sh.gains,c.prev_nlsf,c.sum_log_gain,config)
+    c.ix.ltp=pred.ltp.indices
+    c.ix.period=pred.ltp.period
+    c.ix.ltp_scale=pred.scale
+    c.sum_log_gain=pred.ltp.sum_log
+    c.ix.nlsf=pred.indices
+    c.ix.nlsf_interp=pred.part
+    c.prev_nlsf=pred.nlsf
+    let g=sh.gains
+    let params=SilkFixedGainConfig {sub:c.subfr_len,parts:c.subframes,signal:p.signal,offset:sh.offset,snr:c.snr_q7,
+        ltp_gain:pred.ltp.gain,tilt:c.tilt_q15,states:c.states,activity:c.activity,input_quality:sh.input_quality,
+        coding_quality:sh.coding_quality,conditional:coding is .Conditional}
+    let gain=silk_fixed_process_gains(mut g,pred.res,mut c.last_gain,params)
+    c.ix.gains=gain.indices
+    c.ix.quant_offset=gain.offset
+    f.wanted=gain.unquant
+    f.last_gain=gain.prev
+    f.gains_q16=g
+    f.fixed=SilkFixedNsq {a0:pred.a0,a1:pred.a1,ltp:pred.ltp.taps,ar:sh.a,harm:sh.harm,tilt:sh.tilt,lf:sh.lf,
+        pitch:f.pitch,gains:g,lambda:gain.lambda,scale:pred.scale_q14}
+    for i in 0..c.frame_len {k.x16[i]=c.x_fixed[at+i]}
+}
+
+@overflow(wrap)
+priv fn senc_quantize_frame(mut s:NsqState,c:SilkEncChannel,f:SilkEncFrame,mut ix:SilkIndices,mut k:SilkEncScratch) {
+    if c.fixed {
+        let p=f.fixed.clone()
+        p.gains=f.gains_q16
+        if c.states==1 && c.warping==0 {silk_fixed_nsq_single(mut s,c,p,ix,mut k)}
+        else {silk_fixed_nsq_delayed(mut s,c,p,mut ix,mut k)}
+    } else {nsq_run(mut s,c,f,mut ix,mut k)}
+}

@@ -1,0 +1,51 @@
+namespace opus
+@overflow(wrap)
+priv fn packet_digest(x:[i32],h0:u64) -> u64 {
+    let h=h0
+    for v in x {h=(h^v.to_u32().to_u64())*1099511628211}
+    h
+}
+@overflow(wrap)
+pub fn main() -> u8 needs {std.sys.Stdio} fails {std.sys.IoError} {
+    for fs in [8u64,12,16] {
+        for api in [8u64,12,16,24,48] {
+            if api<fs {continue}
+            for channels in [1u64,2] {
+                for ms in [10u64,20,40,60] {
+                    for level in [0i32,4,9] {
+                        for fec in 0..2u64 {
+                            let s=SilkEncoder {fixed:true}
+                            let k=SilkEncScratch {}
+                            let bitrate=channels.to_i32()*(14000+level*3000)
+                            let budget=bitrate*ms.to_i32()/1000
+                            let q=SilkEncControl {api_channels:channels,channels,api_rate:api.to_i32()*1000,want_khz:fs.to_i32(),
+                                min_khz:fs.to_i32(),max_khz:fs.to_i32(),ms:ms.to_i32(),complexity:level,bitrate,loss:if fec!=0 {15} else {0},fec:fec!=0,lbrr:fec!=0}
+                            for trial in 0..6u64 {
+                                let seed:u32=0x78a5b431+trial.to_u32()
+                                let pcm=[0i16;5760]
+                                for i in 0..api*ms*channels {
+                                    seed=celt_rand(seed)
+                                    let v=((seed&65535).to_i32()-32768)>>(trial%7).to_i32()
+                                    if i>=2*api*channels&&trial%4!=0 {let p=pcm[i-2*api*channels].to_i32();v=(v>>3)+p-(p>>3)}
+                                    pcm[i]=v.to_i16()
+                                }
+                                q.cbr=trial%2!=0
+                                q.max_bits=budget
+                                let r=OpusRangeEnc.new(1276)
+                                let nbytes=s.encode(mut q,mut k,pcm[..api*ms*channels],mut r,0,-1)
+                                let bits=r.tell()
+                                let range=r.s.rng
+                                r.finish()
+                                let h:u64=14695981039346656037
+                                for v in r.buf[..nbytes] {h=packet_digest([v.to_i32()],h)}
+                                h=packet_digest([nbytes.to_i32(),bits,range.to_i32(),q.khz,if q.voiced {1} else {0},q.offset],h)
+                                std.sys.Stdio.write_out(std.bytes.of_str("$fs $api $channels $ms $level $fec $trial $h\n"))?
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    0
+}
