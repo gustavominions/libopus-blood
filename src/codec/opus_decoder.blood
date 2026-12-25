@@ -666,15 +666,32 @@ priv fn opus_to_i16(x: f32) -> i32 {
     (v + 12582912.0).to_bits().to_i32() - 0x4b40_0000
 }
 
+@inline(always)
 @overflow(wrap)
-priv fn opus_write_pcm(d: OpusDecoder, k: OpusScratch, n: u64, mut pcm: [i16]) {
-    if d.channels == 1 {
-        for i in 0..n { pcm[i] = opus_to_i16(k.pcm0[i]).to_i16() }
+priv fn opus_to_i16x8(x:simd<f32,8>)->[i32;8] {
+    let v=std.simd.f32x8.max(std.simd.f32x8.min(x*std.simd.f32x8.splat(32768.0),std.simd.f32x8.splat(32767.0)),std.simd.f32x8.splat(-32768.0))
+    let rounded=std.simd.f32x8.to_i32(v+std.simd.f32x8.splat(12582912.0))-std.simd.i32x8.splat(12582912)
+    std.simd.i32x8.to_array(rounded)
+}
+
+@overflow(wrap)
+priv fn opus_write_pcm(d:OpusDecoder,k:OpusScratch,n:u64,mut pcm:[i16]) {
+    if d.channels==1 {
+        for i in 0..n { pcm[i]=opus_to_i16(k.pcm0[i]).to_i16() }
         return
     }
-    for i in 0..n {
-        pcm[2 * i] = opus_to_i16(k.pcm0[i]).to_i16()
-        pcm[2 * i + 1] = opus_to_i16(k.pcm1[i]).to_i16()
+    let i=0u64
+    while i+8<=n {
+        let a=opus_to_i16x8(std.simd.f32x8.load_slice(k.pcm0,i))
+        let b=opus_to_i16x8(std.simd.f32x8.load_slice(k.pcm1,i))
+        let v=std.simd.i16x16.from_array([a[0].to_i16(),b[0].to_i16(),a[1].to_i16(),b[1].to_i16(),a[2].to_i16(),b[2].to_i16(),a[3].to_i16(),b[3].to_i16(),a[4].to_i16(),b[4].to_i16(),a[5].to_i16(),b[5].to_i16(),a[6].to_i16(),b[6].to_i16(),a[7].to_i16(),b[7].to_i16()])
+        std.simd.i16x16.store_slice(v,mut pcm,2*i)
+        i+=8
+    }
+    while i<n {
+        pcm[2*i]=opus_to_i16(k.pcm0[i]).to_i16()
+        pcm[2*i+1]=opus_to_i16(k.pcm1[i]).to_i16()
+        i+=1
     }
 }
 
