@@ -284,14 +284,17 @@ pub fn OpusFixedEncoder.encode_float(mut e:OpusFixedEncoder,mut k:OpusFixedEncSc
     let n=fixed_enc_frame_size(e,pcm.len(),out.len())?
     fixed_enc_input_prepare(mut k,n*e.channels)
     k.depth=if e.res24 {24} else {16}
-    let cap:f32=if e.res24 {16777216.0} else {32767.0}
-    let scale:f32=if e.res24 {8388608.0} else {32768.0}
-    for i in 0..n*e.channels {
-        if !pcm[i].is_finite() {return .None}
-        let x=std.f32.max(if e.res24 {-cap} else {-32768.0},std.f32.min(cap,pcm[i]*scale))
-        let f=x.floor()
-        let t=x-f
-        k.input[i]=(if t>0.5||(t==0.5&&(f.to_i32()&1)!=0) {f+1.0} else {f}).to_i32()
+    let size=n*e.channels
+    for i in 0..size {if !pcm[i].is_finite() {return .None}}
+    if e.res24 {opus_convert24(pcm[..size],mut k.input[..size])}
+    else {
+        let i=0u64
+        while i+8<=size {
+            let v=opus_to_i16x8(std.simd.f32x8.load_slice(pcm,i))
+            std.simd.i32x8.store_slice(std.simd.i32x8.from_array(v),mut k.input,i)
+            i+=8
+        }
+        while i<size {k.input[i]=opus_to_i16(pcm[i]);i+=1}
     }
     if fixed_enc_analysis_active(e) {
         k.analysis_input.clear()

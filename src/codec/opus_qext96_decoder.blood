@@ -84,7 +84,7 @@ pub fn OpusQext96Decoder.decode16(mut d:OpusQext96Decoder,packet:[u8],mut pcm:[i
 pub fn OpusQext96Decoder.decode24(mut d:OpusQext96Decoder,packet:[u8],mut pcm:[i32]) -> Option<u64> {
     let x=Vec.filled(std.num.min(pcm.len(),23040),0.0f32)
     let n=d.decode_float(packet,mut x)?
-    for i in 0..n*d.celt.chans {pcm[i]=opus_to_i24(x[i])}
+    opus_convert24(x[..n*d.celt.chans],mut pcm[..n*d.celt.chans])
     .Some(n)
 }
 
@@ -218,7 +218,7 @@ pub fn OpusQext96Decoder.conceal16(mut d:OpusQext96Decoder,samples:u64,mut pcm:[
 pub fn OpusQext96Decoder.conceal24(mut d:OpusQext96Decoder,samples:u64,mut pcm:[i32]) -> u64 {
     let x=Vec.filled(std.num.min(pcm.len(),23040),0.0f32)
     let n=d.conceal_float(samples,mut x)
-    for i in 0..n*d.celt.chans {pcm[i]=opus_to_i24(x[i])}
+    opus_convert24(x[..n*d.celt.chans],mut pcm[..n*d.celt.chans])
     n
 }
 

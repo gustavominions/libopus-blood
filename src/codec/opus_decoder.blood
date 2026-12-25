@@ -770,9 +770,33 @@ priv fn opus_to_i24x8(x:simd<f32,8>)->[i32;8] {
 
 
 @overflow(wrap)
-priv fn opus_write_pcm24(d: OpusDecoder, k: OpusScratch, n: u64, mut pcm: [i32]) {
-    for i in 0..n {
-        pcm[i * d.channels] = opus_to_i24(k.pcm0[i])
-        if d.channels == 2 { pcm[2 * i + 1] = opus_to_i24(k.pcm1[i]) }
+priv fn opus_convert24(x:[f32],mut pcm:[i32]) {
+    let i=0u64
+    while i+8<=x.len() {
+        let v=opus_to_i24x8(std.simd.f32x8.load_slice(x,i))
+        std.simd.i32x8.store_slice(std.simd.i32x8.from_array(v),mut pcm,i)
+        i+=8
+    }
+    while i<x.len() {pcm[i]=opus_to_i24(x[i]);i+=1}
+}
+
+@overflow(wrap)
+priv fn opus_write_pcm24(d:OpusDecoder,k:OpusScratch,n:u64,mut pcm:[i32]) {
+    if d.channels==1 {
+        opus_convert24(k.pcm0[..n],mut pcm[..n])
+        return
+    }
+    let i=0u64
+    while i+8<=n {
+        let a=opus_to_i24x8(std.simd.f32x8.load_slice(k.pcm0,i))
+        let b=opus_to_i24x8(std.simd.f32x8.load_slice(k.pcm1,i))
+        std.simd.i32x8.store_slice(std.simd.i32x8.from_array([a[0],b[0],a[1],b[1],a[2],b[2],a[3],b[3]]),mut pcm,2*i)
+        std.simd.i32x8.store_slice(std.simd.i32x8.from_array([a[4],b[4],a[5],b[5],a[6],b[6],a[7],b[7]]),mut pcm,2*i+8)
+        i+=8
+    }
+    while i<n {
+        pcm[2*i]=opus_to_i24(k.pcm0[i])
+        pcm[2*i+1]=opus_to_i24(k.pcm1[i])
+        i+=1
     }
 }

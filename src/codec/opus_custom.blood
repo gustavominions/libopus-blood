@@ -315,12 +315,12 @@ pub fn OpusCustomDecoder.conceal(mut d: OpusCustomDecoder, samples: u64, mut pcm
 pub fn OpusCustomDecoder.decode16(mut d: OpusCustomDecoder, packet: [u8], mut pcm: [i16]) -> Option<u64> {
     let x = [0.0f32;3840]
     let n = d.decode(packet,mut x[..std.num.min(3840,pcm.len())])?
-    for i in 0..n*d.mode.channels { pcm[i] = opus_to_i16(x[i]).to_i16() }
+    for i in 0..n*d.mode.channels {pcm[i]=opus_to_i16(x[i]).to_i16()}
     .Some(n)
 }
 pub fn OpusCustomDecoder.decode24(mut d: OpusCustomDecoder, packet: [u8], mut pcm: [i32]) -> Option<u64> {
     let x = [0.0f32;3840]
     let n = d.decode(packet,mut x[..std.num.min(3840,pcm.len())])?
-    for i in 0..n*d.mode.channels { pcm[i] = opus_to_i24(x[i]) }
+    opus_convert24(x[..n*d.mode.channels],mut pcm[..n*d.mode.channels])
     .Some(n)
 }

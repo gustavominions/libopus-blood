@@ -535,3 +535,31 @@ test "encoder scratch grows with frame size and reuses storage" {
     assert s.encode(mut k,pcm[..320],mut p) is .Some(_)
     assert k.input.len()==11520&&k.pcm16.len()>=320
 }
+
+test "fixed float input matches scalar quantization" {
+    let seed:u32=0x701d3f6b
+    for res24 in [false,true] {
+        let a=match if res24 {OpusFixedEncoder.new_res24(48000,2,.LowDelay)} else {OpusFixedEncoder.new(48000,2,.LowDelay)} {.Some(v)=>v,_=>{assert false;return}}
+        let b=match if res24 {OpusFixedEncoder.new_res24(48000,2,.LowDelay)} else {OpusFixedEncoder.new(48000,2,.LowDelay)} {.Some(v)=>v,_=>{assert false;return}}
+        let ka=OpusFixedEncScratch.new()
+        let kb=OpusFixedEncScratch.new()
+        let pcm=[0.0f32;1920]
+        let x=[0i16;1920]
+        let y=[0i32;1920]
+        let pa=[0u8;1276]
+        let pb=[0u8;1276]
+        for n in [120u64,240,480,960] {
+            for i in 0..2*n {
+                seed=celt_rand(seed)
+                pcm[i]=((seed>>8).to_i32()-8388608).to_f32()/8388608.0
+                if i%31==0 {pcm[i]*=3.0}
+                x[i]=opus_to_i16(pcm[i]).to_i16()
+                y[i]=opus_to_i24(pcm[i])
+            }
+            let m=match a.encode_float(mut ka,pcm[..2*n],mut pa) {.Some(v)=>v,_=>{assert false;return}}
+            let p=match if res24 {b.encode24(mut kb,y[..2*n],mut pb)} else {b.encode(mut kb,x[..2*n],mut pb)} {.Some(v)=>v,_=>{assert false;return}}
+            assert m==p&&a.final_range()==b.final_range()
+            for i in 0..m {assert pa[i]==pb[i]}
+        }
+    }
+}

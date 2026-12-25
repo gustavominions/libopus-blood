@@ -211,7 +211,7 @@ pub fn OpusCustomFixedEncoder.encode_float(mut e:OpusCustomFixedEncoder,pcm:[f32
     for v in pcm {if !v.is_finite() {return .None}}
     if res24 {
         let x=Vec.filled(pcm.len(),0i32)
-        for i in 0..pcm.len() {x[i]=opus_to_i24(pcm[i])}
+        opus_convert24(pcm,mut x)
         e.encode24(x,mut output)
     } else {
         let x=Vec.filled(pcm.len(),0i16)
