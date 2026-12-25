@@ -2,12 +2,8 @@
 namespace opus
 
 @inline
-@overflow(wrap)
-priv fn celt_log2(x: f32) -> f32 {
-    let bits = x.to_bits()
-    let whole = (bits >> 23).to_i32() - 127
-    let f = std.f32.from_bits(bits - (whole.to_u32() << 23)) - 1.5
-    1.0 + whole.to_f32() + (-0.41445418 + f * (0.95909232 + f * (-0.33951290 + f * 0.16541097)))
+priv fn celt_log2(x:f32) -> f32 {
+    (1.442695040888963387*x.to_f64().ln()).to_f32()
 }
 
 /// Amplitude of each band and its logarithm relative to the long-term mean.
