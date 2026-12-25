@@ -1,0 +1,47 @@
+#include <stdio.h>
+#include <stdlib.h>
+#include <stdint.h>
+#include <string.h>
+#include "opus_projection.h"
+
+static int unhex(const char *hex, unsigned char *bytes)
+{
+    int n=strlen(hex)/2;
+    for(int i=0;i<n;i++) { unsigned v; if(sscanf(hex+2*i,"%2x",&v)!=1) abort(); bytes[i]=v; }
+    return n;
+}
+
+int main(void)
+{
+    unsigned id, range;
+    int rate,ch,streams,coupled,err,count=0;
+    char hex[100001];
+    unsigned char bytes[50000], matrix[2888];
+    opus_int16 pcm[960*38];
+    while(scanf("%u %d %d %d %d %100000s",&id,&rate,&ch,&streams,&coupled,hex)==6) {
+        int n=unhex(hex,bytes), ns,nc, size,gain;
+        OpusProjectionEncoder *e=opus_projection_ambisonics_encoder_create(rate,ch,3,&ns,&nc,OPUS_APPLICATION_RESTRICTED_LOWDELAY,&err);
+        if(err||!e||ns!=streams||nc!=coupled) return 1;
+        if(opus_projection_encoder_ctl(e,OPUS_PROJECTION_GET_DEMIXING_MATRIX_SIZE(&size))||
+           opus_projection_encoder_ctl(e,OPUS_PROJECTION_GET_DEMIXING_MATRIX_GAIN(&gain))||
+           gain||size!=n||opus_projection_encoder_ctl(e,OPUS_PROJECTION_GET_DEMIXING_MATRIX(matrix,size))||
+           memcmp(matrix,bytes,n)) { fprintf(stderr,"matrix mismatch case %u\n",id); return 2; }
+        OpusProjectionDecoder *d=opus_projection_decoder_create(rate,ch,streams,coupled,matrix,n,&err);
+        if(err||!d) return 3;
+        for(int f=0;f<3;f++) {
+            if(scanf("%u %100000s",&range,hex)!=2)return 4;
+            int len=unhex(hex,bytes);
+            int duration=opus_projection_decode(d,bytes,len,pcm,rate/50,0);
+            opus_uint32 got;
+            if(opus_projection_decoder_ctl(d,OPUS_GET_FINAL_RANGE(&got))||duration!=rate/50||got!=range||len!=ch*80) {
+                fprintf(stderr,"case %u rate %d ch %d frame %d duration %d/%d range %u/%u len %d/%d\n",id,rate,ch,f,duration,rate/50,got,range,len,ch*80);
+                return 5;
+            }
+        }
+        count++;
+        opus_projection_encoder_destroy(e);
+        opus_projection_decoder_destroy(d);
+    }
+    printf("%d projection configurations, %d packets: native matrices, duration, range and CBR match\n",count,count*3);
+    return count!=50;
+}

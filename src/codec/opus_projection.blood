@@ -1,4 +1,188 @@
+// Copyright (c) 2017 Google Inc. Written by Andrew Allen. See LICENSE.PROJECTION.
 namespace opus
+
+pub struct OpusMappingMatrix {
+    rows: u64
+    cols: u64
+    data: Vec<i16>
+}
+
+@overflow(wrap)
+pub fn OpusMappingMatrix.from_bytes(rows: u64, cols: u64, data: [u8]) -> Option<OpusMappingMatrix> {
+    if rows == 0 || cols == 0 || rows > 255 || cols > 255 { return .None }
+    if rows * cols > 32502 || data.len() != 2 * rows * cols { return .None }
+    let values = Vec.with_capacity<i16>(rows * cols)
+    for i in 0..rows * cols {
+        values.push((data[2*i].to_u16() | (data[2*i+1].to_u16() << 8)).to_i16())
+    }
+    .Some(OpusMappingMatrix { rows, cols, data: values })
+}
+
+pub fn OpusMappingMatrix.new(rows: u64, cols: u64, data: [i16]) -> Option<OpusMappingMatrix> {
+    if rows == 0 || cols == 0 || rows > 255 || cols > 255 { return .None }
+    if rows * cols > 32502 || data.len() != rows * cols { return .None }
+    .Some(OpusMappingMatrix { rows, cols, data: data.to_vec() })
+}
+
+pub fn OpusMappingMatrix.rows(m: OpusMappingMatrix) -> u64 { m.rows }
+pub fn OpusMappingMatrix.columns(m: OpusMappingMatrix) -> u64 { m.cols }
+
+@overflow(wrap)
+pub fn OpusMappingMatrix.bytes(m: OpusMappingMatrix) -> Vec<u8> {
+    let out = Vec.with_capacity<u8>(m.data.len() * 2)
+    for v in m.data {
+        out.push(v.to_u8())
+        out.push((v.to_u16() >> 8).to_u8())
+    }
+    out
+}
+
+pub fn OpusMappingMatrix.transpose(m: OpusMappingMatrix) -> OpusMappingMatrix {
+    let data = Vec.filled(m.data.len(), 0i16)
+    for col in 0..m.cols {
+        for row in 0..m.rows { data[row*m.cols+col] = m.data[col*m.rows+row] }
+    }
+    OpusMappingMatrix { rows: m.cols, cols: m.rows, data }
+}
+
+pub struct OpusProjectionDecoder {
+    matrix: OpusMappingMatrix
+    decoder: OpusMultiDecoder
+}
+
+pub fn OpusProjectionDecoder.new(channels: u64) -> Option<OpusProjectionDecoder> {
+    let source = projection_matrix(channels)?
+    let dim = projection_dimension(channels)
+    let data = Vec.with_capacity<i16>(channels*channels)
+    for col in 0..channels {
+        for row in 0..channels { data.push(source[row*dim+col]) }
+    }
+    let matrix = OpusMappingMatrix.new(channels, channels, data)?
+    OpusProjectionDecoder.new_rate(48000, channels, (channels+1)/2, channels/2, matrix.bytes())
+}
+
+pub fn OpusProjectionDecoder.new_rate(rate: u64, channels: u64, streams: u64, coupled: u64, demixing: [u8]) -> Option<OpusProjectionDecoder> {
+    if channels == 0 || channels > 255 || streams == 0 || streams > 255 || coupled > streams { return .None }
+    if streams + coupled > 255 || channels > streams + coupled { return .None }
+    let matrix = OpusMappingMatrix.from_bytes(channels, streams + coupled, demixing)?
+    let mapping = Vec.with_capacity<u8>(channels)
+    for i in 0..channels { mapping.push(i.to_u8()) }
+    let decoder = OpusMultiDecoder.new_rate(rate, channels, streams, coupled, mapping)?
+    .Some(OpusProjectionDecoder { matrix, decoder })
+}
+
+pub fn OpusProjectionDecoder.reset(mut d: OpusProjectionDecoder) { d.decoder.reset() }
+pub fn OpusProjectionDecoder.sample_rate(d: OpusProjectionDecoder) -> u64 { d.decoder.sample_rate() }
+pub fn OpusProjectionDecoder.final_range(d: OpusProjectionDecoder) -> u32 { d.decoder.final_range() }
+pub fn OpusProjectionDecoder.bandwidth(d: OpusProjectionDecoder) -> OpusBandwidth { d.decoder.bandwidth() }
+pub fn OpusProjectionDecoder.last_packet_duration(d: OpusProjectionDecoder) -> u64 { d.decoder.last_packet_duration() }
+pub fn OpusProjectionDecoder.gain(d: OpusProjectionDecoder) -> i32 { d.decoder.gain() }
+pub fn OpusProjectionDecoder.set_gain(mut d: OpusProjectionDecoder, gain: i32) -> bool { d.decoder.set_gain(gain) }
+pub fn OpusProjectionDecoder.complexity(d: OpusProjectionDecoder) -> i32 { d.decoder.complexity() }
+pub fn OpusProjectionDecoder.set_complexity(mut d: OpusProjectionDecoder, value: i32) -> bool { d.decoder.set_complexity(value) }
+pub fn OpusProjectionDecoder.phase_inversion_disabled(d: OpusProjectionDecoder) -> bool { d.decoder.phase_inversion_disabled() }
+pub fn OpusProjectionDecoder.set_phase_inversion_disabled(mut d: OpusProjectionDecoder, disabled: bool) { d.decoder.set_phase_inversion_disabled(disabled) }
+
+pub fn OpusProjectionDecoder.decode(mut d: OpusProjectionDecoder, packet: [u8], mut pcm: [i16]) -> Option<u64> {
+    let n = opus_multi_run(mut d.decoder, packet, pcm.len() / d.matrix.rows, 0, true)?
+    project_write16(d, n, mut pcm)
+    .Some(n)
+}
+
+pub fn OpusProjectionDecoder.decode24(mut d: OpusProjectionDecoder, packet: [u8], mut pcm: [i32]) -> Option<u64> {
+    let n = opus_multi_run(mut d.decoder, packet, pcm.len() / d.matrix.rows, 0, false)?
+    project_write24(d, n, mut pcm)
+    .Some(n)
+}
+
+pub fn OpusProjectionDecoder.decode_float(mut d: OpusProjectionDecoder, packet: [u8], mut pcm: [f32]) -> Option<u64> {
+    let n = opus_multi_run(mut d.decoder, packet, pcm.len() / d.matrix.rows, 0, false)?
+    project_write_float(d, n, mut pcm)
+    .Some(n)
+}
+
+pub fn OpusProjectionDecoder.decode_fec(mut d: OpusProjectionDecoder, packet: [u8], samples: u64, mut pcm: [i16]) -> Option<u64> {
+    if samples == 0 || samples > pcm.len() / d.matrix.rows { return .None }
+    let n = opus_multi_run(mut d.decoder, packet, samples, samples, true)?
+    project_write16(d, n, mut pcm)
+    .Some(n)
+}
+
+pub fn OpusProjectionDecoder.decode_fec24(mut d: OpusProjectionDecoder, packet: [u8], samples: u64, mut pcm: [i32]) -> Option<u64> {
+    if samples == 0 || samples > pcm.len() / d.matrix.rows { return .None }
+    let n = opus_multi_run(mut d.decoder, packet, samples, samples, false)?
+    project_write24(d, n, mut pcm)
+    .Some(n)
+}
+
+pub fn OpusProjectionDecoder.decode_fec_float(mut d: OpusProjectionDecoder, packet: [u8], samples: u64, mut pcm: [f32]) -> Option<u64> {
+    if samples == 0 || samples > pcm.len() / d.matrix.rows { return .None }
+    let n = opus_multi_run(mut d.decoder, packet, samples, samples, false)?
+    project_write_float(d, n, mut pcm)
+    .Some(n)
+}
+
+pub fn OpusProjectionDecoder.conceal(mut d: OpusProjectionDecoder, samples: u64, mut pcm: [i16]) -> u64 {
+    let unit = 120 / d.decoder.downsample
+    match d.decode_fec([], samples / unit * unit, mut pcm) { .Some(n) => n, .None => 0 }
+}
+
+pub fn OpusProjectionDecoder.conceal24(mut d: OpusProjectionDecoder, samples: u64, mut pcm: [i32]) -> u64 {
+    let unit = 120 / d.decoder.downsample
+    match d.decode_fec24([], samples / unit * unit, mut pcm) { .Some(n) => n, .None => 0 }
+}
+
+pub fn OpusProjectionDecoder.conceal_float(mut d: OpusProjectionDecoder, samples: u64, mut pcm: [f32]) -> u64 {
+    let unit = 120 / d.decoder.downsample
+    match d.decode_fec_float([], samples / unit * unit, mut pcm) { .Some(n) => n, .None => 0 }
+}
+
+@overflow(wrap)
+priv fn project_write16(d: OpusProjectionDecoder, n: u64, mut pcm: [i16]) {
+    let rows = d.matrix.rows
+    for i in 0..rows*n { pcm[i] = 0i16 }
+    for col in 0..rows {
+        let coeff = d.matrix.data[col*rows..(col+1)*rows]
+        for i in 0..n {
+            let sample = opus_to_i16(opus_multi_sample(d.decoder, col, i))
+            for row in 0..rows {
+                let value = (sample*coeff[row].to_i32()+16384)>>15
+                let at = i*rows+row
+                pcm[at] = (pcm[at].to_i32()+value).to_i16()
+            }
+        }
+    }
+}
+
+@overflow(wrap)
+priv fn project_write24(d: OpusProjectionDecoder, n: u64, mut pcm: [i32]) {
+    let rows = d.matrix.rows
+    for i in 0..rows*n { pcm[i] = 0i32 }
+    for col in 0..rows {
+        let coeff = d.matrix.data[col*rows..(col+1)*rows]
+        for i in 0..n {
+            let sample = opus_to_i24(opus_multi_sample(d.decoder, col, i)).to_i64()
+            for row in 0..rows {
+                pcm[i*rows+row] += ((sample*coeff[row].to_i64()+16384)>>15).to_i32()
+            }
+        }
+    }
+}
+
+@overflow(wrap)
+priv fn project_write_float(d: OpusProjectionDecoder, n: u64, mut pcm: [f32]) {
+    let rows = d.matrix.rows
+    for i in 0..rows*n { pcm[i] = 0.0 }
+    for col in 0..rows {
+        let coeff = d.matrix.data[col*rows..(col+1)*rows]
+        for i in 0..n {
+            let sample = opus_multi_sample(d.decoder, col, i)
+            for row in 0..rows {
+                pcm[i*rows+row] += (coeff[row].to_f32()*(1.0/32768.0))*sample
+            }
+        }
+    }
+}
 
 priv const PROJECTION_1: [i16; 36] = [
     16384, 16384, 16384, 16384, 0, 0, 0, 0, 23170, -23170, 0, 0,
@@ -245,13 +429,6 @@ pub struct OpusProjectionEncoder {
     multistream: OpusMultiEncoder
 }
 
-pub struct OpusProjectionDecoder {
-    channels: u64
-    dimension: u64
-    matrix: Vec<i16>
-    multistream: OpusMultiDecoder
-}
-
 pub fn OpusProjectionEncoder.new(rate: u64, channels: u64, application: OpusApplication) -> Option<OpusProjectionEncoder> {
     let matrix = projection_matrix(channels)?
     let mapping = Vec.new<u8>()
@@ -260,44 +437,54 @@ pub fn OpusProjectionEncoder.new(rate: u64, channels: u64, application: OpusAppl
     .Some(OpusProjectionEncoder { channels, dimension: projection_dimension(channels), matrix, multistream: multi })
 }
 
-pub fn OpusProjectionDecoder.new(channels: u64) -> Option<OpusProjectionDecoder> {
-    let matrix = projection_matrix(channels)?
-    let mapping = Vec.new<u8>()
-    for i in 0..channels { mapping.push(i.to_u8()) }
-    let multi = OpusMultiDecoder.new(channels, (channels + 1) / 2, channels / 2, mapping)?
-    .Some(OpusProjectionDecoder { channels, dimension: projection_dimension(channels), matrix, multistream: multi })
-}
+pub fn OpusProjectionEncoder.streams(e: OpusProjectionEncoder) -> u64 { e.multistream.streams }
+pub fn OpusProjectionEncoder.coupled_streams(e: OpusProjectionEncoder) -> u64 { e.multistream.coupled }
+pub fn OpusProjectionEncoder.sample_rate(e: OpusProjectionEncoder) -> u64 { e.multistream.sample_rate() }
+pub fn OpusProjectionEncoder.final_range(e: OpusProjectionEncoder) -> u32 { e.multistream.final_range() }
+pub fn OpusProjectionEncoder.bitrate(e: OpusProjectionEncoder) -> i32 { e.multistream.bitrate() }
+pub fn OpusProjectionEncoder.set_bitrate(mut e: OpusProjectionEncoder, rate: i32) -> bool { e.multistream.set_bitrate(rate) }
+pub fn OpusProjectionEncoder.configure_checked(mut e: OpusProjectionEncoder, config: OpusConfig) -> bool { e.multistream.configure_checked(config) }
+pub fn OpusProjectionEncoder.reset(mut e: OpusProjectionEncoder) { e.multistream.reset() }
 
 @overflow(wrap)
-pub fn OpusProjectionEncoder.encode(mut e: OpusProjectionEncoder, pcm: [i16]) -> Option<Vec<u8>> {
-    if pcm.len() == 0 || pcm.len() % e.channels != 0 { return .None }
-    let samples = pcm.len() / e.channels
-    let mixed = Vec.filled(pcm.len(), 0i16)
-    for i in 0..samples {
+pub fn OpusProjectionEncoder.demixing_matrix(e: OpusProjectionEncoder) -> Vec<u8> {
+    let out = Vec.with_capacity<u8>(2*e.channels*e.channels)
+    for col in 0..e.channels {
         for row in 0..e.channels {
-            let sum: i64 = 0
-            for col in 0..e.channels { sum += e.matrix[col * e.dimension + row].to_i64() * pcm[i * e.channels + col].to_i64() }
-            let value = (sum + if sum >= 0 { 16384 } else { -16384 }) / 32768
-            mixed[i * e.channels + row] = if value < -32768 { -32768 } else if value > 32767 { 32767 } else { value.to_i16() }
+            let v = e.matrix[row*e.dimension+col].to_u16()
+            out.push((v & 255).to_u8())
+            out.push((v >> 8).to_u8())
         }
     }
-    e.multistream.encode(mixed)
+    out
+}
+
+pub fn OpusProjectionEncoder.encode(mut e: OpusProjectionEncoder, pcm: [i16]) -> Option<Vec<u8>> {
+    multi_encode(mut e.multistream, pcm, [], [], pcm.len(), e.matrix, e.dimension)
+}
+
+pub fn OpusProjectionEncoder.encode_float(mut e: OpusProjectionEncoder, pcm: [f32]) -> Option<Vec<u8>> {
+    multi_encode(mut e.multistream, [], pcm, [], pcm.len(), e.matrix, e.dimension)
+}
+
+pub fn OpusProjectionEncoder.encode24(mut e: OpusProjectionEncoder, pcm: [i32]) -> Option<Vec<u8>> {
+    multi_encode(mut e.multistream, [], [], pcm, pcm.len(), e.matrix, e.dimension)
 }
 
 @overflow(wrap)
-pub fn OpusProjectionDecoder.decode(mut d: OpusProjectionDecoder, packet: [u8], mut pcm: [i16]) -> Option<u64> {
-    if pcm.len() % d.channels != 0 { return .None }
-    let coded = Vec.filled(pcm.len(), 0i16)
-    let samples = d.multistream.decode(packet, mut coded)?
-    for i in 0..samples {
-        for row in 0..d.channels {
-            let sum: i64 = 0
-            for col in 0..d.channels { sum += d.matrix[row * d.dimension + col].to_i64() * coded[i * d.channels + col].to_i64() }
-            let value = (sum + if sum >= 0 { 16384 } else { -16384 }) / 32768
-            pcm[i * d.channels + row] = if value < -32768 { -32768 } else if value > 32767 { 32767 } else { value.to_i16() }
-        }
+priv fn project_input(matrix: [i16], dim: u64, row: u64, channels: u64, i: u64, pcm16: [i16], pcmf: [f32], pcm24: [i32]) -> f32 {
+    if pcm24.len() != 0 {
+        let sum: f64 = 0.0
+        for col in 0..channels { sum += matrix[col*dim+row].to_f64()*pcm24[i*channels+col].to_f64() }
+        return (sum*(1.0/274877906944.0)).to_f32()
     }
-    .Some(samples)
+    let sum: f32 = 0.0
+    if pcm16.len() != 0 {
+        for col in 0..channels { sum += matrix[col*dim+row].to_f32()*pcm16[i*channels+col].to_f32() }
+        return sum*(1.0/1073741824.0)
+    }
+    for col in 0..channels { sum += matrix[col*dim+row].to_f32()*pcmf[i*channels+col] }
+    sum*(1.0/32768.0)
 }
 
 fn projection_dimension(channels: u64) -> u64 {
@@ -324,3 +511,4 @@ fn projection_matrix(channels: u64) -> Option<Vec<i16>> {
     }
     .Some(out)
 }
+

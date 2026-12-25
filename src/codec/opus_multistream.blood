@@ -137,15 +137,15 @@ pub fn OpusMultiEncoder.set_frame_duration(mut e: OpusMultiEncoder, units: u64) 
 }
 
 pub fn OpusMultiEncoder.encode(mut e: OpusMultiEncoder, pcm: [i16]) -> Option<Vec<u8>> {
-    multi_encode(mut e, pcm, [], [], pcm.len())
+    multi_encode(mut e, pcm, [], [], pcm.len(), [], 0)
 }
 
 pub fn OpusMultiEncoder.encode_float(mut e: OpusMultiEncoder, pcm: [f32]) -> Option<Vec<u8>> {
-    multi_encode(mut e, [], pcm, [], pcm.len())
+    multi_encode(mut e, [], pcm, [], pcm.len(), [], 0)
 }
 
 pub fn OpusMultiEncoder.encode24(mut e: OpusMultiEncoder, pcm: [i32]) -> Option<Vec<u8>> {
-    multi_encode(mut e, [], [], pcm, pcm.len())
+    multi_encode(mut e, [], [], pcm, pcm.len(), [], 0)
 }
 
 @overflow(wrap)
@@ -170,7 +170,7 @@ priv fn multi_alloc_rates(mut e: OpusMultiEncoder, samples: u64) -> i32 {
 }
 
 @overflow(wrap)
-priv fn multi_encode(mut e: OpusMultiEncoder, pcm16: [i16], pcmf: [f32], pcm24: [i32], length: u64) -> Option<Vec<u8>> {
+priv fn multi_encode(mut e: OpusMultiEncoder, pcm16: [i16], pcmf: [f32], pcm24: [i32], length: u64, projection: [i16], dimension: u64) -> Option<Vec<u8>> {
     if length == 0 || length % e.channels != 0 { return .None }
     let coded = e.encoders[0].channels
     let samples = enc_frame_size(e.encoders[0], length / e.channels * coded, OPUS_MAX_PACKET)?
@@ -196,7 +196,9 @@ priv fn multi_encode(mut e: OpusMultiEncoder, pcm16: [i16], pcmf: [f32], pcm24: 
             let source = e.sources[first + channel]
             for i in 0..samples {
                 let at = i * e.channels + source
-                e.scratch[stream].input[i * coded + channel] = if pcm16.len() != 0 {
+                e.scratch[stream].input[i * coded + channel] = if dimension != 0 {
+                    project_input(projection, dimension, source, e.channels, i, pcm16, pcmf, pcm24)
+                } else if pcm16.len() != 0 {
                     pcm16[at].to_f32() * (1.0 / 32768.0)
                 } else if pcm24.len() != 0 {
                     pcm24[at].to_f32() * (1.0 / 8388608.0)
