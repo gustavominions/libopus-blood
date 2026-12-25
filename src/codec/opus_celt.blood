@@ -29,8 +29,8 @@ struct CeltDecoder {
     log1: [f32; 42] = [-28.0; 42]
     log2: [f32; 42] = [-28.0; 42]
     floor: [f32; 42] = [0.0; 42]
-    neural:Option<CeltNeuralPlc>=.None
-    neural_model:Option<LpcnetPlcModel>=.None
+    neural:Vec<CeltNeuralPlc>=Vec.new<CeltNeuralPlc>()
+    neural_model:Vec<LpcnetPlcModel>=Vec.new<LpcnetPlcModel>()
     neural_complexity:i32=0
     plc_duration:i32=0
 }
@@ -51,7 +51,7 @@ pub fn CeltDecoder.reset(mut s: CeltDecoder) {
     s.rng = 0
     s.lost = 0
     s.plc_duration=0
-    if s.neural is .Some(original) {let v=original;v.last=false;v.fill=0;s.neural=.Some(v)}
+    if !s.neural.is_empty() {s.neural[0].last=false;s.neural[0].fill=0}
     s.plc_noise = true
     s.plc_pitch = 0
     s.plc_decay = [0.0; 2]
@@ -231,7 +231,7 @@ pub fn CeltDecoder.frame_ext(mut s:CeltDecoder,mut k:CeltScratch,mut r:OpusRange
     celt_output(mut s, mut out0, mut out1, n)
     s.lost = 0
     s.plc_duration=0
-    if s.neural is .Some(original) {let v=original;v.last=false;v.state.blend=false;s.neural=.Some(v)}
+    if !s.neural.is_empty() {s.neural[0].last=false;s.neural[0].state.blend=false}
     s.fold = false
     r.tell() <= total&&(!q.enabled||q.r.tell()<=(payload.len()*8).to_i32())
 }

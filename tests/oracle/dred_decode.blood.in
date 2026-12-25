@@ -47,7 +47,7 @@ pub fn main() -> u8 needs {std.sys.Stdio,std.sys.Fs} fails {std.sys.IoError} {
             for v in f.features {h=(h^v.to_bits().to_u64())*1099511628211}
             if h!=fh {std.sys.Stdio.write_out(std.bytes.of_str("feature mismatch $trial $h $fh\n"))?;return 12}
             if d.decode_dred(mut k,f,offset,n,mut pcm)!=.Some(n) {return 7}
-            if d.celt.neural is .Some(v) {if v.last {used+=1}}
+            if !d.celt.neural.is_empty()&&d.celt.neural[0].last {used+=1}
         } else if op==1 {
             if d.conceal(mut k,n,mut pcm)!=n {return 8}
         } else {
@@ -78,5 +78,8 @@ pub fn main() -> u8 needs {std.sys.Stdio,std.sys.Fs} fails {std.sys.IoError} {
     std.sys.Stdio.write_out(std.bytes.of_str("dred neural calls $used\n"))?
     if used<250||counts[2]!=280||counts[1]!=280||counts[0]!=1360 {return 11}
     if max[0]!=0||max[1]!=0||max[2]!=0 {return 13}
+    d.reset()
+    if d.celt.neural.len()!=1||d.celt.neural_model.is_empty() {return 14}
+    if d.celt.neural[0].last||d.celt.neural[0].fill!=0||d.celt.neural[0].preemph!=0.0||d.celt.neural[0].state.fill_pos!=0 {return 15}
     0
 }

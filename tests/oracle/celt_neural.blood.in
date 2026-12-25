@@ -17,7 +17,7 @@ pub fn main() -> u8 needs {std.sys.Stdio,std.sys.Fs} fails {std.sys.IoError} {
                 if !s.state.fec_add(.Some(fec)) {return 3}
             }
         }
-        celt_neural_prepare(st,mut s)
+        celt_neural_prepare(st.mem,st.chans,mut s)
         let h:u64=14695981039346656037
         for v in s.state.pcm {h=(h^v.to_bits().to_u64())*1099511628211}
         h=(h^s.preemph.to_bits().to_u64())*1099511628211

@@ -19,9 +19,9 @@ priv const PLC_SINC:[f32;49]=[
     4.2931e-05
 ]
 
-priv fn celt_neural_prepare(s:CeltDecoder,mut v:CeltNeuralPlc) {
+priv fn celt_neural_prepare(mem:[f32],chans:u64,mut v:CeltNeuralPlc) {
     let buf=[0.0f32;2048]
-    for i in 0..2048u64 {buf[i]=if s.chans==1 {s.mem[i]} else {0.5*(s.mem[i]+s.mem[CELT_MEM+i])}}
+    for i in 0..2048u64 {buf[i]=if chans==1 {mem[i]} else {0.5*(mem[i]+mem[CELT_MEM+i])}}
     for i in 1..2048u64 {buf[i]+=0.85*buf[i-1]}
     v.preemph=buf[2047]
     let pcm=[0i16;640]
@@ -92,8 +92,10 @@ priv fn celt_neural_synth(mut mem0:[f32],chans:u64,mut v:CeltNeuralPlc,model:Lpc
 pub fn OpusDecoder.load_plc_model(mut d:OpusDecoder,w:NeuralWeights) -> bool {
     if d.scale==2 {return false}
     if LpcnetPlcModel.new(w) is .Some(m) {
-        d.celt.neural_model=.Some(m)
-        d.celt.neural=.Some(CeltNeuralPlc {})
+        d.celt.neural_model.clear()
+        d.celt.neural_model.push(m)
+        d.celt.neural.clear()
+        d.celt.neural.push(CeltNeuralPlc {})
         d.celt.neural_complexity=d.complexity
         return true
     }
@@ -101,11 +103,7 @@ pub fn OpusDecoder.load_plc_model(mut d:OpusDecoder,w:NeuralWeights) -> bool {
 }
 
 priv fn opus_neural_clear(mut d:OpusDecoder) {
-    if d.celt.neural is .Some(original) {
-        let v=original
-        v.state.fec_clear()
-        d.celt.neural=.Some(v)
-    }
+    if !d.celt.neural.is_empty() {d.celt.neural[0].state.fec_clear()}
 }
 
 pub struct DredFeatures {
@@ -133,8 +131,8 @@ pub fn DredFeatures.end(f:DredFeatures,rate:u64) -> u64 {
 
 priv fn opus_dred_queue(mut d:OpusDecoder,f:DredFeatures,offset:i32,samples:u64) -> bool {
     if f.count>104||f.features.len()!=20*f.count||f.offset < -8191||f.offset>64 {return false}
-    if d.celt.neural is .Some(original) {
-        let v=original
+    if !d.celt.neural.is_empty() {
+        let v=d.celt.neural[0].clone()
         v.state.fec_clear()
         let init:i32=if v.state.blend {0} else {2}
         let f10=(d.rate/100).to_i32()
@@ -149,7 +147,7 @@ priv fn opus_dred_queue(mut d:OpusDecoder,f:DredFeatures,offset:i32,samples:u64)
                 } else if !v.state.fec_add(.None) {return false}
             }
         }
-        d.celt.neural=.Some(v)
+        d.celt.neural[0]=v
         return true
     }
     false

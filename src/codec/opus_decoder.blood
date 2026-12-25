@@ -95,8 +95,8 @@ pub fn OpusDecoder.reset(mut d: OpusDecoder) {
     let ignore_extensions=d.ignore_extensions
     let inversion = d.celt.no_inversion
     let pitch = d.silk_pitch
-    let neural=d.celt.neural
-    let model=d.celt.neural_model.clone()
+    let neural=move d.celt.neural
+    let model=move d.celt.neural_model
     let lace=move d.silk.lace
     let nolace=move d.silk.nolace
     let bwe=move d.silk.bwe
@@ -115,10 +115,12 @@ pub fn OpusDecoder.reset(mut d: OpusDecoder) {
     d.silk_pitch = pitch
     d.celt.neural_complexity=complexity
     d.celt.neural_model=model
-    if neural is .Some(original) {
-        let v=original
-        v.state.reset();v.fill=0;v.last=false;v.preemph=0.0
-        d.celt.neural=.Some(v)
+    d.celt.neural=move neural
+    if !d.celt.neural.is_empty() {
+        d.celt.neural[0].state.reset()
+        d.celt.neural[0].fill=0
+        d.celt.neural[0].last=false
+        d.celt.neural[0].preemph=0.0
     }
 }
 

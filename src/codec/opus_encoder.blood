@@ -87,7 +87,7 @@ pub struct OpusEncoder {
     celt: CeltEncoder
     celt96: Vec<CeltMode>
     analysis: InfoState = InfoState {}
-    dred_model:Option<DredStreamModel>=.None
+    dred_model:Vec<DredStreamModel>=Vec.new<DredStreamModel>()
     dred_state:Vec<DredStreamState>=Vec.new<DredStreamState>()
     dred_duration:u64=0
     s: OpusEncState
@@ -299,7 +299,8 @@ pub fn OpusEncoder.in_dtx(e: OpusEncoder) -> bool {
 
 pub fn OpusEncoder.load_dred_model(mut e:OpusEncoder,w:NeuralWeights) -> bool {
     if DredStreamModel.new(w) is .Some(m) {
-        e.dred_model=.Some(m)
+        e.dred_model.clear()
+        e.dred_model.push(m)
         e.dred_state.clear()
         if DredStreamState.new(e.rate,e.channels) is .Some(s) {e.dred_state.push(s)}
         return true
@@ -750,7 +751,7 @@ priv fn enc_packet(mut e: OpusEncoder, mut k: OpusEncScratch, n: u64, depth: i32
     }
     e.s.dred_bitrate=0
     e.s.dred_chunks=0
-    if e.dred_duration>0&&e.dred_model is .Some(_) {
+    if e.dred_duration>0&&!e.dred_model.is_empty() {
         let (bps,q,chunks)=dred_rate(e.s.bitrate,c.loss,c.fec||c.fec_music,e.dred_duration,rate,size)
         e.s.dred_bitrate=bps
         e.s.dred_chunks=chunks
@@ -855,7 +856,7 @@ priv fn enc_packet(mut e: OpusEncoder, mut k: OpusEncScratch, n: u64, depth: i32
     let at: u64 = 0
     let packed:u64=0
     let quiet: i32 = 0
-    let combined=e.qext&&e.dred_duration>0&&e.dred_model is .Some(_)
+    let combined=e.qext&&e.dred_duration>0&&!e.dred_model.is_empty()
     let dred_payload=Vec.new<u8>()
     let dred_frame:u64=0
     let dred_room:u64=0
@@ -881,7 +882,7 @@ priv fn enc_packet(mut e: OpusEncoder, mut k: OpusEncScratch, n: u64, depth: i32
         let frame_limit=j.limit
         if e.qext {j.limit=fix_min(j.limit,if e.s.mode==.Celt {3826} else {1276})}
         if combined {j.dred_bytes=e.s.dred_bitrate*6/(6*rate/part)/8}
-        else if e.dred_duration>0&&e.dred_model is .Some(_) {
+        else if e.dred_duration>0&&!e.dred_model.is_empty() {
             j.limit=fix_min(j.limit,fix_max(1,(sum-job.dred_bytes)/count))
             if i==quiet {j.limit=fix_min(1276,j.limit+job.dred_bytes)}
             j.limit=fix_min(j.limit,fix_max(2,sum-at.to_i32()-dred_room.to_i32()-i))
@@ -1149,9 +1150,9 @@ priv fn enc_frame(
     }
 
     if e.dred_duration>0 {
-        if e.dred_model is .Some(m) {
+        if !e.dred_model.is_empty() {
             if !e.dred_state.is_empty() {
-                let _=dred_stream_update(mut e.dred_state[0],m,k.pcm[new..end],ahead,active.to_u8())
+                let _=dred_stream_update(mut e.dred_state[0],e.dred_model[0],k.pcm[new..end],ahead,active.to_u8())
             }
         }
     }
@@ -1239,7 +1240,7 @@ priv fn enc_frame(
         used = (k.range.tell() + 7) >> 3
         k.range.finish()
     } else {
-        if e.dred_duration>0&&e.dred_model is .Some(_) {
+        if e.dred_duration>0&&!e.dred_model.is_empty() {
             used=fix_min(used,fix_max((k.range.tell()+7)/8+5,used-j.dred_bytes*3/4))
         }
         k.range.shrink(used.to_u64())
@@ -1263,7 +1264,7 @@ priv fn enc_frame(
         if vbr {
             e.celt.bitrate = if hybrid { e.s.bitrate - e.control.bitrate } else { e.s.bitrate }
             e.celt.constrained = !hybrid && e.config.constrained
-        } else if e.dred_duration>0&&e.dred_model is .Some(_) {
+        } else if e.dred_duration>0&&!e.dred_model.is_empty() {
             e.celt.vbr=true
             e.celt.constrained=false
             e.celt.bitrate=if hybrid {fix_max(501,e.s.bitrate-e.control.bitrate)} else {e.s.bitrate}

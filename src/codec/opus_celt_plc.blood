@@ -115,15 +115,13 @@ priv fn celt_conceal(mut s: CeltDecoder, mut k: CeltScratch, n: u64, lm: u64, st
     let neural=false
     let dred=false
     let last_neural=false
-    if start==0&&s.neural is .Some(original) {
-        let v=original
-        last_neural=v.last
-        dred=v.state.fill_pos>v.state.read_pos
+    if start==0&&!s.neural.is_empty() {
+        last_neural=s.neural[0].last
+        dred=s.neural[0].state.fill_pos>s.neural[0].state.read_pos
         neural=dred||(s.neural_complexity>=5&&s.plc_duration<80&&!s.plc_noise)
-        if neural&&!v.last {celt_neural_prepare(s,mut v)}
-        s.neural=.Some(v)
+        if neural&&!last_neural {celt_neural_prepare(s.mem,s.chans,mut s.neural[0])}
     }
-    let duration=if s.neural is .Some(_) {s.plc_duration} else {s.lost}
+    let duration=if !s.neural.is_empty() {s.plc_duration} else {s.lost}
     if !neural&&(duration >= 40 || start != 0 || s.plc_noise) {
         for c in 0..s.chans { s.mem.copy_within(c * CELT_MEM, c * CELT_MEM + n, CELT_MEM - n) }
         if s.fold { celt_fold(mut s, n) }
@@ -161,11 +159,9 @@ priv fn celt_conceal(mut s: CeltDecoder, mut k: CeltScratch, n: u64, lm: u64, st
         let fade:f32=if !fresh&&duration.to_u64()*120>=s.plc_pitch {0.8} else {1.0}
         for c in 0..s.chans {plc_repeat(mut s,mut k.w,c,n,fade,fresh)}
         if neural {
-            if s.neural is .Some(original) {
-                let v=original
-                if s.neural_model is .Some(m) {neural=celt_neural_synth(mut s.mem,s.chans,mut v,m,n)} else {neural=false}
-                v.last=neural
-                s.neural=.Some(v)
+            if !s.neural.is_empty() {
+                if !s.neural_model.is_empty() {neural=celt_neural_synth(mut s.mem,s.chans,mut s.neural[0],s.neural_model[0],n)} else {neural=false}
+                s.neural[0].last=neural
             }
         }
         s.fold = true
@@ -174,7 +170,7 @@ priv fn celt_conceal(mut s: CeltDecoder, mut k: CeltScratch, n: u64, lm: u64, st
     s.lost = fix_min(10000, s.lost + (1i32 << lm.to_i32()))
     s.plc_duration=fix_min(10000,s.plc_duration+(1i32<<lm.to_i32()))
     if !neural {
-        if s.neural is .Some(original) {let v=original;v.last=false;s.neural=.Some(v)}
+        if !s.neural.is_empty() {s.neural[0].last=false}
     }
     if neural&&dred {s.plc_duration=0;s.plc_noise=false}
 }
