@@ -1,0 +1,165 @@
+// Copyright (c) 2007-2008 CSIRO; 2007-2009 Xiph.Org Foundation.
+// See LICENSE.CELT.
+namespace opus
+
+priv const CELT_FIX_SIG_SAT:i32=536870911
+
+priv struct CeltFixedSynthesisScratch {
+    mdct: CeltFixedMdctScratch = CeltFixedMdctScratch {}
+    freq: [i32;1024] = [0;1024]
+    freq2: [i32;1024] = [0;1024]
+    block: [i32;1024] = [0;1024]
+}
+
+@inline(always)
+priv fn celt_fixed_sig_sat(x:i32) -> i32 { fix_max(-CELT_FIX_SIG_SAT,fix_min(CELT_FIX_SIG_SAT,x)) }
+
+@overflow(wrap)
+priv fn celt_fixed_synthesis(mode:CeltMode,m:CeltFixedMdct,mut k:CeltFixedSynthesisScratch,x:[i32],log:[i32],
+    start:u64,end:u64,coded:u64,channels:u64,transient:bool,lm:u64,downsample:u64,silence:bool,
+    mut out0:[i32],mut out1:[i32]) -> bool {
+    if lm>mode.max_lm || coded<1 || coded>2 || channels<1 || channels>2 || downsample==0 { return false }
+    let n=mode.short<<lm
+    let stride=mode.bands.len()-1
+    if start>=end || end>mode.effective || x.len()<coded*n || log.len()<coded*stride { return false }
+    if out0.len()<n+mode.overlap/2 || (channels==2 && out1.len()<n+mode.overlap/2) { return false }
+    celt_fixed_denormalise(mode,x[..n],mut k.freq[..n],log[..stride],start,end,lm,downsample,silence)
+    if coded==2 {
+        celt_fixed_denormalise(mode,x[n..2*n],mut k.freq2[..n],log[stride..2*stride],start,end,lm,downsample,silence)
+        if channels==1 { for i in 0..n { k.freq[i]=(k.freq[i]>>1)+(k.freq2[i]>>1) } }
+    }
+    let blocks:u64=if transient { 1u64<<lm } else { 1 }
+    let width=n/blocks
+    let sub_lm:u64=if transient { 0 } else { lm }
+    for c in 0..channels {
+        for b in 0..blocks {
+            for i in 0..width { k.block[i]=if c==0 || coded==1 { k.freq[b+i*blocks] } else { k.freq2[b+i*blocks] } }
+            let at=b*width
+            let last=at+width+mode.overlap/2
+            if c==0 {
+                if !celt_fixed_mdct_backward(m,mut k.mdct,k.block[..width],sub_lm,mut out0[at..last]) { return false }
+            } else {
+                if !celt_fixed_mdct_backward(m,mut k.mdct,k.block[..width],sub_lm,mut out1[at..last]) { return false }
+            }
+        }
+    }
+    for i in 0..n {
+        out0[i]=celt_fixed_sig_sat(out0[i])
+        if channels==2 { out1[i]=celt_fixed_sig_sat(out1[i]) }
+    }
+    true
+}
+
+priv fn celt_fixed_preemph(rate:u64) -> [i32;4] {
+    if rate<12000 { [11469,-5898,1114,30118] }
+    else if rate<24000 { [19661,-5898,1812,18513] }
+    else if rate<40000 { [25559,-3277,3072,10923] }
+    else { [27853,0,4096,8192] }
+}
+
+@overflow(wrap)
+priv fn celt_fixed_preemphasis(rate:u64,pcm:[i16],mut out:[i32],stride:u64,upsample:u64,mem:i32) -> i32 {
+    let c=celt_fixed_preemph(rate)
+    let m=mem
+    for i in 0..out.len() {
+        let x=if i%upsample==0 { pcm[(i/upsample)*stride].to_i32()<<CELT_SIG_SHIFT } else { 0 }
+        if c[1]!=0 {
+            let t=celt_fix_mul16(c[2],x)<<3
+            out[i]=t+m
+            m=celt_fix_mul16(c[1],out[i])-celt_fix_mul16(c[0],t)
+        } else {
+            out[i]=x-m
+            m=celt_fix_mul16(c[0],x)
+        }
+    }
+    m
+}
+
+@inline(always)
+@overflow(wrap)
+priv fn celt_fixed_pcm16(x:i32) -> i16 {
+    fix_min(32767,fix_max(-32768,celt_fix_pshr(x,CELT_SIG_SHIFT))).to_i16()
+}
+
+@overflow(wrap)
+priv fn celt_fixed_deemphasis(rate:u64,x:[i32],mut pcm:[i16],stride:u64,downsample:u64,mem:i32,accum:bool) -> i32 {
+    let c=celt_fixed_preemph(rate)
+    let m=mem
+    for i in 0..x.len() {
+        let t=celt_fixed_sig_sat(x[i]+m)
+        m=celt_fix_mul16(c[0],t)
+        let y=t
+        if c[1]!=0 {
+            m-=celt_fix_mul16(c[1],x[i])
+            y=celt_fix_mul16(c[3],t)<<2
+        }
+        if i%downsample==0 {
+            let at=(i/downsample)*stride
+            let value=celt_fixed_pcm16(y)
+            pcm[at]=if accum { fix_min(32767,fix_max(-32768,pcm[at].to_i32()+value.to_i32())).to_i16() } else { value }
+        }
+    }
+    m
+}
+
+priv struct CeltFixedComb {
+    period:u64=15
+    gain:i32=0
+    tapset:u64=0
+}
+
+@overflow(wrap)
+priv fn celt_fixed_comb_gains(a:CeltFixedComb) -> [i32;3] {
+    let taps:[i32;9]=[10048,7112,4248,15200,8784,0,26208,3280,0]
+    let t=3*a.tapset
+    [celt_fix_p15(a.gain,taps[t]),celt_fix_p15(a.gain,taps[t+1]),celt_fix_p15(a.gain,taps[t+2])]
+}
+
+@overflow(wrap)
+priv fn celt_fixed_comb_tap(x:[i32],at:u64,t:u64,g:[i32;3]) -> i32 {
+    let p=at-t
+    celt_fix_mul16(g[0],x[p])+celt_fix_mul16(g[1],x[p-1]+x[p+1])+celt_fix_mul16(g[2],x[p-2]+x[p+2])
+}
+
+@overflow(wrap)
+priv fn celt_fixed_comb_fade(x:[i32],at:u64,t0:u64,t1:u64,g0:[i32;3],g1:[i32;3],w:i32) -> i32 {
+    let f=celt_fix_q15(w,w)
+    let a=[celt_fix_q15(32767-f,g0[0]),celt_fix_q15(32767-f,g0[1]),celt_fix_q15(32767-f,g0[2])]
+    let b=[celt_fix_q15(f,g1[0]),celt_fix_q15(f,g1[1]),celt_fix_q15(f,g1[2])]
+    celt_fixed_sig_sat(x[at]+celt_fixed_comb_tap(x,at,t0,a)+celt_fixed_comb_tap(x,at,t1,b)-3)
+}
+
+@overflow(wrap)
+priv fn celt_fixed_comb(mut x:[i32],at:u64,n:u64,a:CeltFixedComb,b:CeltFixedComb,window:[i16]) {
+    if a.gain==0 && b.gain==0 { return }
+    let t0=std.num.max(a.period,15)
+    let t1=std.num.max(b.period,15)
+    let g0=celt_fixed_comb_gains(a)
+    let g1=celt_fixed_comb_gains(b)
+    let fade=if t0==t1 && a.gain==b.gain && a.tapset==b.tapset { 0 } else { window.len() }
+    for i in 0..fade {
+        x[at+i]=celt_fixed_comb_fade(x,at+i,t0,t1,g0,g1,window[i].to_i32())
+    }
+    if b.gain!=0 {
+        for i in fade..n { x[at+i]=celt_fixed_sig_sat(x[at+i]+celt_fixed_comb_tap(x,at+i,t1,g1)-1) }
+    }
+}
+
+@overflow(wrap)
+priv fn celt_fixed_comb_copy(mut y:[i32],x:[i32],at:u64,n:u64,a:CeltFixedComb,b:CeltFixedComb,window:[i16]) {
+    if a.gain==0 && b.gain==0 {
+        for i in 0..n { y[i]=x[at+i] }
+        return
+    }
+    let t0=std.num.max(a.period,15)
+    let t1=std.num.max(b.period,15)
+    let g0=celt_fixed_comb_gains(a)
+    let g1=celt_fixed_comb_gains(b)
+    let fade=if t0==t1 && a.gain==b.gain && a.tapset==b.tapset { 0 } else { window.len() }
+    for i in 0..fade {
+        y[i]=celt_fixed_comb_fade(x,at+i,t0,t1,g0,g1,window[i].to_i32())
+    }
+    for i in fade..n {
+        y[i]=if b.gain==0 { x[at+i] } else { celt_fixed_sig_sat(x[at+i]+celt_fixed_comb_tap(x,at+i,t1,g1)-1) }
+    }
+}

@@ -1,0 +1,87 @@
+namespace opus
+
+@overflow(wrap)
+priv fn fixed_synthesis_digest(x:[i32],h0:u64) -> u64 {
+    let h=h0
+    for v in x { h=(h^v.to_u32().to_u64())*1099511628211 }
+    h
+}
+
+@overflow(wrap)
+pub fn main() -> u8 needs { std.sys.Stdio } fails { std.sys.IoError } {
+    for rate in [8000u64,16000,22050,32000,44100,48000,64000,96000] {
+        for frame in [80u64,120,160,240,320,480,720,960] {
+            if celt_mode_new(rate,frame) is .Some(mode) {
+                if celt_fixed_mdct_new(mode) is .Some(m) {
+                    let k=CeltFixedSynthesisScratch {}
+                    for lm in 0..mode.max_lm+1 {
+                        let n=mode.short<<lm
+                        let stride=mode.bands.len()-1
+                        for coded in 1..3u64 {
+                            for channels in 1..3u64 {
+                                for tr in 0..(if lm>0 { 2u64 } else { 1 }) {
+                                    for down in [1u64,2,3] {
+                                        if n%down!=0 { continue }
+                                        let x=[0i32;2048]
+                                        let log=[0i32;64]
+                                        let out0=[0i32;1536]
+                                        let out1=[0i32;1536]
+                                        let pcm=[0i16;2048]
+                                        let input=[0i16;2048]
+                                        let emph=[0i32;1024]
+                                        let history=[0i32;2048]
+                                        let copy=[0i32;1024]
+                                        let mem0:i32=0
+                                        let mem1:i32=0
+                                        let pre:i32=0
+                                        let seed:u32=0x783defad
+                                        let h:u64=14695981039346656037
+                                        for trial in 0..3u64 {
+                                            for i in 0..coded*n {
+                                                seed=celt_rand(seed)
+                                                x[i]=((seed&65535).to_i32()-32768)<<7
+                                            }
+                                            for i in 0..coded*stride {
+                                                seed=celt_rand(seed)
+                                                log[i]=((seed&65535).to_i32()-49000)<<11
+                                            }
+                                            for i in 0..channels*n/down {
+                                                seed=celt_rand(seed)
+                                                input[i]=(seed>>16).to_i16()
+                                                pcm[i]=input[i]
+                                            }
+                                            pre=celt_fixed_preemphasis(rate,input,mut emph[..n],channels,down,pre)
+                                            h=fixed_synthesis_digest(emph[..n],h)
+                                            h=fixed_synthesis_digest([pre],h)
+                                            if !celt_fixed_synthesis(mode,m,mut k,x,log,trial%2,mode.effective,coded,channels,tr!=0,lm,down,trial==2,mut out0,mut out1) { return 1 }
+                                            h=fixed_synthesis_digest(out0[..n+m.overlap/2],h)
+                                            if channels==2 { h=fixed_synthesis_digest(out1[..n+m.overlap/2],h) }
+                                            mem0=celt_fixed_deemphasis(rate,out0[..n],mut pcm,channels,down,mem0,trial==1)
+                                            if channels==2 { mem1=celt_fixed_deemphasis(rate,out1[..n],mut pcm[1..],channels,down,mem1,trial==1) }
+                                            for i in 0..channels*n/down { h=(h^pcm[i].to_i32().to_u32().to_u64())*1099511628211 }
+                                            h=fixed_synthesis_digest([mem0,mem1],h)
+                                            for i in 0..1024+n {
+                                                seed=celt_rand(seed)
+                                                history[i]=((seed&65535).to_i32()-32768)<<14
+                                            }
+                                            let a=CeltFixedComb {period:if trial==0 {0} else {17+2*down},gain:if trial==0 {0} else {(-1i32<<14)+(coded.to_i32()<<10)},tapset:coded-1}
+                                            let b=CeltFixedComb {period:if trial==1 {a.period} else {127+lm},gain:if trial==2 {0} else if trial==1 {a.gain} else {16384},tapset:if trial==1 {a.tapset} else {2}}
+                                            celt_fixed_comb_copy(mut copy[..n],history,1024,n,a,b,m.window)
+                                            h=fixed_synthesis_digest(copy[..n],h)
+                                            celt_fixed_comb(mut history,1024,n,a,b,m.window)
+                                            h=fixed_synthesis_digest(history[1024..1024+n],h)
+                                            out0.copy_within(0,n,m.overlap/2)
+                                            out1.copy_within(0,n,m.overlap/2)
+                                        }
+                                        std.sys.Stdio.write_out(std.bytes.of_str("$rate $frame $lm $coded $channels $tr $down $h\n"))?
+                                    }
+                                }
+                            }
+                        }
+                    }
+                } else { return 2 }
+            }
+        }
+    }
+    0
+}

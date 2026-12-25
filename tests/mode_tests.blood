@@ -158,3 +158,31 @@ test "fixed celt fft and mdct" {
         } else { assert false }
     } else { assert false }
 }
+
+test "fixed celt synthesis and filters" {
+    if celt_mode_new(48000,960) is .Some(mode) {
+        if celt_fixed_mdct_new(mode) is .Some(m) {
+            let k=CeltFixedSynthesisScratch {}
+            let spectrum=[0i32;960]
+            let log=[0i32;21]
+            let out0=[0i32;1024]
+            let out1=[0i32;1024]
+            let pcm=[0i16;1920]
+            spectrum[20]=16777216
+            assert celt_fixed_synthesis(mode,m,mut k,spectrum,log,0,mode.effective,1,2,false,3,1,false,mut out0,mut out1)
+            for i in 0..1020u64 { assert out0[i]==out1[i] }
+            let mem0=celt_fixed_deemphasis(mode.rate,out0[..960],mut pcm,2,1,0,false)
+            let mem1=celt_fixed_deemphasis(mode.rate,out1[..960],mut pcm[1..],2,1,0,false)
+            assert mem0==mem1
+            for i in 0..960u64 { assert pcm[2*i]==pcm[2*i+1] }
+            let history=[0i32;256]
+            let copy=[0i32;120]
+            history[15]=1<<26
+            let a=CeltFixedComb {}
+            let b=CeltFixedComb { period:15,gain:16384,tapset:1 }
+            celt_fixed_comb_copy(mut copy,history,64,120,a,b,m.window)
+            celt_fixed_comb(mut history,64,120,a,b,m.window)
+            assert copy[0]==history[64]
+        } else { assert false }
+    } else { assert false }
+}
