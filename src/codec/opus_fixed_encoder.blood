@@ -302,12 +302,16 @@ priv fn fixed_enc_packet(mut e: OpusFixedEncoder, mut k: OpusFixedEncScratch, n:
         e.silk=SilkEncoder {fixed:true}
         prefill = 1
     }
-    fixed_enc_choose_bandwidth(mut e, voice, equiv, frames * limit * 8)
+    fixed_enc_choose_bandwidth(mut e,voice,equiv,limit*8*(6*rate/size)/6)
     e.control.lbrr = enc_decide_fec(c, e.control.lbrr, e.s.mode, mut e.s.bandwidth, equiv)
     if e.s.mode == .Celt && e.s.bandwidth == 1 { e.s.bandwidth = 2 }
     if e.lfe { e.s.bandwidth = 0 }
     if e.s.mode == .Silk && e.s.bandwidth > 2 { e.s.mode = .Hybrid }
     if e.s.mode == .Hybrid && e.s.bandwidth <= 2 { e.s.mode = .Silk }
+    if e.s.mode==.Hybrid {
+        let silk_rate=enc_hybrid_rate(e.s.bitrate,e.s.bandwidth,rate==50*size,c.vbr,e.control.lbrr,e.s.stream_channels)
+        if e.s.bitrate-silk_rate<=500 {e.s.mode=.Silk;e.s.bandwidth=2}
+    }
 
     let job = OpusEncJob { limit: fix_min(limit, 1276), redundancy, celt_to_silk, prefill, equiv, to_celt, silent }
     let fiftieth = rate / 50
@@ -555,7 +559,7 @@ priv fn fixed_enc_frame(
     if e.s.mode != .Hybrid || e.s.stream_channels == 1 {
         e.control.width = if j.equiv > 32000 { 16384 } else if j.equiv < 16000 { 0 } else { 16384 - 2048 * (32000 - j.equiv) / (j.equiv - 14000) }
     }
-    if chans == 2 && (e.s.stereo_width < 16384 || e.control.width < 16384) {
+    if !e.celt.has_mask && chans == 2 && (e.s.stereo_width < 16384 || e.control.width < 16384) {
         fixed_enc_stereo_fade(mut k.pcm[..n*2],e.s.stereo_width,e.control.width,rate)
         e.s.stereo_width = e.control.width
     }
@@ -667,7 +671,22 @@ priv fn fixed_enc_silk_control(mut e: OpusFixedEncoder, total: i32, limit: i32, 
     e.control.bitrate = total
     if hybrid {
         e.control.bitrate = enc_hybrid_rate(total, e.s.bandwidth, long, e.config.vbr, e.control.lbrr, stream)
-        gain=32767-(celt_fix_exp2(e.control.bitrate-total)>>1)
+        if !e.celt.has_mask {gain=32767-(celt_fix_exp2(e.control.bitrate-total)>>1)}
+    }
+    if e.celt.has_mask&&e.config.vbr&&!e.lfe {
+        let bands:u64=if e.s.bandwidth==0 {13} else if e.s.bandwidth==1 {15} else {17}
+        let sr=if bands==13 {8000} else if bands==15 {12000} else {16000}
+        let sum:i32=0
+        for c in 0..e.channels {
+            for i in 0..bands {
+                let v=fix_limit(e.celt.mask[21*c+i],-2*CELT_FIX_UNIT,CELT_FIX_UNIT>>1)
+                if v>0 {v>>=1}
+                sum+=v
+            }
+        }
+        let depth=sum/bands.to_i32()*e.channels.to_i32()+3355443
+        let offset=fix_max(celt_fix_pshr(fix_mulbb(sr,depth>>14),10),-2*e.control.bitrate/3)
+        e.control.bitrate+=if hybrid {3*offset/5} else {offset}
     }
     e.control.ms = 1000 * size / rate
     e.control.api_channels = e.channels

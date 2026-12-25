@@ -39,6 +39,8 @@ priv struct CeltFixedEncoder {
     lsb:i32=24
     no_inversion:bool=false
     lfe:bool=false
+    has_mask:bool=false
+    mask:[i32;42]=[0;42]
     silk_type:i32=0
     silk_offset:i32=0
     s:CeltFixedEncState=CeltFixedEncState {}
@@ -178,7 +180,8 @@ priv fn celt_fixed_encode_frame(mut e:CeltFixedEncoder,mode:CeltMode,m:CeltFixed
     }
     if lm>0 && r.tell()+3<=total {r.bit_logp(tr.on,3)}
     celt_fixed_normalise(mode,k.freq,mut k.norm,amp,effective_end,chans,lm)
-    let b=celt_fixed_boosts(mode,log,log2,e.s.energy.old,start,end,chans,lm,e.lsb,tr.on,e.vbr,e.constrained,effective,e.lfe,[],tone)
+    let surround=if !hybrid&&e.has_mask&&!e.lfe {fixed_surround_rate(mode,e.mask,chans,e.s.coded)} else {FixedSurroundRate {}}
+    let b=celt_fixed_boosts(mode,log,log2,e.s.energy.old,start,end,chans,lm,e.lsb,tr.on,e.vbr,e.constrained,effective,e.lfe,surround.dynalloc,tone)
     let tf=[0i32;25]
     let select=false
     if effective>=15*ch && !hybrid && e.complexity>=2 && !e.lfe && tone.strength<526133504 {
@@ -240,7 +243,7 @@ priv fn celt_fixed_encode_frame(mut e:CeltFixedEncoder,mode:CeltMode,m:CeltFixed
     let trim:i32=5
     if tell+48<=total-total_boost {
         if hybrid||e.lfe {e.s.saving=0}
-        else {trim=celt_fixed_trim(mode,k.norm,log,end,lm,chans,mut e.s.saving,tr.estimate,e.s.intensity,equiv,0)}
+        else {trim=celt_fixed_trim(mode,k.norm,log,end,lm,chans,mut e.s.saving,tr.estimate,e.s.intensity,equiv,surround.trim)}
         r.icdf(trim,CELT_TRIM_ICDF,0,7)
         tell=r.tell_frac()
     }
@@ -253,7 +256,7 @@ priv fn celt_fixed_encode_frame(mut e:CeltFixedEncoder,mode:CeltMode,m:CeltFixed
         if e.constrained {base+=e.s.vbr_offset>>diff}
         let target=base
         if !hybrid {
-            target=celt_fixed_vbr_target(mode,base,lm,equiv,e.s.coded,chans,e.s.intensity,e.constrained,e.s.saving,b.total,tr.estimate,b.depth,e.lfe,false,0,temporal)
+            target=celt_fixed_vbr_target(mode,base,lm,equiv,e.s.coded,chans,e.s.intensity,e.constrained,e.s.saving,b.total,tr.estimate,b.depth,e.lfe,e.has_mask,surround.masking,temporal)
         } else {
             if e.silk_offset<100 {target+=96>>(3-slm)}
             if e.silk_offset>100 {target-=144>>(3-slm)}

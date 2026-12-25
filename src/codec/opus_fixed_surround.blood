@@ -68,3 +68,54 @@ priv fn fixed_surround_analysis(mut s:FixedSurroundState,mode:CeltMode,m:CeltFix
         }
     }
 }
+
+priv struct FixedSurroundRate {
+    dynalloc:[i32;25]=[0;25]
+    trim:i32=0
+    masking:i32=0
+}
+
+@overflow(wrap)
+priv fn fixed_surround_rate(mode:CeltMode,mask:[i32],chans:u64,last:u64) -> FixedSurroundRate {
+    let out=FixedSurroundRate {}
+    let end=std.num.max(2,last)
+    let avg:i32=0
+    let diff:i32=0
+    let count:i32=0
+    for c in 0..chans {
+        for i in 0..end {
+            let v=fix_limit(mask[c*(mode.bands.len()-1)+i],-2*CELT_FIX_UNIT,CELT_FIX_UNIT>>2)
+            if v>0 {v>>=1}
+            let q=v>>14
+            let width=(mode.bands[i+1]-mode.bands[i]).to_i32()
+            avg+=fix_mulbb(q,width)
+            count+=width
+            diff+=fix_mulbb(q,1+2*i.to_i32()-end.to_i32())
+        }
+    }
+    avg=(avg/count)<<14
+    avg+=3355443
+    let e=end.to_i32()
+    diff=(diff*6/(chans.to_i32()*(e-1)*(e+1)*e))<<14
+    diff=fix_limit(diff>>1,-520093,520093)
+    let mid:u64=0
+    while mode.bands[mid+1]<mode.bands[end]/2 {mid+=1}
+    let n:u64=0
+    for i in 0..end {
+        let v=if chans==2 {fix_max(mask[i],mask[mode.bands.len()-1+i])} else {mask[i]}
+        let unmask=fix_min(0,v)-avg-diff*(i.to_i32()-mid.to_i32())
+        if unmask>CELT_FIX_UNIT>>2 {out.dynalloc[i]=unmask-(CELT_FIX_UNIT>>2);n+=1}
+    }
+    if n>=3 {
+        avg+=CELT_FIX_UNIT>>2
+        if avg>0 {
+            avg=0;diff=0
+            out.dynalloc=[0;25]
+        } else {
+            for i in 0..end {out.dynalloc[i]=fix_max(0,out.dynalloc[i]-(CELT_FIX_UNIT>>2))}
+        }
+    }
+    out.trim=64*diff
+    out.masking=avg+3355443
+    out
+}

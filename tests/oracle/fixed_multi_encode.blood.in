@@ -8,12 +8,14 @@ priv fn fixed_multi_enc_digest(x:[u8]) -> u64 {
 @overflow(wrap)
 pub fn main() -> u8 needs {std.sys.Stdio} fails {std.sys.IoError} {
     for rate in [8000u64,12000,16000,24000,48000] {
-        for pair in [[1u64,0],[2,0],[5,99],[4,2],[6,2],[5,255],[4,3],[6,3],[9,3],[11,3]] {
+        for pair in [[1u64,0],[2,0],[5,99],[4,2],[6,2],[5,255],[3,1],[4,1],[5,1],[6,1],[7,1],[8,1],[4,3],[6,3],[9,3],[11,3]] {
             let ch=pair[0]
             let family=pair[1]
             for ms in [2u64,5,10,20,40,60,80,100,120] {
                 for cbr in 0..2u64 {
-                    let c=OpusConfig {bitrate:ch.to_i32()*24000,vbr:cbr==0,complexity:9}
+                    for bps in [6000i32,12000,24000] {
+                    if family!=1&&bps!=24000 {continue}
+                    let c=OpusConfig {bitrate:ch.to_i32()*bps,vbr:cbr==0,complexity:9}
                     let len=if ms==2 {rate/400} else {rate*ms/1000}
                     let pcm=Vec.filled(len*ch,0i16)
                     if family==3 {
@@ -25,7 +27,7 @@ pub fn main() -> u8 needs {std.sys.Stdio} fails {std.sys.IoError} {
                             let out=match e.encode(pcm) {.Some(v)=>v,_=>return 3}
                             let range=e.final_range()
                             let h=fixed_multi_enc_digest(out)
-                            std.sys.Stdio.write_out(std.bytes.of_str("$rate $ch $family $ms $cbr $trial $range $h\n"))?
+                            std.sys.Stdio.write_out(std.bytes.of_str("$rate $ch $family $ms $cbr $bps $trial $range $h\n"))?
                         }
                     } else {
                         let e=match if family==99 {OpusFixedMultiEncoder.new(rate,ch,2,1,[2u8,1,0,0,255],.Audio)} else {OpusFixedMultiEncoder.new_surround(rate,ch,family,.Audio)} {.Some(v)=>v,_=>return 4}
@@ -36,8 +38,9 @@ pub fn main() -> u8 needs {std.sys.Stdio} fails {std.sys.IoError} {
                             let out=match e.encode(pcm) {.Some(v)=>v,_=>return 5}
                             let range=e.final_range()
                             let h=fixed_multi_enc_digest(out)
-                            std.sys.Stdio.write_out(std.bytes.of_str("$rate $ch $family $ms $cbr $trial $range $h\n"))?
+                            std.sys.Stdio.write_out(std.bytes.of_str("$rate $ch $family $ms $cbr $bps $trial $range $h\n"))?
                         }
+                    }
                     }
                 }
             }

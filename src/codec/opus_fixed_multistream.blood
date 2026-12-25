@@ -147,13 +147,13 @@ pub struct OpusFixedMultiEncoder {
     bitrate: i32 = 0
     family: u64 = 255
     lfe: i32 = -1
+    surround:FixedSurroundState=FixedSurroundState {}
     encoders: Vec<OpusFixedEncoder>
     scratch: Vec<OpusFixedEncScratch>
     application: OpusApplication
 }
 
 pub fn OpusFixedMultiEncoder.new_surround(rate: u64, channels: u64, family: u64, application: OpusApplication) -> Option<OpusFixedMultiEncoder> {
-    if family==1 && channels>2 {return .None}
     let layout = opus_multistream_layout(channels, family)?
     let e = OpusFixedMultiEncoder.new(rate, channels, layout.streams, layout.coupled, layout.mapping, application)?
     e.family = family
@@ -216,6 +216,7 @@ pub fn OpusFixedMultiEncoder.configure_checked(mut e: OpusFixedMultiEncoder, con
 
 pub fn OpusFixedMultiEncoder.reset(mut e: OpusFixedMultiEncoder) {
     for i in 0..e.streams { e.encoders[i].reset() }
+    e.surround=FixedSurroundState {}
 }
 
 pub fn OpusFixedMultiEncoder.final_range(e: OpusFixedMultiEncoder) -> u32 {
@@ -298,7 +299,14 @@ priv fn fixed_multi_alloc_rates(mut e: OpusFixedMultiEncoder, samples: u64) -> i
         let allocated = fix_max(500, if bass { lfe_offset + (rate >> 3) } else { ch * offset + fix_max(0, base + rate * ch) })
         total += allocated
         e.encoders[stream].set_bitrate(allocated)
-
+        if e.family==1&&e.channels>2 {
+            let equiv=e.bitrate-if samples*50<e.rate {60*((e.rate/samples).to_i32()-50)*e.channels.to_i32()} else {0}
+            let count=e.channels.to_i32()
+            e.encoders[stream].config.bandwidth=if equiv>10000*count {.Full} else if equiv>7000*count {.SuperWide} else if equiv>5000*count {.Wide} else {.Narrow}
+            if stream<e.coupled {e.encoders[stream].config.channels=2}
+            e.encoders[stream].force_celt=bass||stream<e.coupled
+            e.encoders[stream].lfe=bass
+        }
     }
     total
 }
@@ -309,6 +317,18 @@ priv fn fixed_multi_encode(mut e: OpusFixedMultiEncoder, pcm:[i16],projection:[i
     if length == 0 || length % e.channels != 0 { return .None }
     let coded = e.encoders[0].channels
     let samples = fixed_enc_frame_size(e.encoders[0], length / e.channels * coded, OPUS_MAX_PACKET)?
+    if e.family==1&&e.channels>2 {
+        fixed_surround_analysis(mut e.surround,e.encoders[0].mode,e.encoders[0].mdct,e.channels,e.rate,samples,pcm)
+        for stream in 0..e.streams {
+            let first=if stream<e.coupled {2*stream} else {stream+e.coupled}
+            let coded:u64=if stream<e.coupled {2} else {1}
+            e.encoders[stream].celt.has_mask=true
+            for c in 0..coded {
+                let source=e.sources[first+c]
+                for i in 0..21u64 {e.encoders[stream].celt.mask[c*21+i]=e.surround.mask[source*21+i]}
+            }
+        }
+    }
     let total_rate = fixed_multi_alloc_rates(mut e, samples)
     let cbr = !e.encoders[0].config.vbr
     let budget = (7656 + 2) * e.streams

@@ -560,3 +560,18 @@ test "fixed surround analysis" {
         } else {assert false}
     } else {assert false}
 }
+
+test "fixed surround encoding" {
+    if OpusFixedMultiEncoder.new_surround(24000,5,1,.Audio) is .Some(e) {
+        if OpusFixedMultiDecoder.new_surround(24000,5,1) is .Some(d) {
+            assert e.configure_checked(OpusConfig {bitrate:60000,vbr:false})
+            let pcm=[0i16;7200]
+            for i in 0..pcm.len() {pcm[i]=(((i*137)%1009).to_i32()-504).to_i16()}
+            if e.encode(pcm) is .Some(packet) {
+                assert packet.len()==450
+                assert d.decode(packet,mut pcm)==.Some(1440)
+                assert d.final_range()==e.final_range()
+            } else {assert false}
+        } else {assert false}
+    } else {assert false}
+}

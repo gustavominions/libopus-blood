@@ -14,11 +14,11 @@ static uint64_t digest(const unsigned char *x,int n)
 }
 int main(void)
 {
-    int rate,ch,family,ms,cbr,trial,count=0,fail=0;
+    int rate,ch,family,ms,cbr,bps,trial,count=0,fail=0;
     uint32_t expected_range;
     uint64_t expected;
     OpusMSEncoder *e=NULL;OpusProjectionEncoder *p=NULL;
-    while(scanf("%d %d %d %d %d %d %" SCNu32 " %" SCNu64,&rate,&ch,&family,&ms,&cbr,&trial,&expected_range,&expected)==8){
+    while(scanf("%d %d %d %d %d %d %d %" SCNu32 " %" SCNu64,&rate,&ch,&family,&ms,&cbr,&bps,&trial,&expected_range,&expected)==9){
         uint32_t seed=0x78a5b431+trial;
         int len=ms==2?rate/400:rate*ms/1000,err,streams,coupled;
         unsigned char mapping[255];
@@ -29,7 +29,7 @@ int main(void)
                 p=opus_projection_ambisonics_encoder_create(rate,ch,3,&streams,&coupled,OPUS_APPLICATION_AUDIO,&err);
                 if(!p||err)return 3;
                 opus_projection_encoder_ctl(p,OPUS_SET_VBR(!cbr));
-                opus_projection_encoder_ctl(p,OPUS_SET_BITRATE(ch*24000));
+                opus_projection_encoder_ctl(p,OPUS_SET_BITRATE(ch*bps));
                 opus_projection_encoder_ctl(p,OPUS_SET_COMPLEXITY(9));
             }else{
                 if(family==99){
@@ -38,7 +38,7 @@ int main(void)
                 }else e=opus_multistream_surround_encoder_create(rate,ch,family,&streams,&coupled,mapping,OPUS_APPLICATION_AUDIO,&err);
                 if(!e||err)return 4;
                 opus_multistream_encoder_ctl(e,OPUS_SET_VBR(!cbr));
-                opus_multistream_encoder_ctl(e,OPUS_SET_BITRATE(ch*24000));
+                opus_multistream_encoder_ctl(e,OPUS_SET_BITRATE(ch*bps));
                 opus_multistream_encoder_ctl(e,OPUS_SET_COMPLEXITY(9));
             }
         }
@@ -52,7 +52,7 @@ int main(void)
         uint64_t h=digest(bytes,n);
         h=(h^(uint32_t)n)*UINT64_C(1099511628211);
         if(h!=expected||range!=expected_range){
-            if(fail<30)fprintf(stderr,"multi %d %d %d %d %d %d n=%d range=%u/%u %" PRIu64 "/%" PRIu64 "\n",rate,ch,family,ms,cbr,trial,n,range,expected_range,h,expected);
+            if(fail<30)fprintf(stderr,"multi %d %d %d %d %d %d %d n=%d range=%u/%u %" PRIu64 "/%" PRIu64 "\n",rate,ch,family,ms,cbr,bps,trial,n,range,expected_range,h,expected);
             fail++;
         }
         free(pcm);free(bytes);count++;
