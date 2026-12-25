@@ -16,6 +16,9 @@ struct SilkDecoder {
     ch: Vec<SilkChannel>
     api_channels: u64
     api_khz: u64
+    complexity:i32=0
+    lace:Vec<LaceModel>=Vec.new<LaceModel>()
+    nolace:Vec<NoLaceModel>=Vec.new<NoLaceModel>()
     /// Internal channels in the previous packet.
     channels: u64 = 0
     prev_mid_only: bool = false
@@ -103,7 +106,8 @@ pub fn SilkDecoder.frame(
     let x1 = [0i16; 322]
     let len = s.ch[0].frame_len
     let coding: SilkCoding = if at == 0 || (fec && !s.ch[0].lbrr[at - 1]) { .Independent } else { .Conditional }
-    silk_frame(mut s.ch[0], mut r, mut x0[2..2 + len], lost || (fec && !s.ch[0].lbrr[at]), fec, coding)
+    let method=osce_method(s.lace,s.nolace,s.complexity)
+    silk_frame(mut s.ch[0], mut r, mut x0[2..2 + len], lost || (fec && !s.ch[0].lbrr[at]), fec, coding,s.lace,s.nolace,method)
     s.ch[0].frames_decoded = at + 1
     if channels == 2 {
         if has_side {
@@ -111,7 +115,7 @@ pub fn SilkDecoder.frame(
             let side: SilkCoding = if at == 0 { .Independent } else if fec {
                 if s.ch[1].lbrr[at - 1] { .Conditional } else { .Independent }
             } else if s.prev_mid_only { .IndependentNoLtpScale } else { .Conditional }
-            silk_frame(mut s.ch[1], mut r, mut x1[2..2 + len], lost || (fec && !s.ch[1].lbrr[at]), fec, side)
+            silk_frame(mut s.ch[1], mut r, mut x1[2..2 + len], lost || (fec && !s.ch[1].lbrr[at]), fec, side,s.lace,s.nolace,method)
         }
         s.ch[1].frames_decoded += 1
     }

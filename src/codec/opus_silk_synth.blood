@@ -129,10 +129,12 @@ priv fn silk_core(mut c: SilkChannel, mut k: SilkControl, mut out: [i16], q: [i1
 
 /// One channel frame: from the stream (`lost == false`) or concealed. Writes `frame_len` samples.
 @overflow(wrap)
-priv fn silk_frame(mut c: SilkChannel, mut r: OpusRange, mut out: [i16], lost: bool, fec: bool, coding: SilkCoding) {
+priv fn silk_frame(mut c: SilkChannel, mut r: OpusRange, mut out: [i16], lost: bool, fec: bool, coding: SilkCoding,lace:Vec<LaceModel>,nolace:Vec<NoLaceModel>,method:u64) {
     let n = c.frame_len
     let k = SilkControl {}
+    if c.osce.method!=method {osce_reset(mut c.osce,method)}
     if !lost {
+        let start=r.tell()
         let q = [0i16; 320]
         let active = fec || c.vad[c.frames_decoded]
         silk_read_indices(mut c, mut r, active, coding)
@@ -140,6 +142,7 @@ priv fn silk_frame(mut c: SilkChannel, mut r: OpusRange, mut out: [i16], lost: b
         k = silk_control(mut c, coding is .Conditional)
         silk_core(mut c, mut k, mut out, q)
         silk_remember(mut c, out)
+        osce_enhance(mut c.osce,lace,nolace,k,mut out,c.fs_khz,c.order,c.ix.signal_type,r.tell()-start)
         silk_plc_check_rate(mut c)
         silk_plc_update(mut c, k)
         c.lost = 0
@@ -148,6 +151,7 @@ priv fn silk_frame(mut c: SilkChannel, mut r: OpusRange, mut out: [i16], lost: b
     } else {
         silk_plc_check_rate(mut c)
         silk_conceal(mut c, mut k, mut out)
+        osce_reset(mut c.osce,method)
         c.lost += 1
         silk_remember(mut c, out)
     }
@@ -268,7 +272,13 @@ priv fn silk_conceal(mut c: SilkChannel, mut k: SilkControl, mut out: [i16]) {
         c.plc_pitch_q8 = fix_min(fix_mlawb(c.plc_pitch_q8, c.plc_pitch_q8, 655), (18 * c.fs_khz) << 8)
         lag = fix_round(c.plc_pitch_q8, 8).to_u64()
     }
-    for i in 0..16u64 { sig[mem - 16 + i] = c.lpc_q14[i] }
+    for i in 0..16u64 {
+        sig[mem-16+i]=c.lpc_q14[i]
+        if c.lost==0&&c.osce.enhanced {
+            let delta=c.osce.tail[i].to_i32()-c.out[mem-16+i].to_i32()
+            sig[mem-16+i]=fix_add_sat(sig[mem-16+i],fix_mulww(inv,delta))
+        }
+    }
     silk_lpc_synth(mut sig[mem - 16..mem + n], lpc, c.order)
     let g = c.plc_gain_q16[1] >> 6
     for i in 0..n { out[i] = fix_sat16(fix_round(fix_mulww(sig[mem + i], g), 8)) }

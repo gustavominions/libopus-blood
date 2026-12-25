@@ -1419,3 +1419,12 @@ test "lace bit embedding follows reference low range" {
     osce_numbits_embedding(mut out,40.0,50.0,650.0,LACE_NUMBITS_SCALE)
     assert out[0].to_bits()==3210066421
 }
+
+test "osce decoder rejects missing model weights" {
+    let d=OpusDecoder.new(1)
+    if NeuralWeights.new([]) is .Some(w) {
+        assert !d.load_osce_model(w)
+        assert d.set_complexity(7)
+        assert osce_method(d.silk.lace,d.silk.nolace,d.silk.complexity)==0
+    } else {assert false}
+}

@@ -95,10 +95,15 @@ pub fn OpusDecoder.reset(mut d: OpusDecoder) {
     let pitch = d.silk_pitch
     let neural=d.celt.neural
     let model=d.celt.neural_model.clone()
+    let lace=move d.silk.lace
+    let nolace=move d.silk.nolace
     d = opus_decoder_new(d.rate, d.channels)
     d.decode_gain = gain
     d.gain_scale = scale
     d.complexity = complexity
+    d.silk.lace=lace
+    d.silk.nolace=nolace
+    d.silk.complexity=complexity
     d.set_phase_inversion_disabled(inversion)
     d.silk_pitch = pitch
     d.celt.neural_complexity=complexity
@@ -130,7 +135,20 @@ pub fn OpusDecoder.set_gain(mut d: OpusDecoder, gain: i32) -> bool {
 pub fn OpusDecoder.set_complexity(mut d: OpusDecoder, complexity: i32) -> bool {
     if complexity < 0 || complexity > 10 { return false }
     d.complexity = complexity
+    d.silk.complexity=complexity
     d.celt.neural_complexity=complexity
+    true
+}
+
+pub fn OpusDecoder.load_osce_model(mut d:OpusDecoder,w:NeuralWeights) -> bool {
+    let lace=Vec.new<LaceModel>()
+    let nolace=Vec.new<NoLaceModel>()
+    if LaceModel.new(w) is .Some(m) {lace.push(m)}
+    if NoLaceModel.new(w) is .Some(m) {nolace.push(m)}
+    if lace.is_empty()&&nolace.is_empty() {return false}
+    d.silk.lace=lace
+    d.silk.nolace=nolace
+    for c in mut d.silk.ch {c.osce=OsceDecodeState {}}
     true
 }
 

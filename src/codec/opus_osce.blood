@@ -1,0 +1,62 @@
+// Copyright (c) 2023 Amazon. Written by Jan Buethe.
+// See LICENSE.OSCE.
+namespace opus
+
+priv struct OsceDecodeState {
+    method:u64=0
+    fade:u64=2
+    features:OsceFeatures=OsceFeatures {}
+    lace:LaceState=LaceState {}
+    nolace:NoLaceState=NoLaceState {}
+    tail:[i16;16]=[0;16]
+    enhanced:bool=false
+}
+
+priv fn osce_reset(mut s:OsceDecodeState,method:u64) {
+    let tail=s.tail
+    let enhanced=s.enhanced
+    s=OsceDecodeState {method,tail,enhanced}
+}
+
+priv fn osce_method(lace:Vec<LaceModel>,nolace:Vec<NoLaceModel>,complexity:i32) -> u64 {
+    if complexity>=7&&!nolace.is_empty() {return 2}
+    if complexity>=6&&!lace.is_empty() {return 1}
+    0
+}
+
+priv fn osce_enhance(mut s:OsceDecodeState,lace:Vec<LaceModel>,nolace:Vec<NoLaceModel>,k:SilkControl,mut out:[i16],fs:i32,order:u64,signal:i32,bits:i32) {
+    if fs!=16||out.len()!=320 {
+        osce_reset(mut s,s.method)
+        s.enhanced=false
+        return
+    }
+    if s.method==0 {
+        s.enhanced=!lace.is_empty()||!nolace.is_empty()
+        if s.enhanced {
+            for i in 0..320u64 {if out[i]==-32768 {out[i]=-32767}}
+            for i in 0..16u64 {s.tail[i]=out[304+i]}
+        }
+        return
+    }
+    let features=[0.0f32;372]
+    let periods=[0u64;4]
+    let ltp=[0i16;20]
+    for i in 0..20u64 {ltp[i]=k.ltp_q14[i].to_i16()}
+    let count=osce_features(mut s.features,mut features,mut periods,out,bits,order,signal,[k.lpc0_q12,k.lpc1_q12],ltp,k.gains_q16,k.pitch)
+    let x=[0.0f32;320]
+    let y=[0.0f32;320]
+    for i in 0..320u64 {x[i]=out[i].to_f32()/32768.0}
+    let ok=if s.method==1 {s.lace.process(lace[0],mut y,x,features,count,periods)} else {s.nolace.process(nolace[0],mut y,x,features,count,periods)}
+    if ok {
+        if s.fade>1 {s.fade-=1;opus_copy(mut y,x)}
+        else {
+            if s.fade==1 {
+                for i in 0..160u64 {y[i]=OSCE_WINDOW[i]*y[i]+(1.0-OSCE_WINDOW[i])*x[i]}
+                s.fade=0
+            }
+        }
+        for i in 0..320u64 {out[i]=fix_max(-32767,opus_to_i16(y[i])).to_i16()}
+    }
+    for i in 0..16u64 {s.tail[i]=out[304+i]}
+    s.enhanced=true
+}
