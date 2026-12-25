@@ -47,15 +47,27 @@ priv fn qext_width(m:CeltMode,s:QextRateSpec,i:u64) -> i32 {
 }
 
 priv fn qext_allocation_from_depth(m:CeltMode,s:QextRateSpec,depth:[i32;40]) -> QextAllocation {
+    let high=if m.short*48000==90*m.rate {QEXT_BANDS_180} else {QEXT_BANDS_240}
+    qext_allocation_from_depth_view(m.bands,high,s,depth)
+}
+
+priv fn qext_allocation_from_depth_view(bands:[i16],high:[i16],s:QextRateSpec,depth:[i32;40]) -> QextAllocation {
     let out=QextAllocation {}
     for i in s.start..s.end+s.high {
+        let width=if i<s.end {bands[i+1]-bands[i]} else {high[i-s.end+1]-high[i-s.end]}
+        let n=width.to_i32()<<s.lm.to_i32()
         out.fine[i]=(depth[i]+3)>>2
-        out.pulses[i]=((qext_width(m,s,i)-1)*s.chans.to_i32()*depth[i]*8+2)>>2
+        out.pulses[i]=((n-1)*s.chans.to_i32()*depth[i]*8+2)>>2
     }
     out
 }
 
 priv fn qext_decode_allocation(m:CeltMode,s:QextRateSpec,mut r:OpusRange) -> QextAllocation {
+    let high=if m.short*48000==90*m.rate {QEXT_BANDS_180} else {QEXT_BANDS_240}
+    qext_decode_allocation_view(m.bands,high,s,mut r)
+}
+
+priv fn qext_decode_allocation_view(bands:[i16],high:[i16],s:QextRateSpec,mut r:OpusRange) -> QextAllocation {
     let depth=[0i32;40]
     if s.total>0 {
         let last:i32=0
@@ -63,7 +75,7 @@ priv fn qext_decode_allocation(m:CeltMode,s:QextRateSpec,mut r:OpusRange) -> Qex
             if r.tell_frac()+80 < (r.storage*64).to_i32() {depth[i]=qext_depth_decode(mut r,mut last)}
         }
     }
-    qext_allocation_from_depth(m,s,depth)
+    qext_allocation_from_depth_view(bands,high,s,depth)
 }
 
 priv fn qext_encode_depth(m:CeltMode,s:QextRateSpec,mut r:OpusRangeEnc,mut depth:[i32;40]) -> QextAllocation {

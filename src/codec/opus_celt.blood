@@ -25,6 +25,7 @@ struct CeltDecoder {
     preemph: [f32; 2] = [0.0; 2]
     lpc: [f32; 48] = [0.0; 48]
     energy: [f32; 42] = [0.0; 42]
+    qext_energy: [f32;28] = [0.0;28]
     log1: [f32; 42] = [-28.0; 42]
     log2: [f32; 42] = [-28.0; 42]
     floor: [f32; 42] = [0.0; 42]
@@ -61,6 +62,7 @@ pub fn CeltDecoder.reset(mut s: CeltDecoder) {
     s.preemph = [0.0; 2]
     s.lpc = [0.0; 48]
     s.energy = [0.0; 42]
+    s.qext_energy=[0.0;28]
     s.log1 = [-28.0; 42]
     s.log2 = [-28.0; 42]
     s.floor = [0.0; 42]
@@ -81,6 +83,12 @@ pub fn CeltDecoder.frame(
     start: u64,
     end: u64,
 ) -> bool {
+    s.frame_ext(mut k,mut r,bytes,mut out0,mut out1,n,chans,start,end,[])
+}
+
+@overflow(wrap)
+pub fn CeltDecoder.frame_ext(mut s:CeltDecoder,mut k:CeltScratch,mut r:OpusRange,bytes:u64,
+    mut out0:[f32],mut out1:[f32],n:u64,chans:u64,start:u64,end:u64,payload:[u8]) -> bool {
     let lm: u64 = match n { 120 => 0, 240 => 1, 480 => 2, _ => 3 }
     if bytes <= 1 {
         celt_conceal(mut s, mut k, n, lm, start, end)
@@ -138,15 +146,53 @@ pub fn CeltDecoder.frame(
     celt_fine_energy(mut r, mut s.energy, start, end, a.fine, chans)
 
     let band = CeltBand { intensity: a.intensity, spread, seed: s.rng, no_inversion: s.no_inversion }
-    let masks = celt_all_bands(mut band, mut r, mut k.w, start, end, chans, a, tf, transient, (total << 3) - anti, lm)
+    let q=QextBandDec {r:OpusRange.new(payload),enabled:!payload.is_empty(),total:(payload.len()*64).to_i32()}
+    let high_end:u64=0
+    let masks=[0u8;42]
+    if q.enabled {
+        let high_intensity:u64=0
+        let high_dual=false
+        if end==21 {
+            high_end=if q.r.bit_logp(1) {14} else {2}
+            if high_end>2 {return false}
+            if chans==2 {
+                high_intensity=q.r.uint((high_end+1).to_u32()).to_u64()
+                if high_intensity!=0 {high_dual=q.r.bit_logp(1)}
+            }
+            let intra=q.r.tell()+3<=(payload.len()*8).to_i32()&&q.r.bit_logp(3)
+            celt_coarse_energy_mode(mut q.r,mut s.qext_energy,0,high_end,intra,chans,lm,14)
+        }
+        let extra=qext_decode_allocation_view(CELT_EBAND5MS,QEXT_BANDS_240,QextRateSpec {start,end,high:high_end,chans,lm,total:q.total-q.r.tell_frac()-1},mut q.r)
+        qext_fine_decode(mut q.r,mut s.energy,start,end,21,chans,extra.fine[..21],a.fine)
+        let view=CeltBandView {bands:CELT_EBAND5MS,logn:CELT_LOGN400,cache_index:CELT_CACHE_INDEX50,cache_bits:CELT_CACHE_BITS50}
+        let m=celt_all_bands_mode_ext(view,mut band,mut r,mut k.w,start,end,chans,a,tf,transient,(total<<3)-anti,lm,mut q,extra.pulses[..21],cap)
+        for i in 0..42u64 {masks[i]=m[i]}
+        if high_end!=0 {
+            let view=CeltBandView {bands:QEXT_BANDS_240,logn:QEXT_LOGN_240,cache_index:QEXT_CACHE_INDEX50,cache_bits:QEXT_CACHE_BITS50}
+            let alloc=CeltAlloc {coded:high_end,intensity:high_intensity,dual:high_dual,balance:q.total-q.r.tell_frac()}
+            for i in 0..high_end {
+                alloc.pulses[i]=extra.pulses[21+i]
+                alloc.balance-=extra.pulses[21+i]+chans.to_i32()*extra.fine[21+i]*8
+            }
+            qext_fine_decode(mut q.r,mut s.qext_energy,0,high_end,14,chans,extra.fine[21..],[])
+            let dummy=QextBandDec {r:OpusRange.new([]),enabled:true,highband:true}
+            band.intensity=high_intensity
+            let _=celt_all_bands_mode_ext(view,mut band,mut q.r,mut k.w,0,high_end,chans,alloc,[0i32;21],transient,q.total,lm,mut dummy,[],[])
+        }
+    } else {
+        masks=celt_all_bands(mut band,mut r,mut k.w,start,end,chans,a,tf,transient,(total<<3)-anti,lm)
+    }
     let refill = anti > 0 && r.bits(1) != 0
-    celt_final_energy(mut r, mut s.energy, start, end, a, total - r.tell(), chans)
+    if q.enabled {
+        let discard=s.energy
+        celt_final_energy(mut r,mut discard,start,end,a,total-r.tell(),chans)
+    } else {celt_final_energy(mut r,mut s.energy,start,end,a,total-r.tell(),chans)}
     if refill { celt_anti_collapse(s, mut k.w, masks, lm, chans, start, end, a, band.seed) }
     if silence { for i in 0..chans * CELT_BANDS { s.energy[i] = -28.0 } }
 
     for c in 0..s.chans { s.mem.copy_within(c * CELT_MEM, c * CELT_MEM + n, CELT_MEM - n) }
     if s.fold { celt_fold(mut s, n) }
-    celt_synthesis(mut s, mut k, n, lm, chans, start, end, transient, silence)
+    celt_synthesis(mut s, mut k, n, lm, chans, start, end, transient, silence,high_end)
     for c in 0..s.chans {
         let at = c * CELT_MEM + CELT_HISTORY - n
         celt_comb(mut s.mem, at, 120, s.comb_old, s.comb)
@@ -175,13 +221,13 @@ pub fn CeltDecoder.frame(
             s.log2[c * CELT_BANDS + i] = -28.0
         }
     }
-    s.rng = r.rng
+    s.rng = if q.enabled {r.rng^q.r.rng} else {r.rng}
     celt_output(mut s, mut out0, mut out1, n)
     s.lost = 0
     s.plc_duration=0
     if s.neural is .Some(original) {let v=original;v.last=false;v.state.blend=false;s.neural=.Some(v)}
     s.fold = false
-    r.tell() <= total
+    r.tell() <= total&&(!q.enabled||q.r.tell()<=(payload.len()*8).to_i32())
 }
 
 @overflow(wrap)
@@ -289,14 +335,26 @@ priv fn celt_denormalise_mode(bands: [i16], x: [f32], mut freq: [f32], e: [f32],
 /// Turns band shapes in `k.w` and energies into audio in the channel memory.
 @overflow(wrap)
 priv fn celt_synthesis(
-    mut s: CeltDecoder, mut k: CeltScratch, n: u64, lm: u64, chans: u64, start: u64, end: u64, transient: bool, silence: bool,
+    mut s: CeltDecoder, mut k: CeltScratch, n: u64, lm: u64, chans: u64, start: u64, end: u64, transient: bool, silence: bool,high_end:u64,
 ) {
     let blocks = if transient { 1u64 << lm } else { 1 }
     let half = n / blocks
     celt_denormalise(k.w[..960], mut k.freq, s.energy[..21], start, end, lm, n, silence)
     if chans == 2 {
         celt_denormalise(k.w[CELT_RIGHT..CELT_RIGHT+960], mut k.freq2, s.energy[21..42], start, end, lm, n, silence)
-        if s.chans == 1 { for i in 0..n { k.freq[i] = 0.5 * k.freq[i] + 0.5 * k.freq2[i] } }
+    }
+    if high_end!=0&&!silence {
+        for i in 0..high_end {
+            let g=celt_exp2(std.f32.min(32.0,s.qext_energy[i]+CELT_EMEANS[i]))
+            let g2=celt_exp2(std.f32.min(32.0,s.qext_energy[14+i]+CELT_EMEANS[i]))
+            for j in QEXT_BANDS_240[i].to_u64()<<lm..QEXT_BANDS_240[i+1].to_u64()<<lm {
+                k.freq[j]=k.w[j]*g
+                if chans==2 {k.freq2[j]=k.w[CELT_RIGHT+j]*g2}
+            }
+        }
+    }
+    if chans==2&&s.chans==1 {
+        for i in 0..n {k.freq[i]=0.5*k.freq[i]+0.5*k.freq2[i] }
     }
     if s.downsample > 1 {
         let bound = n / s.downsample

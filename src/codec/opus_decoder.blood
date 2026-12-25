@@ -274,6 +274,17 @@ priv fn opus_run_packet(mut d: OpusDecoder, mut k: OpusScratch, packet: [u8], p:
     d.bandwidth = opus_decoder_bandwidth(packet[0])
     d.frame_size = p.frame
     let at = p.offset
+    let padding=packet[p.consumed-p.padding..p.consumed]
+    let ext_offsets=[0u64;48]
+    let ext_sizes=[0u64;48]
+    if !padding.is_empty() {
+        if opus.packet.ExtensionIterator.new(padding.len(),p.count) is .Some(iter0) {
+            let iter=iter0
+            while iter.find(padding,124) is .Some(ext) {
+                if ext.frame<p.count&&ext.len<=12000&&ext_sizes[ext.frame]==0 {ext_offsets[ext.frame]=ext.offset;ext_sizes[ext.frame]=ext.len}
+            }
+        }
+    }
     for i in 0..p.count {
         let end = at + p.size[i].to_u64()
         let from = i * p.frame / d.downsample
@@ -282,7 +293,7 @@ priv fn opus_run_packet(mut d: OpusDecoder, mut k: OpusScratch, packet: [u8], p:
             // A frame without data: the encoder went silent (DTX).
             opus_conceal(mut d, mut k.work, mut k.pcm0[from..to], mut k.pcm1[from..to], p.frame)
             d.range = 0
-        } else if !opus_frame(mut d, mut k.work, packet[at..end], p, mut k.pcm0[from..to], mut k.pcm1[from..to], false) {
+        } else if !opus_frame_ext(mut d, mut k.work, packet[at..end], p, mut k.pcm0[from..to], mut k.pcm1[from..to], false,padding[ext_offsets[i]..ext_offsets[i]+ext_sizes[i]]) {
             return false
         }
         at = end
@@ -294,6 +305,11 @@ priv fn opus_run_packet(mut d: OpusDecoder, mut k: OpusScratch, packet: [u8], p:
 
 @overflow(wrap)
 priv fn opus_frame(mut d: OpusDecoder, mut w: OpusWork, data: [u8], p: OpusPacket, mut out0: [f32], mut out1: [f32], fec: bool) -> bool {
+    opus_frame_ext(mut d,mut w,data,p,mut out0,mut out1,fec,[])
+}
+
+@overflow(wrap)
+priv fn opus_frame_ext(mut d:OpusDecoder,mut w:OpusWork,data:[u8],p:OpusPacket,mut out0:[f32],mut out1:[f32],fec:bool,payload:[u8]) -> bool {
     let n = p.frame
     let r = OpusRange.new(data)
     let was_celt = d.prev_mode == .Celt
@@ -332,7 +348,7 @@ priv fn opus_frame(mut d: OpusDecoder, mut w: OpusWork, data: [u8], p: OpusPacke
     if p.mode != .Silk {
         if p.mode != d.prev_mode && d.prev_mode != .None && !d.prev_redundancy { d.celt.reset() }
         let start: u64 = if p.mode == .Hybrid { 17 } else { 0 }
-        good = d.celt.frame(mut w.celt, mut r, if fec { 0 } else { end }, mut out0, mut out1, n, d.stream_channels, start, d.end_band)
+        good = d.celt.frame_ext(mut w.celt,mut r,if fec {0} else {end},mut out0,mut out1,n,d.stream_channels,start,d.end_band,payload)
     } else {
         out0.fill(0.0)
         out1.fill(0.0)
@@ -343,6 +359,7 @@ priv fn opus_frame(mut d: OpusDecoder, mut w: OpusWork, data: [u8], p: OpusPacke
             d.celt.frame(mut w.celt, mut q, 2, mut out0, mut out1, 120, d.stream_channels, 0, d.end_band)
         }
     }
+    let frame_range=if !payload.is_empty()&&p.mode!=.Silk {d.celt.rng} else {r.rng}
     if p.mode != .Celt {
         opus_add_silk(w.silk0, mut out0)
         if d.channels == 2 { opus_add_silk(w.silk1, mut out1) }
@@ -368,7 +385,7 @@ priv fn opus_frame(mut d: OpusDecoder, mut w: OpusWork, data: [u8], p: OpusPacke
         }
     }
     opus_apply_gain(d, mut out0, mut out1)
-    d.range = if end <= 1 { 0 } else if fec && p.mode == .Hybrid { d.celt.rng } else { r.rng ^ extra }
+    d.range = if end <= 1 { 0 } else if fec && p.mode == .Hybrid { d.celt.rng } else { frame_range ^ extra }
     d.prev_mode = p.mode
     d.prev_redundancy = redundancy && !celt_to_silk
     good
