@@ -1,0 +1,48 @@
+namespace opus
+
+@overflow(wrap)
+pub fn main()->u8 needs {std.sys.Stdio,std.sys.Env} fails {std.sys.IoError} {
+    let args=std.os.args()
+    if args.len()!=3 {return 1}
+    if args[0]!="large"&&args[0]!="medium"&&args[0]!="small" {return 1}
+    if args[1]!="encode"&&args[1]!="decode" {return 1}
+    if args[2]!="16"&&args[2]!="24"&&args[2]!="float" {return 1}
+    let channels=if args[0]=="large" {169u64} else if args[0]=="medium" {36u64} else {4u64}
+    let decode=args[1]=="decode"
+    let mode=args[2]
+    let enc=match OpusMultiEncoder.new_surround(48000,channels,255,.LowDelay) {.Some(v)=>v,_=>return 2}
+    let dec=match OpusMultiDecoder.new_surround(48000,channels,255) {.Some(v)=>v,_=>return 2}
+    if !enc.configure_checked(OpusConfig{complexity:6,bitrate:(channels*32000).to_i32(),vbr:false}) {return 2}
+    let pcm=Vec.filled(channels*960,0i16)
+    let f=Vec.filled(channels*960,0.0f32)
+    let r=Vec.filled(channels*960,0i32)
+    let out=Vec.filled(channels*960,0i16)
+    let outf=Vec.filled(channels*960,0.0f32)
+    let outr=Vec.filled(channels*960,0i32)
+    let seed:u32=0x7319c421
+    for i in 0..pcm.len() {
+        seed=celt_rand(seed)
+        pcm[i]=(seed>>16).to_i16()>>3
+        f[i]=pcm[i].to_f32()/32768.0
+        r[i]=pcm[i].to_i32()<<8
+    }
+    let packet=match enc.encode(pcm) {.Some(v)=>v,_=>return 3}
+    let h:u64=0
+    let reps=if channels==169 {32u64} else if channels==36 {128u64} else {512u64}
+    for i in 0..reps {
+        if decode {
+            let n=match if mode=="float" {dec.decode_float(packet,mut outf)} else if mode=="24" {dec.decode24(packet,mut outr)} else {dec.decode(packet,mut out)} {.Some(v)=>v,_=>return 4}
+            if n!=960 {return 4}
+            h+=n+dec.final_range().to_u64()
+            for j in 0..channels {h+=if mode=="float" {outf[j].to_bits().to_u64()} else if mode=="24" {outr[j].to_u32().to_u64()} else {out[j].to_u16().to_u64()}}
+        } else {
+            let p=match if mode=="float" {enc.encode_float(f)} else if mode=="24" {enc.encode24(r)} else {enc.encode(pcm)} {.Some(v)=>v,_=>return 5}
+            if p.is_empty() {return 5}
+            h+=p.len()+enc.final_range().to_u64()
+            for v in p {h+=v.to_u64()}
+        }
+    }
+    if decode {for j in 0..channels*960 {h+=if mode=="float" {outf[j].to_bits().to_u64()} else if mode=="24" {outr[j].to_u32().to_u64()} else {out[j].to_u16().to_u64()}}}
+    std.sys.Stdio.write_out(std.bytes.of_str("$h\n"))?
+    0
+}

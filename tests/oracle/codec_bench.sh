@@ -15,9 +15,9 @@ bench=${BENCH:-codec}
 flags=-O2
 defs=
 case "$bench" in
-    codec) ;;
+    codec|multistream) ;;
     projection) defs=OPUS_AMBISONICS_MAX_ORDER=12 ;;
-    *) echo "bench must be codec or projection" >&2; exit 1 ;;
+    *) echo "bench must be codec, projection or multistream" >&2; exit 1 ;;
 esac
 case "$native" in
     scalar) ;;

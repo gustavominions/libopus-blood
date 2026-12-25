@@ -140,7 +140,26 @@ priv fn opus_fixed_multi_sample24(d:OpusFixedMultiDecoder,map:u64,i:u64) -> i32 
 }
 
 priv fn opus_fixed_multi_write24(d:OpusFixedMultiDecoder,n:u64,mut pcm:[i32]) {
-    for c in 0..d.channels {for i in 0..n {pcm[i*d.channels+c]=opus_fixed_multi_sample24(d,d.mapping[c].to_u64(),i)}}
+    let tile=if d.channels>=16 {32u64} else {n}
+    let at=0u64
+    while at<n {
+        let end=std.num.min(at+tile,n)
+        for c in 0..d.channels {
+            let map=d.mapping[c].to_u64()
+            if map==255 {
+                for i in at..end {pcm[i*d.channels+c]=0}
+            } else {
+                let stream=if map<2*d.coupled {map/2} else {map-d.coupled}
+                let res24=d.decoders[stream].res24
+                let src=d.pcm[map*d.pcm_stride..map*d.pcm_stride+n]
+                for i in at..end {
+                    let x=src[i]
+                    pcm[i*d.channels+c]=opus_fixed_res24(x,res24)
+                }
+            }
+        }
+        at=end
+    }
 }
 
 pub fn OpusFixedMultiDecoder.decode24(mut d:OpusFixedMultiDecoder,packet:[u8],mut pcm:[i32]) -> Option<u64> {
@@ -162,7 +181,26 @@ pub fn OpusFixedMultiDecoder.conceal24(mut d:OpusFixedMultiDecoder,samples:u64,m
 }
 
 priv fn opus_fixed_multi_write_float(d:OpusFixedMultiDecoder,n:u64,mut pcm:[f32]) {
-    for c in 0..d.channels {for i in 0..n {pcm[i*d.channels+c]=opus_fixed_multi_sample24(d,d.mapping[c].to_u64(),i).to_f32()/8388608.0}}
+    let tile=if d.channels>=16 {32u64} else {n}
+    let at=0u64
+    while at<n {
+        let end=std.num.min(at+tile,n)
+        for c in 0..d.channels {
+            let map=d.mapping[c].to_u64()
+            if map==255 {
+                for i in at..end {pcm[i*d.channels+c]=0.0}
+            } else {
+                let stream=if map<2*d.coupled {map/2} else {map-d.coupled}
+                let res24=d.decoders[stream].res24
+                let src=d.pcm[map*d.pcm_stride..map*d.pcm_stride+n]
+                for i in at..end {
+                    let x=src[i]
+                    pcm[i*d.channels+c]=opus_fixed_res24(x,res24).to_f32()/8388608.0
+                }
+            }
+        }
+        at=end
+    }
 }
 
 pub fn OpusFixedMultiDecoder.decode_float(mut d:OpusFixedMultiDecoder,packet:[u8],mut pcm:[f32]) -> Option<u64> {

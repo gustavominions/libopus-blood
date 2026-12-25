@@ -159,9 +159,25 @@ priv fn opus_fixed_multi_sample(d:OpusFixedMultiDecoder,map:u64,i:u64) -> i16 {
 }
 
 priv fn opus_fixed_multi_write(d:OpusFixedMultiDecoder,samples:u64,mut pcm:[i16]) {
-    for channel in 0..d.channels {
-        let map=d.mapping[channel].to_u64()
-        for i in 0..samples {pcm[i*d.channels+channel]=opus_fixed_multi_sample(d,map,i)}
+    let tile=if d.channels>=16 {32u64} else {samples}
+    let at=0u64
+    while at<samples {
+        let end=std.num.min(at+tile,samples)
+        for c in 0..d.channels {
+            let map=d.mapping[c].to_u64()
+            if map==255 {
+                for i in at..end {pcm[i*d.channels+c]=0}
+            } else {
+                let stream=if map<2*d.coupled {map/2} else {map-d.coupled}
+                let res24=d.decoders[stream].res24
+                let src=d.pcm[map*d.pcm_stride..map*d.pcm_stride+samples]
+                for i in at..end {
+                    let x=src[i]
+                    pcm[i*d.channels+c]=opus_fixed_res16(x,res24)
+                }
+            }
+        }
+        at=end
     }
 }
 

@@ -756,6 +756,19 @@ priv fn opus_to_i24(x: f32) -> i32 {
     (n^sign)-sign
 }
 
+@inline(always)
+@overflow(wrap)
+priv fn opus_to_i24x8(x:simd<f32,8>)->[i32;8] {
+    let limit=std.simd.f32x8.splat(16777216.0)
+    let scale=std.simd.f32x8.splat(8388608.0)
+    let v=std.simd.f32x8.max(std.simd.f32x8.min(x*scale,limit),-limit)
+    let bias=std.simd.f32x8.select(v<std.simd.f32x8.splat(0.0),-scale,scale)
+    let rounded=(v+bias)-bias
+    let n=std.simd.f32x8.select(std.simd.f32x8.abs(v)<=scale,rounded,v)
+    std.simd.i32x8.to_array(std.simd.f32x8.to_i32(n))
+}
+
+
 @overflow(wrap)
 priv fn opus_write_pcm24(d: OpusDecoder, k: OpusScratch, n: u64, mut pcm: [i32]) {
     for i in 0..n {

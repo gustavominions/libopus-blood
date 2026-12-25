@@ -700,26 +700,136 @@ priv fn opus_multi_sample(d: OpusMultiDecoder, map: u64, i: u64) -> f32 {
 }
 
 @overflow(wrap)
-priv fn opus_multi_write(d: OpusMultiDecoder, samples: u64, mut pcm: [i16]) {
-    for channel in 0..d.channels {
-        let map = d.mapping[channel].to_u64()
-        for i in 0..samples { pcm[i * d.channels + channel] = opus_to_i16(opus_multi_sample(d, map, i)).to_i16() }
+priv fn opus_multi_write(d:OpusMultiDecoder,samples:u64,mut pcm:[i16]) {
+    if d.channels>=16 {
+        let i=0u64
+        while i+8<=samples {
+            let c=0u64
+            while c+8<=d.channels {
+                let v=[[0i32;8];8]
+                for j in 0..8u64 {
+                    let map=d.mapping[c+j].to_u64()
+                    if map!=255 {v[j]=opus_to_i16x8(std.simd.f32x8.load_slice(d.pcm,map*d.pcm_stride+i))}
+                }
+                for j in 0..8u64 {
+                    let row=std.simd.i16x8.from_array([v[0][j].to_i16(),v[1][j].to_i16(),v[2][j].to_i16(),v[3][j].to_i16(),v[4][j].to_i16(),v[5][j].to_i16(),v[6][j].to_i16(),v[7][j].to_i16()])
+                    std.simd.i16x8.store_slice(row,mut pcm,(i+j)*d.channels+c)
+                }
+                c+=8
+            }
+            while c<d.channels {
+                let map=d.mapping[c].to_u64()
+                let v=if map==255 {[0i32;8]} else {opus_to_i16x8(std.simd.f32x8.load_slice(d.pcm,map*d.pcm_stride+i))}
+                for j in 0..8u64 {pcm[(i+j)*d.channels+c]=v[j].to_i16()}
+                c+=1
+            }
+            i+=8
+        }
+        while i<samples {
+            for c in 0..d.channels {
+                let x=opus_multi_sample(d,d.mapping[c].to_u64(),i)
+                pcm[i*d.channels+c]=opus_to_i16(x).to_i16()
+            }
+            i+=1
+        }
+        return
+    }
+    for c in 0..d.channels {
+        let map=d.mapping[c].to_u64()
+        if map==255 {
+            for i in 0..samples {pcm[i*d.channels+c]=0}
+        } else {
+            let src=d.pcm[map*d.pcm_stride..map*d.pcm_stride+samples]
+            let i=0u64
+            while i+8<=samples {
+                let values=opus_to_i16x8(std.simd.f32x8.load_slice(src,i))
+                for j in 0..8u64 {pcm[(i+j)*d.channels+c]=values[j].to_i16()}
+                i+=8
+            }
+            while i<samples {
+                let x=src[i]
+                pcm[i*d.channels+c]=opus_to_i16(x).to_i16()
+                i+=1
+            }
+        }
     }
 }
 
 @overflow(wrap)
-priv fn opus_multi_write_float(d: OpusMultiDecoder, samples: u64, mut pcm: [f32]) {
-    for channel in 0..d.channels {
-        let map = d.mapping[channel].to_u64()
-        for i in 0..samples { pcm[i * d.channels + channel] = opus_multi_sample(d, map, i) }
+priv fn opus_multi_write_float(d:OpusMultiDecoder,samples:u64,mut pcm:[f32]) {
+    let tile=if d.channels>=16 {32u64} else {samples}
+    let at=0u64
+    while at<samples {
+        let end=std.num.min(at+tile,samples)
+        for c in 0..d.channels {
+            let map=d.mapping[c].to_u64()
+            if map==255 {
+                for i in at..end {pcm[i*d.channels+c]=0.0}
+            } else {
+                let src=d.pcm[map*d.pcm_stride..map*d.pcm_stride+samples]
+                for i in at..end {
+                    let x=src[i]
+                    pcm[i*d.channels+c]=x
+                }
+            }
+        }
+        at=end
     }
 }
 
 @overflow(wrap)
-priv fn opus_multi_write24(d: OpusMultiDecoder, samples: u64, mut pcm: [i32]) {
-    for channel in 0..d.channels {
-        let map = d.mapping[channel].to_u64()
-        for i in 0..samples { pcm[i * d.channels + channel] = opus_to_i24(opus_multi_sample(d, map, i)) }
+priv fn opus_multi_write24(d:OpusMultiDecoder,samples:u64,mut pcm:[i32]) {
+    if d.channels>=16 {
+        let i=0u64
+        while i+8<=samples {
+            let c=0u64
+            while c+8<=d.channels {
+                let v=[[0i32;8];8]
+                for j in 0..8u64 {
+                    let map=d.mapping[c+j].to_u64()
+                    if map!=255 {v[j]=opus_to_i24x8(std.simd.f32x8.load_slice(d.pcm,map*d.pcm_stride+i))}
+                }
+                for j in 0..8u64 {
+                    let row=std.simd.i32x8.from_array([v[0][j],v[1][j],v[2][j],v[3][j],v[4][j],v[5][j],v[6][j],v[7][j]])
+                    std.simd.i32x8.store_slice(row,mut pcm,(i+j)*d.channels+c)
+                }
+                c+=8
+            }
+            while c<d.channels {
+                let map=d.mapping[c].to_u64()
+                let v=if map==255 {[0i32;8]} else {opus_to_i24x8(std.simd.f32x8.load_slice(d.pcm,map*d.pcm_stride+i))}
+                for j in 0..8u64 {pcm[(i+j)*d.channels+c]=v[j]}
+                c+=1
+            }
+            i+=8
+        }
+        while i<samples {
+            for c in 0..d.channels {
+                let x=opus_multi_sample(d,d.mapping[c].to_u64(),i)
+                pcm[i*d.channels+c]=opus_to_i24(x)
+            }
+            i+=1
+        }
+        return
+    }
+    for c in 0..d.channels {
+        let map=d.mapping[c].to_u64()
+        if map==255 {
+            for i in 0..samples {pcm[i*d.channels+c]=0}
+        } else {
+            let src=d.pcm[map*d.pcm_stride..map*d.pcm_stride+samples]
+            let i=0u64
+            while i+8<=samples {
+                let values=opus_to_i24x8(std.simd.f32x8.load_slice(src,i))
+                for j in 0..8u64 {pcm[(i+j)*d.channels+c]=values[j]}
+                i+=8
+            }
+            while i<samples {
+                let x=src[i]
+                pcm[i*d.channels+c]=opus_to_i24(x)
+                i+=1
+            }
+        }
     }
 }
 
