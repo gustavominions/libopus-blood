@@ -1,0 +1,297 @@
+// Copyright (c) 2006-2011, Skype Limited.
+// See LICENSE.
+namespace opus
+
+priv const SILK_FIX_SINE_FREQ:[i16;27]=[12111,9804,8235,7100,6239,5565,5022,4575,4202,3885,3612,3375,3167,2984,2820,2674,2542,2422,2313,2214,2123,2038,1961,1889,1822,1760,1702]
+
+@overflow(wrap)
+priv fn silk_fixed_sine_window(mut out:[i16],x:[i16],falling:bool) {
+    let n=x.len()
+    let f=SILK_FIX_SINE_FREQ[n/4-4].to_i32()
+    let c=fix_mulwb(f,-f)
+    let a:i32=if falling {65536} else {0}
+    let b=if falling {65536+(c>>1)+(n.to_i32()>>4)} else {f+(n.to_i32()>>3)}
+    for q in 0..n/4 {
+        let k=q*4
+        out[k]=fix_mulwb((a+b)>>1,x[k].to_i32()).to_i16()
+        out[k+1]=fix_mulwb(b,x[k+1].to_i32()).to_i16()
+        a=fix_min(65536,fix_mulwb(b,c)+2*b-a+1)
+        out[k+2]=fix_mulwb((a+b)>>1,x[k+2].to_i32()).to_i16()
+        out[k+3]=fix_mulwb(a,x[k+3].to_i32()).to_i16()
+        b=fix_min(65536,fix_mulwb(a,c)+2*a-b)
+    }
+}
+
+@overflow(wrap)
+priv fn silk_fixed_autocorrelation(x:[i16],mut corr:[i32]) -> i32 {
+    let count=std.num.min(x.len(),corr.len())
+    celt_fixed_autocorr(x,[],mut corr[..count])
+}
+
+@overflow(wrap)
+priv fn silk_fixed_warped_autocorrelation(x:[i16],warping:i32,mut corr:[i32]) -> i32 {
+    let order=corr.len()-1
+    let state=[0i32;25]
+    let ac=[0i64;25]
+    for v in x {
+        let a=v.to_i32()<<13
+        for j in 0..order/2 {
+            let i=2*j
+            let b=fix_mlawb(state[i],state[i+1]-a,warping)
+            state[i]=a
+            ac[i]+=(a.to_i64()*state[0].to_i64())>>16
+            a=fix_mlawb(state[i+1],state[i+2]-b,warping)
+            state[i+1]=b
+            ac[i+1]+=(b.to_i64()*state[0].to_i64())>>16
+        }
+        state[order]=a
+        ac[order]+=(a.to_i64()*state[0].to_i64())>>16
+    }
+    let sh=fix_limit(ac[0].to_u64().leading_zeros().to_i32()-35,-22,20)
+    for i in 0..order+1 {corr[i]=(if sh>=0 {ac[i]<<sh.to_i64()} else {ac[i]>>(-sh).to_i64()}).to_i32()}
+    -10-sh
+}
+
+@overflow(wrap)
+priv fn silk_fixed_schur(ac:[i32],mut rc:[i16]) -> i32 {
+    let p=rc.len()
+    let a=[0i32;25]
+    let b=[0i32;25]
+    let sh=fix_clz(ac[0])-2
+    for k in 0..p+1 {
+        let v=if sh<0 {ac[k]>>1} else {ac[k]<<sh}
+        a[k]=v;b[k]=v
+    }
+    let k:u64=0
+    while k<p {
+        if a[k+1].abs()>=b[0] {
+            rc[k]=if a[k+1]>0 {-32440} else {32440}
+            k+=1
+            break
+        }
+        let q=fix_sat16(-a[k+1]/fix_max(1,b[0]>>15)).to_i32()
+        rc[k]=q.to_i16()
+        for n in 0..p-k {
+            let v=a[n+k+1]
+            let w=b[n]
+            a[n+k+1]=fix_mlawb(v,w<<1,q)
+            b[n]=fix_mlawb(w,v<<1,q)
+        }
+        k+=1
+    }
+    for i in k..p {rc[i]=0}
+    fix_max(1,b[0])
+}
+
+@overflow(wrap)
+priv fn silk_fixed_schur64(ac:[i32],mut rc:[i32]) -> i32 {
+    let p=rc.len()
+    if ac[0]<=0 {rc.fill(0);return 0}
+    let a=[0i32;25]
+    let b=[0i32;25]
+    for k in 0..p+1 {a[k]=ac[k];b[k]=ac[k]}
+    let k:u64=0
+    while k<p {
+        if a[k+1].abs()>=b[0] {
+            rc[k]=if a[k+1]>0 {-64881} else {64881}
+            k+=1
+            break
+        }
+        let q=fix_div(-a[k+1],b[0],31)
+        rc[k]=fix_round(q,15)
+        for n in 0..p-k {
+            let v=a[n+k+1]
+            let w=b[n]
+            a[n+k+1]=v+fix_mmul(w<<1,q)
+            b[n]=w+fix_mmul(v<<1,q)
+        }
+        k+=1
+    }
+    for i in k..p {rc[i]=0}
+    fix_max(1,b[0])
+}
+
+@overflow(wrap)
+priv fn silk_fixed_k2a(rc:[i16],mut a:[i32]) {
+    for k in 0..rc.len() {
+        let q=rc[k].to_i32()
+        for n in 0..(k+1)/2 {
+            let x=a[n]
+            let y=a[k-n-1]
+            a[n]=fix_mlawb(x,y<<1,q)
+            a[k-n-1]=fix_mlawb(y,x<<1,q)
+        }
+        a[k]=-(q<<9)
+    }
+}
+
+@overflow(wrap)
+priv fn silk_fixed_k2a16(rc:[i32],mut a:[i32]) {
+    for k in 0..rc.len() {
+        let q=rc[k]
+        for n in 0..(k+1)/2 {
+            let x=a[n]
+            let y=a[k-n-1]
+            a[n]=x+fix_mulww(y,q)
+            a[k-n-1]=y+fix_mulww(x,q)
+        }
+        a[k]=-(q<<8)
+    }
+}
+
+@overflow(wrap)
+priv fn silk_fixed_dot16(x:[i16],y:[i16]) -> i64 {
+    let s:i64=0
+    for i in 0..x.len() {s+=x[i].to_i64()*y[i].to_i64()}
+    s
+}
+
+@overflow(wrap)
+priv fn silk_fixed_burg(x:[i16],min_inv:i32,len:u64,parts:u64,mut a:[i32]) -> (i32,i32) {
+    let d=a.len()
+    let energy=silk_fixed_dot16(x,x)+1
+    let rshift=fix_limit(36-energy.to_u64().leading_zeros().to_i32(),-16,7)
+    let c0=if rshift>0 {(energy>>rshift.to_i64()).to_i32()} else {energy.to_i32()<<-rshift}
+    let cf=[0i32;24]
+    let cl=[0i32;24]
+    let af=[0i32;24]
+    let caf=[0i32;25]
+    let cab=[0i32;25]
+    for s in 0..parts {
+        let at=s*len
+        for n in 1..d+1 {
+            let q=silk_fixed_dot16(x[at..at+len-n],x[at+n..at+len])
+            cf[n-1]+=if rshift>0 {(q>>rshift.to_i64()).to_i32()} else {q.to_i32()<<-rshift}
+        }
+    }
+    for i in 0..d {cl[i]=cf[i]}
+    caf[0]=c0+fix_mmul(42950,c0)+1
+    cab[0]=caf[0]
+    let inv:i32=1<<30
+    let reached=false
+    for n in 0..d {
+        for s in 0..parts {
+            let at=s*len
+            if rshift> -2 {
+                let x1=-(x[at+n].to_i32()<<(16-rshift))
+                let x2=-(x[at+len-n-1].to_i32()<<(16-rshift))
+                let t1=x[at+n].to_i32()<<9
+                let t2=x[at+len-n-1].to_i32()<<9
+                for k in 0..n {
+                    let v=x[at+n-k-1].to_i32()
+                    let w=x[at+len-n+k].to_i32()
+                    cf[k]=fix_mlawb(cf[k],x1,v);cl[k]=fix_mlawb(cl[k],x2,w)
+                    t1=fix_mlawb(t1,af[k],v);t2=fix_mlawb(t2,af[k],w)
+                }
+                t1=(-t1)<<(7-rshift)
+                t2=(-t2)<<(7-rshift)
+                for k in 0..n+1 {
+                    caf[k]=fix_mlawb(caf[k],t1,x[at+n-k].to_i32())
+                    cab[k]=fix_mlawb(cab[k],t2,x[at+len-n+k-1].to_i32())
+                }
+            } else {
+                let x1=-(x[at+n].to_i32()<<-rshift)
+                let x2=-(x[at+len-n-1].to_i32()<<-rshift)
+                let t1=x[at+n].to_i32()<<17
+                let t2=x[at+len-n-1].to_i32()<<17
+                for k in 0..n {
+                    let v=x[at+n-k-1].to_i32()
+                    let w=x[at+len-n+k].to_i32()
+                    cf[k]+=x1*v;cl[k]+=x2*w
+                    let q=fix_round(af[k],8)
+                    t1+=v*q;t2+=w*q
+                }
+                t1=-t1;t2=-t2
+                for k in 0..n+1 {
+                    caf[k]+=fix_mulww(t1,x[at+n-k].to_i32()<<(-rshift-1))
+                    cab[k]+=fix_mulww(t2,x[at+len-n+k-1].to_i32()<<(-rshift-1))
+                }
+            }
+        }
+        let t1=cf[n]
+        let t2=cl[n]
+        let num:i32=0
+        let nrg=cab[0]+caf[0]
+        for k in 0..n {
+            let lz=fix_min(7,fix_clz(af[k].abs())-1)
+            let q=af[k]<<lz
+            let sh=7-lz
+            t1+=fix_mmul(cl[n-k-1],q)<<sh
+            t2+=fix_mmul(cf[n-k-1],q)<<sh
+            num+=fix_mmul(cab[n-k],q)<<sh
+            nrg+=fix_mmul(cab[k+1]+caf[k+1],q)<<sh
+        }
+        caf[n+1]=t1
+        cab[n+1]=t2
+        num=-(num+t2)<<1
+        let rc=if num.abs()<nrg {fix_div(num,nrg,31)} else if num>0 {2147483647} else {-2147483647-1}
+        t1=(1<<30)-fix_mmul(rc,rc)
+        t1=fix_mmul(inv,t1)<<2
+        if t1<=min_inv {
+            t2=(1<<30)-fix_div(min_inv,inv,30)
+            rc=fix_sqrt(t2)
+            if rc>0 {
+                rc=((rc+t2/rc)>>1)<<16
+                if num<0 {rc=-rc}
+            }
+            inv=min_inv
+            reached=true
+        } else {inv=t1}
+        for k in 0..(n+1)/2 {
+            let v=af[k]
+            let w=af[n-k-1]
+            af[k]=v+(fix_mmul(w,rc)<<1)
+            af[n-k-1]=w+(fix_mmul(v,rc)<<1)
+        }
+        af[n]=rc>>6
+        if reached {break}
+        for k in 0..n+2 {
+            let v=caf[k]
+            let w=cab[n-k+1]
+            caf[k]=v+(fix_mmul(w,rc)<<1)
+            cab[n-k+1]=w+(fix_mmul(v,rc)<<1)
+        }
+    }
+    if reached {
+        for k in 0..d {a[k]=-fix_round(af[k],9)}
+        for s in 0..parts {
+            let at=s*len
+            let q=silk_fixed_dot16(x[at..at+d],x[at..at+d])
+            c0-=if rshift>0 {(q>>rshift.to_i64()).to_i32()} else {q.to_i32()<<-rshift}
+        }
+        (fix_mmul(inv,c0)<<2,-rshift)
+    } else {
+        let nrg=caf[0]
+        let sum:i32=65536
+        for k in 0..d {
+            let q=fix_round(af[k],9)
+            nrg+=fix_mulww(caf[k+1],q)
+            sum+=fix_mulww(q,q)
+            a[k]=-q
+        }
+        (nrg+fix_mulww(fix_mmul(42950,c0),-sum),-rshift)
+    }
+}
+
+@overflow(wrap)
+priv fn silk_fixed_bwexpand(mut a:[i16],chirp0:i32) {
+    let chirp=chirp0
+    let delta=chirp-65536
+    for i in 0..a.len()-1 {
+        a[i]=fix_round(chirp*a[i].to_i32(),16).to_i16()
+        chirp+=fix_round(chirp*delta,16)
+    }
+    let last=a.len()-1
+    a[last]=fix_round(chirp*a[last].to_i32(),16).to_i16()
+}
+
+@overflow(wrap)
+priv fn silk_fixed_lpc_filter(x:[i16],a:[i16],mut out:[i16]) {
+    let d=a.len()
+    for i in 0..d {out[i]=0}
+    for i in d..x.len() {
+        let sum:i32=0
+        for j in 0..d {sum+=a[j].to_i32()*x[i-j-1].to_i32()}
+        out[i]=fix_sat16(fix_round((x[i].to_i32()<<12)-sum,12))
+    }
+}

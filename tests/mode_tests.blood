@@ -377,3 +377,18 @@ test "opus fixed packet and plc" {
         } else {assert false}
     } else {assert false}
 }
+
+test "fixed silk lpc and pitch analysis" {
+    let x=[0i16;672]
+    for i in 0..672u64 {x[i]=(celt_fix_cos((i.to_i32()*1300))>>2).to_i16()}
+    let a=[0i32;16]
+    let (energy,q)=silk_fixed_burg(x[..384],1<<26,96,4,mut a)
+    assert energy>0
+    assert q>=-7 && q<=16
+    let res=[0i16;672]
+    let p=silk_fixed_find_pitch(x,16,4,16,2,40000,0,0,0,128,0,1,false,mut res)
+    assert p.gain>0
+    assert p.signal==2
+    assert p.pitch.voiced
+    assert p.pitch.lag[0]>0
+}

@@ -1,0 +1,38 @@
+namespace opus
+
+@overflow(wrap)
+pub fn main() -> u8 needs {std.sys.Stdio} fails {std.sys.IoError} {
+    for fs in [8u64,12,16] {
+        for sub in [2u64,4] {
+            for complexity in 0..3u64 {
+                for trial in 0..128u64 {
+                    let n=(20+sub*5)*fs
+                    let seed:u32=0x731291fd+trial.to_u32()
+                    let x=[0i16;672]
+                    for i in 0..n+2*fs {
+                        seed=celt_rand(seed)
+                        let noise=((seed&65535).to_i32()-32768)>>(trial%6).to_i32()
+                        let wave=celt_fix_cos((i.to_i32()*((trial%23+1).to_i32()*137)+seed.to_i32()%21))>>1
+                        x[i]=(if trial%4==0 {noise} else if trial%7==0 {wave+noise/4} else {wave}).to_i16()
+                    }
+                    let prev=if trial%3==0 {0} else {2*fs.to_i32()+(trial%100).to_i32()}
+                    let prev_corr=(trial%9).to_i32()*3600
+                    let thres1=36000+(trial%7).to_i32()*3500
+                    let thres2=2000+(trial%7).to_i32()*700
+                    let q=silk_fixed_pitch_search(x[..n],prev,prev_corr,thres1,thres2,fs,complexity,sub)
+                    let voiced:i32=if q.voiced {1} else {0}
+                    let res=[0i16;672]
+                    let order=6+2*(trial%6)
+                    let activity=(trial%16).to_i32()*16
+                    let tilt=((trial%17).to_i32()-8)*3000
+                    let a=silk_fixed_find_pitch(x,fs,sub,order,complexity,thres1,prev,prev_corr,if trial%2==0 {1} else {2},activity,tilt,if trial%5==0 {0} else {1},trial%7==0,mut res)
+                    let h:u64=14695981039346656037
+                    for i in 0..n+2*fs {h=(h^res[i].to_i32().to_u32().to_u64())*1099511628211}
+                    std.sys.Stdio.write_out(std.bytes.of_str("$fs $sub $complexity $trial $voiced ${q.index} ${q.contour} ${q.correlation} ${q.lag[0]} ${q.lag[1]} ${q.lag[2]} ${q.lag[3]} ${a.gain} ${a.signal} ${a.pitch.index} ${a.pitch.contour} ${a.pitch.correlation} $h
+"))?
+                }
+            }
+        }
+    }
+    0
+}

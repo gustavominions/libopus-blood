@@ -1,0 +1,57 @@
+namespace opus
+
+@overflow(wrap)
+priv fn silk_fixed_lpc_digest(x:[i32],h0:u64) -> u64 {
+    let h=h0
+    for v in x {h=(h^v.to_u32().to_u64())*1099511628211}
+    h
+}
+
+@overflow(wrap)
+pub fn main() -> u8 needs {std.sys.Stdio} fails {std.sys.IoError} {
+    for len in [40u64,56,64,80,96] {
+        for parts in [2u64,4] {
+            for p in [10u64,16,24] {
+                for trial in 0..64u64 {
+                    let seed:u32=0x18ead11f+trial.to_u32()
+                    let x=[0i16;384]
+                    for i in 0..len*parts {
+                        seed=celt_rand(seed)
+                        let v=((seed&65535).to_i32()-32768)>>(trial%12).to_i32()
+                        x[i]=(if trial%7==0 {0} else if trial%5==0 {celt_fix_cos((i.to_i32()*791+trial.to_i32()*32))>>2} else {v}).to_i16()
+                    }
+                    let h:u64=14695981039346656037
+                    let win=[0i16;120]
+                    let wlen=std.num.min(len*parts,16+4*(trial%27))
+                    silk_fixed_sine_window(mut win[..wlen],x[..wlen],trial%2!=0)
+                    for i in 0..wlen {h=(h^win[i].to_i32().to_u32().to_u64())*1099511628211}
+                    let ac=[0i32;25]
+                    let scale=silk_fixed_autocorrelation(x[..len*parts],mut ac[..p+1])
+                    h=silk_fixed_lpc_digest(ac[..p+1],h)
+                    h=silk_fixed_lpc_digest([scale],h)
+                    let rc=[0i16;24]
+                    let a=[0i32;24]
+                    let e=silk_fixed_schur(ac[..p+1],mut rc[..p])
+                    silk_fixed_k2a(rc[..p],mut a[..p])
+                    for i in 0..p {h=(h^rc[i].to_i32().to_u32().to_u64())*1099511628211}
+                    h=silk_fixed_lpc_digest(a[..p],h)
+                    h=silk_fixed_lpc_digest([e],h)
+                    let scale2=silk_fixed_warped_autocorrelation(x[..len*parts],(trial%7).to_i32()*2500,mut ac[..p+1])
+                    h=silk_fixed_lpc_digest(ac[..p+1],h)
+                    h=silk_fixed_lpc_digest([scale2],h)
+                    let r=[0i32;24]
+                    let e2=silk_fixed_schur64(ac[..p+1],mut r[..p])
+                    silk_fixed_k2a16(r[..p],mut a[..p])
+                    h=silk_fixed_lpc_digest(r[..p],h)
+                    h=silk_fixed_lpc_digest(a[..p],h)
+                    h=silk_fixed_lpc_digest([e2],h)
+                    let (nrg,q)=silk_fixed_burg(x[..len*parts],1i32<<(20+(trial%10).to_i32()),len,parts,mut a[..p])
+                    h=silk_fixed_lpc_digest(a[..p],h)
+                    h=silk_fixed_lpc_digest([nrg,q],h)
+                    std.sys.Stdio.write_out(std.bytes.of_str("$len $parts $p $trial $h\n"))?
+                }
+            }
+        }
+    }
+    0
+}
