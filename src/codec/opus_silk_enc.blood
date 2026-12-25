@@ -587,7 +587,7 @@ priv fn senc_take_input(mut c: SilkEncChannel, mut k: SilkEncScratch, pcm: [i16]
     } else {
         for i in 0..n { k.api[i] = pcm[api_channels * i + side] }
     }
-    let to = c.frame_len + 2
+    let to = n*c.rs.out_khz/c.rs.khz + 2
     c.rs.run(k.api[..n], mut c.input[2..to])
 }
 
@@ -645,7 +645,7 @@ pub fn SilkEncoder.encode(
             senc_take_input(mut s.ch[1], mut k, part, 2, 1, false)
         } else {
             senc_take_input(mut s.ch[0], mut k, part, q.api_channels, 0, q.api_channels == 2)
-            if q.api_channels == 2 && s.prev_channels == 2 && at == 0 {
+            if q.api_channels == 2 && s.prev_channels == 2 && at == 0 && s.ch[1].fs_khz == s.ch[0].fs_khz {
                 senc_take_input(mut s.ch[1], mut k, part, 2, 0, true)
                 for i in 2..len + 2 { s.ch[0].input[i] = ((s.ch[0].input[i].to_i32() + s.ch[1].input[i].to_i32()) >> 1).to_i16() }
             }

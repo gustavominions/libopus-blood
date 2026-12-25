@@ -1,0 +1,39 @@
+namespace opus
+
+@overflow(wrap)
+pub fn main() -> u8 needs {std.sys.Stdio} fails {std.sys.IoError} {
+    let seed:u32=0x519326df
+    let pcm=[0i16;23040]
+    let out=[0u8;7657]
+    let k=OpusEncScratch.new()
+    for rate in [8000u64,12000,16000,24000,48000] {
+        for channels in [1u64,2] {
+            for app in [2048i32,2049,2051,2052,2053] {
+                let e=match OpusEncoder.new(rate,channels,match app {2048=>.Voip,2049=>.Audio,2051=>.LowDelay,2052=>.SilkOnly,_=>.CeltOnly}) {.Some(v)=>v,_=>return 1}
+                for f in 0..128u64 {
+                    let units=[1u64,2,4,8,16,24,32,40,48][(f*7+f/9)%9]
+                    if app==2052&&units<4 {units=4}
+                    let mode=(f/4)%8
+                    let bitrate=[6000i32,12000,24000,64000,128000,500,96000,16000][mode]*channels.to_i32()
+                    let complexity=(f/8%11).to_i32()
+                    let vbr=(f/3)%2==0
+                    let channels_override=if channels==2&&mode%3==0 {1u64} else {0}
+                    let signal=match mode%3 {0=>OpusSignal.Voice,1=>OpusSignal.Music,_=>OpusSignal.Auto}
+                    let bw=match mode%4 {0=>OpusBandwidth.Narrow,1=>OpusBandwidth.Wide,_=>OpusBandwidth.Auto}
+                    e.configure(OpusConfig {bitrate,complexity,vbr,constrained:mode%2==0,channels:channels_override,signal,bandwidth:bw,dtx:mode==5||mode==7,fec:mode==0||mode==7,loss:if mode==0||mode==7 {20} else {0}})
+                    let n=rate*units/400
+                    for i in 0..n*channels {seed=celt_rand(seed);pcm[i]=if f%23>=18 {0} else {(((seed>>16).to_i32()-32768)>>(f%6).to_i32()).to_i16()}}
+                    out.fill(0xdd)
+                    let used=match e.encode(mut k,pcm[..n*channels],mut out[..7656]) {.Some(v)=>v,_=>0}
+                    if used>7656||out[7656]!=0xdd {return 3}
+                    let rng=e.final_range()
+                    let b=std.bytes.Bytes.with_capacity(2*used+1)
+                    if used==0 {b.push_bytes(std.bytes.of_str("-"))} else {for v in out[..used] {b.push_hex(v.to_u64(),2,.Lower)}}
+                    let hex=std.text.from_utf8_lossy(b.view_of())
+                    std.sys.Stdio.write_out(std.bytes.of_str("$rate $channels $app $f $units $used $rng $hex\n"))?
+                }
+            }
+        }
+    }
+    0
+}

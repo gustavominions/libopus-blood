@@ -788,7 +788,7 @@ priv fn enc_packet(mut e: OpusEncoder, mut k: OpusEncScratch, n: u64, depth: i32
         redundancy = true
         celt_to_silk = e.s.mode != .Celt
         if !celt_to_silk {
-            if size >= rate / 100 {
+            if size >= rate / 100 && enc_redundancy_bytes(limit,e.s.bitrate,frames,e.s.stream_channels)!=0 {
                 // The last frame of the old mode carries the first one of CELT.
                 e.s.mode = e.s.prev_mode
                 to_celt = true
