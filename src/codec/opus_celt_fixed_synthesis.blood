@@ -18,15 +18,28 @@ priv fn celt_fixed_sig_sat(x:i32) -> i32 { fix_max(-CELT_FIX_SIG_SAT,fix_min(CEL
 priv fn celt_fixed_synthesis(mode:CeltMode,m:CeltFixedMdct,mut k:CeltFixedSynthesisScratch,x:[i32],log:[i32],
     start:u64,end:u64,coded:u64,channels:u64,transient:bool,lm:u64,downsample:u64,silence:bool,
     mut out0:[i32],mut out1:[i32]) -> bool {
+    celt_fixed_synthesis_ext(mode,m,mut k,x,log,start,end,coded,channels,transient,lm,downsample,silence,mut out0,mut out1,[],0)
+}
+
+@overflow(wrap)
+priv fn celt_fixed_synthesis_ext(mode:CeltMode,m:CeltFixedMdct,mut k:CeltFixedSynthesisScratch,x:[i32],log:[i32],
+    start:u64,end:u64,coded:u64,channels:u64,transient:bool,lm:u64,downsample:u64,silence:bool,
+    mut out0:[i32],mut out1:[i32],highlog:[i32],high_end:u64) -> bool {
     if lm>mode.max_lm || coded<1 || coded>2 || channels<1 || channels>2 || downsample==0 { return false }
     let n=mode.short<<lm
     let stride=mode.bands.len()-1
     if start>=end || end>mode.effective || x.len()<coded*n || log.len()<coded*stride { return false }
     if out0.len()<n+mode.overlap/2 || (channels==2 && out1.len()<n+mode.overlap/2) { return false }
-    celt_fixed_denormalise(mode,x[..n],mut k.freq[..n],log[..stride],start,end,lm,downsample,silence)
+    celt_fixed_denormalise(mode,x[..n],mut k.freq[..n],log[..stride],start,end,lm,downsample,silence,m.qext)
     if coded==2 {
-        celt_fixed_denormalise(mode,x[n..2*n],mut k.freq2[..n],log[stride..2*stride],start,end,lm,downsample,silence)
-        if channels==1 { for i in 0..n { k.freq[i]=(k.freq[i]>>1)+(k.freq2[i]>>1) } }
+        celt_fixed_denormalise(mode,x[n..2*n],mut k.freq2[..n],log[stride..2*stride],start,end,lm,downsample,silence,m.qext)
+    }
+    if high_end>0&&!silence {
+        celt_fixed_denormalise_high(x[..n],mut k.freq[..n],highlog[..14],high_end,lm,n/downsample)
+        if coded==2 {celt_fixed_denormalise_high(x[n..2*n],mut k.freq2[..n],highlog[14..28],high_end,lm,n/downsample)}
+    }
+    if coded==2&&channels==1 {
+        for i in 0..n {k.freq[i]=(k.freq[i]>>1)+(k.freq2[i]>>1)}
     }
     let blocks:u64=if transient { 1u64<<lm } else { 1 }
     let width=n/blocks
@@ -48,6 +61,21 @@ priv fn celt_fixed_synthesis(mode:CeltMode,m:CeltFixedMdct,mut k:CeltFixedSynthe
         if channels==2 { out1[i]=celt_fixed_sig_sat(out1[i]) }
     }
     true
+}
+
+@overflow(wrap)
+priv fn celt_fixed_denormalise_high(x:[i32],mut freq:[i32],log:[i32],end:u64,lm:u64,bound:u64) {
+    for i in 0..end {
+        let lg=log[i]+(CELT_FIX_MEANS[i]<<20)
+        let shift=17-(lg>>CELT_DB_SHIFT)
+        let g:i32=0
+        if shift>=31 {shift=0}
+        else if shift<0 {shift=0;g=2147483647}
+        else {g=qext_fixed_exp2_frac(lg&(CELT_FIX_UNIT-1))<<2}
+        for j in QEXT_BANDS_240[i].to_u64()<<lm..std.num.min(bound,QEXT_BANDS_240[i+1].to_u64()<<lm) {
+            freq[j]=celt_fix_pshr(celt_fix_q31(x[j]<<(30-CELT_NORM_SHIFT),g),shift)
+        }
+    }
 }
 
 priv fn celt_fixed_preemph(rate:u64) -> [i32;4] {
@@ -162,5 +190,39 @@ priv fn celt_fixed_comb_copy(mut y:[i32],x:[i32],at:u64,n:u64,a:CeltFixedComb,b:
     }
     for i in fade..n {
         y[i]=if b.gain==0 { x[at+i] } else { celt_fixed_sig_sat(x[at+i]+celt_fixed_comb_tap(x,at+i,t1,g1)-1) }
+    }
+}
+
+
+@overflow(wrap)
+priv fn celt_qext_comb_gains(a:CeltFixedComb) -> [i32;3] {
+    let taps:[i32;9]=[10048,7112,4248,15200,8784,0,26208,3280,0]
+    let t=3*a.tapset
+    [2*a.gain*taps[t],2*a.gain*taps[t+1],2*a.gain*taps[t+2]]
+}
+
+@overflow(wrap)
+priv fn celt_qext_comb_tap(x:[i32],at:u64,t:u64,g:[i32;3]) -> i32 {
+    let p=at-t
+    celt_qext_p31(g[0],x[p])+celt_qext_p31(g[1],x[p-1]+x[p+1])+celt_qext_p31(g[2],x[p-2]+x[p+2])
+}
+
+@overflow(wrap)
+priv fn celt_fixed_comb_mode(mut x:[i32],at:u64,n:u64,a:CeltFixedComb,b:CeltFixedComb,m:CeltFixedMdct) {
+    if !m.qext {celt_fixed_comb(mut x,at,n,a,b,m.window);return}
+    if a.gain==0&&b.gain==0 {return}
+    let t0=std.num.max(a.period,15)
+    let t1=std.num.max(b.period,15)
+    let g0=celt_qext_comb_gains(a)
+    let g1=celt_qext_comb_gains(b)
+    let fade=if t0==t1&&a.gain==b.gain&&a.tapset==b.tapset {0} else {m.qwindow.len()}
+    for i in 0..fade {
+        let f=celt_fix_q31(m.qwindow[i],m.qwindow[i])
+        let g=[celt_fix_q31(2147483647-f,g0[0]),celt_fix_q31(2147483647-f,g0[1]),celt_fix_q31(2147483647-f,g0[2])]
+        let h=[celt_fix_q31(f,g1[0]),celt_fix_q31(f,g1[1]),celt_fix_q31(f,g1[2])]
+        x[at+i]=celt_fixed_sig_sat(x[at+i]+celt_qext_comb_tap(x,at+i,t0,g)+celt_qext_comb_tap(x,at+i,t1,h)-3)
+    }
+    if b.gain!=0 {
+        for i in fade..n {x[at+i]=celt_fixed_sig_sat(x[at+i]+celt_qext_comb_tap(x,at+i,t1,g1)-1)}
     }
 }

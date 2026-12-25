@@ -26,6 +26,7 @@ priv struct CeltFixedDecoder {
     comb_old:CeltFixedComb=CeltFixedComb {period:0}
     preemph:[i32;2]=[0;2]
     energy:[i32;50]=[0;50]
+    qext_energy:[i32;28]=[0;28]
     log1:[i32;50]=[-469762048;50]
     log2:[i32;50]=[-469762048;50]
     floor:[i32;50]=[0;50]
@@ -168,6 +169,14 @@ priv fn celt_fixed_decode_output(
     mut s:CeltFixedDecoder,mode:CeltMode,m:CeltFixedMdct,mut k:CeltFixedDecoderScratch,mut r:OpusRange,
     bytes:u64,mut pcm:[i16],mut res:[i32],n:u64,chans:u64,start:u64,end:u64,accum:bool,res24:bool,
 ) -> bool {
+    celt_fixed_decode_output_ext(mut s,mode,m,mut k,mut r,bytes,mut pcm,mut res,n,chans,start,end,accum,res24,[])
+}
+
+@overflow(wrap)
+priv fn celt_fixed_decode_output_ext(
+    mut s:CeltFixedDecoder,mode:CeltMode,m:CeltFixedMdct,mut k:CeltFixedDecoderScratch,mut r:OpusRange,
+    bytes:u64,mut pcm:[i16],mut res:[i32],n:u64,chans:u64,start:u64,end:u64,accum:bool,res24:bool,payload:[u8],
+) -> bool {
     let lm:u64=0
     while lm<=mode.max_lm && (mode.short<<lm)!=n { lm+=1 }
     let stride=mode.bands.len()-1
@@ -247,22 +256,59 @@ priv fn celt_fixed_decode_output(
 
     let band = CeltBand { intensity: a.intensity, spread, seed: s.rng, no_inversion: s.no_inversion }
     let view=CeltBandView { bands:mode.bands, logn:mode.logn, cache_index:mode.cache_index, cache_bits:mode.cache_bits }
-    let masks = celt_fixed_all_bands_mode(view,mut band, mut r, mut k.w, start, end, chans, a, tf, transient, (total << 3) - anti, lm)
-    let refill = anti > 0 && r.bits(1) != 0
-    celt_fixed_final_decode(mut r,mut s.energy,start,end,stride,chans,a,total-r.tell())
+    let has_payload=!payload.is_empty()
+    let q=QextBandDec {r:OpusRange.new(payload),enabled:m.qext,total:(payload.len()*64).to_i32()}
+    let high_end:u64=0
+    let masks=[0u8;50]
+    if has_payload {
+        let high_intensity:u64=0
+        let high_dual=false
+        if end==stride&&mode.rate==48000&&mode.short==120 {
+            high_end=if q.r.bit_logp(1) {14} else {2}
+            if high_end>2 {return false}
+            if chans==2 {
+                high_intensity=q.r.uint((high_end+1).to_u32()).to_u64()
+                if high_intensity!=0 {high_dual=q.r.bit_logp(1)}
+            }
+            let intra=q.r.tell()+3<=(payload.len()*8).to_i32()&&q.r.bit_logp(3)
+            celt_fixed_energy_decode(mut q.r,mut s.qext_energy,0,high_end,14,chans,lm,intra)
+        }
+        let extra=qext_decode_allocation(mode,QextRateSpec {start,end,high:high_end,chans,lm,total:q.total-q.r.tell_frac()-1},mut q.r)
+        celt_fixed_fine_decode(mut q.r,mut s.energy,start,end,stride,chans,extra.fine[..stride],a.fine)
+        masks=celt_fixed_all_bands_mode_ext(view,mut band,mut r,mut k.w,start,end,chans,a,tf,transient,(total<<3)-anti,lm,mut q,extra.pulses[..stride],cap)
+        if high_end!=0 {
+            let hv=CeltBandView {bands:QEXT_BANDS_240,logn:QEXT_LOGN_240,cache_index:QEXT_CACHE_INDEX50,cache_bits:QEXT_CACHE_BITS50}
+            let alloc=CeltAlloc {coded:high_end,intensity:high_intensity,dual:high_dual,balance:q.total-q.r.tell_frac()}
+            for i in 0..high_end {
+                alloc.pulses[i]=extra.pulses[stride+i]
+                alloc.balance-=extra.pulses[stride+i]+chans.to_i32()*extra.fine[stride+i]*8
+            }
+            celt_fixed_fine_decode(mut q.r,mut s.qext_energy,0,high_end,14,chans,extra.fine[stride..],[])
+            let dummy=QextBandDec {r:OpusRange.new([]),enabled:true,highband:true}
+            band.intensity=high_intensity
+            let _=celt_fixed_all_bands_mode_ext(hv,mut band,mut q.r,mut k.w,0,high_end,chans,alloc,[0i32;25],transient,q.total,lm,mut dummy,[],[])
+        }
+    } else if m.qext {
+        masks=celt_fixed_all_bands_mode_ext(view,mut band,mut r,mut k.w,start,end,chans,a,tf,transient,(total<<3)-anti,lm,mut q,[],cap)
+    } else {masks=celt_fixed_all_bands_mode(view,mut band,mut r,mut k.w,start,end,chans,a,tf,transient,(total<<3)-anti,lm)}
+    let refill=anti>0&&r.bits(1)!=0
+    if has_payload {
+        let discard=s.energy
+        celt_fixed_final_decode(mut r,mut discard,start,end,stride,chans,a,total-r.tell())
+    } else {celt_fixed_final_decode(mut r,mut s.energy,start,end,stride,chans,a,total-r.tell())}
     if chans==2 { for i in 0..n { k.w[n+i]=k.w[CELT_RIGHT+i] } }
-    if refill { celt_fixed_anti_collapse(mode,mut k.w,masks,lm,chans,n,start,end,s.energy,s.log1,s.log2,a.pulses,band.seed,false) }
+    if refill { celt_fixed_anti_collapse_mode(mode,mut k.w,masks,lm,chans,n,start,end,s.energy,s.log1,s.log2,a.pulses,band.seed,false,m.qext) }
     if silence { for i in 0..chans * stride { s.energy[i] = -28*CELT_FIX_UNIT } }
 
-    if !celt_fixed_decoder_synthesis(mut s,mode,m,mut k,n,lm,chans,start,end,transient,silence) { return false }
+    if !celt_fixed_decoder_synthesis_ext(mut s,mode,m,mut k,n,lm,chans,start,end,transient,silence,high_end) { return false }
     let size=CELT_HISTORY+mode.overlap
     let at=CELT_HISTORY-n
     s.comb.period=std.num.max(15,s.comb.period)
     s.comb_old.period=std.num.max(15,s.comb_old.period)
     for c in 0..s.chans {
         let pos=c*size+at
-        celt_fixed_comb(mut s.mem,pos,mode.short,s.comb_old,s.comb,m.window)
-        if lm!=0 { celt_fixed_comb(mut s.mem,pos+mode.short,n-mode.short,s.comb,comb,m.window) }
+        celt_fixed_comb_mode(mut s.mem,pos,mode.short,s.comb_old,s.comb,m)
+        if lm!=0 { celt_fixed_comb_mode(mut s.mem,pos+mode.short,n-mode.short,s.comb,comb,m) }
     }
     s.comb_old = if lm != 0 { comb } else { s.comb }
     s.comb = comb
@@ -287,20 +333,26 @@ priv fn celt_fixed_decode_output(
             s.log2[c * stride + i] = -28*CELT_FIX_UNIT
         }
     }
-    s.rng = r.rng
+    s.rng=if has_payload {r.rng^q.r.rng} else {r.rng}
     if res.len()!=0 {celt_fixed_decoder_res(mut s,mode,mut res,n,accum,res24)} else {celt_fixed_decoder_output(mut s,mode,mut pcm,n,accum)}
     s.lost=0
     s.plc=0
     s.noise=false
     s.normal=true
     s.fold=false
-    r.tell() <= total
+    r.tell()<=total&&(!has_payload||q.r.tell()<=(payload.len()*8).to_i32())
 }
 
 
 @overflow(wrap)
 priv fn celt_fixed_decoder_synthesis(mut s:CeltFixedDecoder,mode:CeltMode,m:CeltFixedMdct,mut k:CeltFixedDecoderScratch,n:u64,lm:u64,chans:u64,
     start:u64,end:u64,transient:bool,silence:bool) -> bool {
+    celt_fixed_decoder_synthesis_ext(mut s,mode,m,mut k,n,lm,chans,start,end,transient,silence,0)
+}
+
+@overflow(wrap)
+priv fn celt_fixed_decoder_synthesis_ext(mut s:CeltFixedDecoder,mode:CeltMode,m:CeltFixedMdct,mut k:CeltFixedDecoderScratch,n:u64,lm:u64,chans:u64,
+    start:u64,end:u64,transient:bool,silence:bool,high_end:u64) -> bool {
     let size=CELT_HISTORY+mode.overlap
     let at=CELT_HISTORY-n
     for c in 0..s.chans { s.mem.copy_within(c*size,c*size+n,size-n) }
@@ -310,7 +362,7 @@ priv fn celt_fixed_decoder_synthesis(mut s:CeltFixedDecoder,mode:CeltMode,m:Celt
         k.left[i]=s.mem[at+i]
         if s.chans==2 { k.right[i]=s.mem[size+at+i] }
     }
-    if !celt_fixed_synthesis(mode,m,mut k.synthesis,k.w,s.energy,start,std.num.min(end,mode.effective),chans,s.chans,transient,lm,s.downsample,silence,mut k.left,mut k.right) { return false }
+    if !celt_fixed_synthesis_ext(mode,m,mut k.synthesis,k.w,s.energy,start,std.num.min(end,mode.effective),chans,s.chans,transient,lm,s.downsample,silence,mut k.left,mut k.right,s.qext_energy,high_end) { return false }
     for i in 0..n+tail {
         s.mem[at+i]=k.left[i]
         if s.chans==2 { s.mem[size+at+i]=k.right[i] }
@@ -357,8 +409,8 @@ priv fn celt_fixed_noise_plc(mut s:CeltFixedDecoder,mode:CeltMode,m:CeltFixedMdc
     s.comb_old.period=std.num.max(15,s.comb_old.period)
     for c in 0..s.chans {
         let at=c*size+CELT_HISTORY-n
-        celt_fixed_comb(mut s.mem,at,mode.short,s.comb_old,s.comb,m.window)
-        if lm!=0 { celt_fixed_comb(mut s.mem,at+mode.short,n-mode.short,s.comb,s.comb,m.window) }
+        celt_fixed_comb_mode(mut s.mem,at,mode.short,s.comb_old,s.comb,m)
+        if lm!=0 { celt_fixed_comb_mode(mut s.mem,at+mode.short,n-mode.short,s.comb,s.comb,m) }
     }
     s.comb_old=s.comb
     s.skip_plc=true

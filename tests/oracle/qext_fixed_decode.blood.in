@@ -1,0 +1,60 @@
+namespace opus
+@overflow(wrap)
+pub fn main() -> u8 needs {std.sys.Stdio,std.sys.Fs} fails {std.sys.IoError} {
+    let res24=true
+    let records=std.sys.Fs.read("records.bin")?
+    let d=match OpusFixedDecoder.new_qext(48000,1,res24) {.Some(v)=>v,_=>return 1}
+    let k=OpusFixedScratch.new()
+    let pcm=[0i32;5760]
+    let at:u64=0
+    let last:u32=0
+    let count:u64=0
+    let extension_count:u64=0
+    let sum:f64=0.0
+    let err:f64=0.0
+    let max:i32=0
+    let exact:u64=0
+    let bad:u64=0
+    while at<records.len() {
+        let id=neural_u32(records,at)
+        let rate=neural_u32(records,at+4).to_u64()
+        let ch=neural_u32(records,at+8).to_u64()
+        let n=neural_u32(records,at+12).to_u64()
+        let len=neural_u32(records,at+16).to_u64()
+        let range=neural_u32(records,at+20)
+        at+=24
+        let p=records[at..at+len]
+        at+=len
+        if id!=last {d=match OpusFixedDecoder.new_qext(rate,ch,res24) {.Some(v)=>v,_=>return 2};last=id}
+        let parsed=match opus_parse_packet(p) {.Some(v)=>v,_=>return 3}
+        let padding=p[parsed.consumed-parsed.padding..parsed.consumed]
+        if opus.packet.ExtensionIterator.new(padding.len(),parsed.count) is .Some(v) {
+            let iter=v
+            while iter.find(padding,124) is .Some(ext) {if ext.len>0 {extension_count+=1}}
+        }
+        let got=d.decode24(mut k,p,mut pcm)
+        if got!=.Some(n)||d.final_range()!=range {
+            std.sys.Stdio.write_out(std.bytes.of_str("range $id $count $rate $ch $n got ${d.final_range()} expected $range length $len\n"))?
+            return 4
+        }
+        let frame_error:i32=0
+        for i in 0..n*ch {
+            let want=neural_u32(records,at+4*i).to_i32()
+            let diff=want-pcm[i]
+            sum+=want.to_f64()*want.to_f64()
+            err+=diff.to_f64()*diff.to_f64()
+            max=fix_max(max,diff.abs())
+            frame_error=fix_max(frame_error,diff.abs())
+        }
+        if frame_error==0 {exact+=1}
+        else {
+            if bad<10 {std.sys.Stdio.write_out(std.bytes.of_str("pcm $id $count $rate $ch $n max $frame_error\n"))?}
+            bad+=1
+        }
+        at+=4*n*ch
+        count+=1
+    }
+    std.sys.Stdio.write_out(std.bytes.of_str("$count packets $extension_count extensions energy $sum error $err max $max exact $exact\n"))?
+    if count!=1080||extension_count!=1620||max!=0 {return 5}
+    0
+}

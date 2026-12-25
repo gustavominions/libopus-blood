@@ -56,6 +56,13 @@ pub fn OpusFixedDecoder.new_res24(rate:u64,channels:u64) -> Option<OpusFixedDeco
     .Some(d)
 }
 
+pub fn OpusFixedDecoder.new_qext(rate:u64,channels:u64,res24:bool) -> Option<OpusFixedDecoder> {
+    let d=OpusFixedDecoder.new_rate(rate,channels)?
+    d.mdct=celt_fixed_mdct_new_mode(d.mode,true)?
+    d.res24=res24
+    .Some(d)
+}
+
 pub fn OpusFixedDecoder.new(channels:u64) -> Option<OpusFixedDecoder> {OpusFixedDecoder.new_rate(48000,channels)}
 
 pub fn OpusFixedScratch.new() -> OpusFixedScratch {OpusFixedScratch {}}
@@ -113,6 +120,17 @@ priv fn opus_fixed_decode_packet(mut d:OpusFixedDecoder,mut k:OpusFixedScratch,p
     d.frame_size=p.frame
     d.stream_channels=p.channels
     let at=p.offset
+    let padding=packet[p.consumed-p.padding..p.consumed]
+    let ext_offsets=[0u64;48]
+    let ext_sizes=[0u64;48]
+    if !padding.is_empty() {
+        if opus.packet.ExtensionIterator.new(padding.len(),p.count) is .Some(iter0) {
+            let iter=iter0
+            while iter.find(padding,124) is .Some(ext) {
+                if ext.frame<p.count&&ext.len<=12000&&ext_sizes[ext.frame]==0 {ext_offsets[ext.frame]=ext.offset;ext_sizes[ext.frame]=ext.len}
+            }
+        }
+    }
     for i in 0..p.count {
         let end=at+p.size[i].to_u64()
         let from=i*p.frame/d.downsample*ch
@@ -120,7 +138,7 @@ priv fn opus_fixed_decode_packet(mut d:OpusFixedDecoder,mut k:OpusFixedScratch,p
         if end-at<=1 {
             opus_fixed_conceal(mut d,mut k.work,mut k.pcm[from..to],p.frame)
             d.range=0
-        } else if !opus_fixed_frame(mut d,mut k.work,packet[at..end],p,mut k.pcm[from..to],false) {return .None}
+        } else if !opus_fixed_frame_ext(mut d,mut k.work,packet[at..end],p,mut k.pcm[from..to],false,padding[ext_offsets[i]..ext_offsets[i]+ext_sizes[i]]) {return .None}
         at=end
     }
     d.last_duration=count
@@ -198,12 +216,21 @@ priv fn opus_fixed_silk(mut d:OpusFixedDecoder,mut w:OpusFixedWork,mut r:OpusRan
 
 @overflow(wrap)
 priv fn opus_fixed_celt(mut d:OpusFixedDecoder,mut w:OpusFixedWork,mut r:OpusRange,bytes:u64,mut out:[i32],n:u64,start:u64,accum:bool) -> bool {
+    opus_fixed_celt_ext(mut d,mut w,mut r,bytes,mut out,n,start,accum,[])
+}
+
+@overflow(wrap)
+priv fn opus_fixed_celt_ext(mut d:OpusFixedDecoder,mut w:OpusFixedWork,mut r:OpusRange,bytes:u64,mut out:[i32],n:u64,start:u64,accum:bool,payload:[u8]) -> bool {
+    if !payload.is_empty()&&!d.mdct.qext {
+        if celt_fixed_mdct_new_mode(d.mode,true) is .Some(m) {d.mdct=m} else {return false}
+    }
     let chans=d.stream_channels
     let end=d.end_band
     d.celt.start=start
     d.celt.end=end
     d.celt.coded=chans
-    celt_fixed_decode_res(mut d.celt,d.mode,d.mdct,mut w.celt,mut r,bytes,mut out,n,chans,start,end,accum,d.res24)
+    let empty=[0i16;1]
+    celt_fixed_decode_output_ext(mut d.celt,d.mode,d.mdct,mut w.celt,mut r,bytes,mut empty[..0],mut out,n,chans,start,end,accum,d.res24,payload)
 }
 
 @overflow(wrap)
@@ -220,6 +247,11 @@ priv fn opus_fixed_redundant(mut d:OpusFixedDecoder,mut w:OpusFixedWork,data:[u8
 
 @overflow(wrap)
 priv fn opus_fixed_frame(mut d:OpusFixedDecoder,mut w:OpusFixedWork,data:[u8],p:OpusPacket,mut out:[i32],fec:bool) -> bool {
+    opus_fixed_frame_ext(mut d,mut w,data,p,mut out,fec,[])
+}
+
+@overflow(wrap)
+priv fn opus_fixed_frame_ext(mut d:OpusFixedDecoder,mut w:OpusFixedWork,data:[u8],p:OpusPacket,mut out:[i32],fec:bool,payload:[u8]) -> bool {
     let n=p.frame
     let r=OpusRange.new(data)
     let was_celt=d.prev_mode==.Celt
@@ -261,11 +293,12 @@ priv fn opus_fixed_frame(mut d:OpusFixedDecoder,mut w:OpusFixedWork,data:[u8],p:
     if p.mode!=.Silk {
         if p.mode!=d.prev_mode&&d.prev_mode!=.None&&!d.prev_redundancy {celt_fixed_decoder_reset(mut d.celt,d.mode)}
         let start:u64=if p.mode==.Hybrid {17} else {0}
-        good=opus_fixed_celt(mut d,mut w,mut r,if fec {0} else {end},mut out,n,start,p.mode!=.Celt)
+        good=opus_fixed_celt_ext(mut d,mut w,mut r,if fec {0} else {end},mut out,n,start,p.mode!=.Celt,payload)
     } else if d.prev_mode==.Hybrid&&!(redundancy&&celt_to_silk&&d.prev_redundancy) {
         let q=OpusRange.new([0xffu8,0xff])
         let _=opus_fixed_celt(mut d,mut w,mut q,2,mut out[..overlap],120,0,true)
     }
+    let frame_range=if !payload.is_empty()&&p.mode!=.Silk {d.celt.rng} else {r.rng}
     if redundancy&&!celt_to_silk {
         celt_fixed_decoder_reset(mut d.celt,d.mode)
         extra=opus_fixed_redundant(mut d,mut w,data[end..])
@@ -279,7 +312,7 @@ priv fn opus_fixed_frame(mut d:OpusFixedDecoder,mut w:OpusFixedWork,data:[u8],p:
         else {opus_fixed_fade(w.old,mut out,ch,down,d.res24)}
     }
     opus_fixed_gain(d.decode_gain,mut out,d.res24)
-    d.range=if end<=1 {0} else if fec&&p.mode==.Hybrid {d.celt.rng} else {r.rng^extra}
+    d.range=if end<=1 {0} else if fec&&p.mode==.Hybrid {d.celt.rng} else {frame_range^extra}
     d.prev_mode=p.mode
     d.prev_redundancy=redundancy&&!celt_to_silk
     good

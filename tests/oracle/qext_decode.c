@@ -22,7 +22,16 @@ int main(void)
         int err, n = frame[f], rate = rates[ri], out = n * rate / 48000;
         OpusEncoder *enc = opus_encoder_create(48000, ch, OPUS_APPLICATION_RESTRICTED_LOWDELAY, &err);
         OpusDecoder *dec = opus_decoder_create(rate, ch, &err);
+#ifdef FIXED_POINT
+# ifdef ENABLE_RES24
+        int32_t pcm[5760], decoded[5760];
+# else
+        int16_t pcm[5760], decoded16[5760];
+        int32_t decoded[5760];
+# endif
+#else
         float pcm[5760], decoded[5760];
+#endif
         unsigned char packet[16000];
         if (!enc || !dec) return 1;
         if (opus_encoder_ctl(enc, OPUS_SET_QEXT(1)) != OPUS_OK) return 2;
@@ -34,18 +43,40 @@ int main(void)
             opus_uint32 range, enc_range;
             for (int i = 0; i < n*ch; ++i) {
                 seed = seed*1664525u+1013904223u;
+#ifdef FIXED_POINT
+# ifdef ENABLE_RES24
+                pcm[i] = ((int32_t)(seed>>8)-8388608) / 2;
+# else
+                pcm[i] = ((int)(seed>>16)-32768) / 2;
+# endif
+                if (t == 2 && i < n*ch/2) pcm[i] /= 1000;
+#else
                 pcm[i] = ((int)(seed>>16)-32768) / 65536.f;
                 if (t == 2 && i < n*ch/2) pcm[i] *= 0.001f;
+#endif
             }
+#ifdef FIXED_POINT
+# ifdef ENABLE_RES24
+            int len = opus_encode24(enc, pcm, n, packet, sizeof(packet));
+            if (len <= 0) return 3;
+            if (opus_decode24(dec, packet, len, decoded, out, 0) != out) return 4;
+# else
+            int len = opus_encode(enc, pcm, n, packet, sizeof(packet));
+            if (len <= 0) return 3;
+            if (opus_decode(dec, packet, len, decoded16, out, 0) != out) return 4;
+            for (int i=0;i<out*ch;++i) decoded[i]=(int32_t)decoded16[i]*256;
+# endif
+#else
             int len = opus_encode_float(enc, pcm, n, packet, sizeof(packet));
             if (len <= 0) return 3;
             if (opus_decode_float(dec, packet, len, decoded, out, 0) != out) return 4;
+#endif
             opus_encoder_ctl(enc, OPUS_GET_FINAL_RANGE(&enc_range));
             opus_decoder_ctl(dec, OPUS_GET_FINAL_RANGE(&range));
             if (range != enc_range) return 5;
             put32(id); put32(rate); put32(ch); put32(out); put32(len); put32(range);
             fwrite(packet, 1, len, stdout);
-            fwrite(decoded, sizeof(float), out*ch, stdout);
+            fwrite(decoded, sizeof(*decoded), out*ch, stdout);
         }
         opus_encoder_destroy(enc);
         opus_decoder_destroy(dec);

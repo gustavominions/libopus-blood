@@ -268,7 +268,41 @@ priv fn celt_fixed_normalise(mode: CeltMode,x: [i32],mut norm: [i32],amp: [i32],
 }
 
 @overflow(wrap)
-priv fn celt_fixed_denormalise(mode: CeltMode,x: [i32],mut freq: [i32],log: [i32],start: u64,end: u64,lm: u64,downsample: u64,silence: bool) {
+priv fn qext_fixed_exp2_frac(x:i32) -> i32 {
+    let y=x<<5
+    let t=617742720+celt_fix_q31(y,516104352)
+    t=959088832+celt_fix_q31(y,t)
+    t=1031451904+celt_fix_q31(y,t)
+    t=744267456+celt_fix_q31(y,t)
+    268435440+celt_fix_q31(y,t)
+}
+
+@overflow(wrap)
+priv fn qext_fixed_exp2_db(x:i32) -> i32 {
+    let integer=x>>CELT_DB_SHIFT
+    if integer>14 {return 0x7f000000}
+    if integer<=-17 {return 0}
+    celt_fix_shift(qext_fixed_exp2_frac(x-(integer<<CELT_DB_SHIFT)),12-integer)
+}
+
+@overflow(wrap)
+priv fn qext_fixed_log2_db(x:i32) -> i32 {
+    if x==0 {return -536870912}
+    let ax=[1073741824i32,954437184,858993472,780903168,715827904,660764224,613566784,572662336]
+    let ay=[0i32,2850868,5401057,7707983,9814042,11751428,13545168,15215099]
+    let integer=celt_fix_logi(x)-14
+    let mant=celt_fix_shift(x,integer-15)
+    let idx=((mant>>26)&7).to_u64()
+    mant=celt_fix_q31(mant,ax[idx])-285212672
+    let t=celt_fix_q31(mant,-610217024)
+    t=celt_fix_q31(mant,107903336+t)
+    t=celt_fix_q31(mant,-21440512+t)<<5
+    t=celt_fix_q31(mant,182244800+t)
+    ay[idx]+(integer<<CELT_DB_SHIFT)+1467383+t
+}
+
+@overflow(wrap)
+priv fn celt_fixed_denormalise(mode: CeltMode,x: [i32],mut freq: [i32],log: [i32],start: u64,end: u64,lm: u64,downsample: u64,silence: bool,qext:bool) {
     let n=mode.short<<lm
     if silence { for i in 0..n { freq[i]=0 }; return }
     let bound=std.num.min(mode.bands[end].to_u64()<<lm,n/downsample)
@@ -279,7 +313,7 @@ priv fn celt_fixed_denormalise(mode: CeltMode,x: [i32],mut freq: [i32],log: [i32
         let g:i32=0
         if shift>=31 { shift=0 }
         else if shift<0 { shift=0; g=2147483647 }
-        else { g=celt_fix_exp2_frac(celt_fix_pshr(lg&(CELT_FIX_UNIT-1),14))<<16 }
+        else {g=if qext {qext_fixed_exp2_frac(lg&(CELT_FIX_UNIT-1))<<2} else {celt_fix_exp2_frac(celt_fix_pshr(lg&(CELT_FIX_UNIT-1),14))<<16}}
         for j in mode.bands[i].to_u64()<<lm..mode.bands[i+1].to_u64()<<lm {
             freq[j]=celt_fix_pshr(celt_fix_q31(x[j]<<(30-CELT_NORM_SHIFT),g),shift)
         }
