@@ -442,6 +442,12 @@ priv fn multi_encode(mut e: OpusMultiEncoder, pcm16: [i16], pcmf: [f32], pcm24: 
                 i+=4
             }
         }
+        else {
+            while i+4<=samples {
+                project_mix_encode24x4(projection,dimension,pcm24[i*e.channels..(i+4)*e.channels],mut e.mixed[i*e.channels..(i+4)*e.channels])
+                i+=4
+            }
+        }
         while i<samples {
             if !pcm24.is_empty() {
                 project_mix_encode24(projection,dimension,pcm24[i*e.channels..(i+1)*e.channels],mut e.mixed[i*e.channels..(i+1)*e.channels])

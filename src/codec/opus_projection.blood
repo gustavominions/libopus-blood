@@ -316,6 +316,58 @@ priv fn project_mix_encode24(coeff:[i16],dim:u64,values:[i32],mut out:[f32]) {
     }
 }
 
+@inline(always)
+@overflow(wrap)
+priv fn project_mix_encode24x4(coeff:[i16],dim:u64,values:[i32],mut out:[f32]) {
+    let cols=values.len()/4
+    let rows=out.len()/4
+    let row=0u64
+    let scale=std.simd.f64x4.splat(1.0/274877906944.0)
+    while row+4<=rows {
+        let a=std.simd.f64x4.splat(0.0)
+        let b=a
+        let c=a
+        let d=a
+        for col in 0..cols {
+            let at=col*dim+row
+            let v=std.simd.f64x4.from_array([coeff[at].to_f64(),coeff[at+1].to_f64(),coeff[at+2].to_f64(),coeff[at+3].to_f64()])
+            a+=v*std.simd.f64x4.splat(values[col].to_f64())
+            b+=v*std.simd.f64x4.splat(values[cols+col].to_f64())
+            c+=v*std.simd.f64x4.splat(values[2*cols+col].to_f64())
+            d+=v*std.simd.f64x4.splat(values[3*cols+col].to_f64())
+        }
+        let av=std.simd.f64x4.to_array(a*scale)
+        let bv=std.simd.f64x4.to_array(b*scale)
+        let cv=std.simd.f64x4.to_array(c*scale)
+        let dv=std.simd.f64x4.to_array(d*scale)
+        for j in 0..4u64 {
+            out[row+j]=av[j].to_f32()
+            out[rows+row+j]=bv[j].to_f32()
+            out[2*rows+row+j]=cv[j].to_f32()
+            out[3*rows+row+j]=dv[j].to_f32()
+        }
+        row+=4
+    }
+    while row<rows {
+        let a=0.0f64
+        let b=a
+        let c=a
+        let d=a
+        for col in 0..cols {
+            let v=coeff[col*dim+row].to_f64()
+            a+=v*values[col].to_f64()
+            b+=v*values[cols+col].to_f64()
+            c+=v*values[2*cols+col].to_f64()
+            d+=v*values[3*cols+col].to_f64()
+        }
+        out[row]=(a*(1.0/274877906944.0)).to_f32()
+        out[rows+row]=(b*(1.0/274877906944.0)).to_f32()
+        out[2*rows+row]=(c*(1.0/274877906944.0)).to_f32()
+        out[3*rows+row]=(d*(1.0/274877906944.0)).to_f32()
+        row+=1
+    }
+}
+
 @overflow(wrap)
 priv fn fixed_project_mix_encode16(coeff:[i16],dim:u64,values:[i16],mut out:[i32],res24:bool) {
     let row=0u64

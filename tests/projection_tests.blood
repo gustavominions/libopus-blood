@@ -51,7 +51,7 @@ test "projection row blocks preserve scalar sums" {
         let dim=rows+2
         let coeff=Vec.filled(dim*rows,0i16)
         let pcm=Vec.filled(4*rows,0i16)
-        let pcm24=Vec.filled(rows,0i32)
+        let pcm24=Vec.filled(4*rows,0i32)
         let fp=Vec.filled(4*rows,0.0f32)
         let decoded=Vec.filled(rows,0i32)
         let output16=Vec.filled(rows,0i16)
@@ -64,10 +64,10 @@ test "projection row blocks preserve scalar sums" {
             seed=celt_rand(seed)
             pcm[j]=seed.to_i16()
             fp[j]=pcm[j].to_f32()*(1.0/32768.0)
-        }
-        for j in 0..rows {
             seed=celt_rand(seed)
             pcm24[j]=seed.to_i32()
+        }
+        for j in 0..rows {
             decoded[j]=pcm[j].to_i32()
         }
         project_mix_float4(coeff,dim,fp,mut tile,1.0,1.0/32768.0)
@@ -79,9 +79,14 @@ test "projection row blocks preserve scalar sums" {
                 assert tile[i*rows+j].to_bits()==expected.to_bits()
             }
         }
-        project_mix_encode24(coeff,dim,pcm24,mut output)
-        for j in 0..rows {
-            assert output[j].to_bits()==project_input(coeff,dim,j,rows,0,[],[],pcm24).to_bits()
+        project_mix_encode24x4(coeff,dim,pcm24,mut tile)
+        for i in 0..4u64 {
+            project_mix_encode24(coeff,dim,pcm24[i*rows..(i+1)*rows],mut output)
+            for j in 0..rows {
+                let expected=project_input(coeff,dim,j,rows,i,[],[],pcm24)
+                assert output[j].to_bits()==expected.to_bits()
+                assert tile[i*rows+j].to_bits()==expected.to_bits()
+            }
         }
         let matrix=Vec.filled(rows*rows,0i16)
         for col in 0..rows {
@@ -101,7 +106,7 @@ test "projection row blocks preserve scalar sums" {
         }
         for res24 in [false,true] {
             fixed_project_mix_encode16(coeff,dim,pcm[..rows],mut fixed16,res24)
-            fixed_project_mix_encode24(coeff,dim,pcm24,mut fixed24,res24)
+            fixed_project_mix_encode24(coeff,dim,pcm24[..rows],mut fixed24,res24)
             for j in 0..rows {
                 let sum=0i32
                 let wide=0i64
