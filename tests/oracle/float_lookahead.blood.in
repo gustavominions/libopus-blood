@@ -1,0 +1,36 @@
+namespace opus
+
+@overflow(wrap)
+pub fn main() -> u8 needs {std.sys.Stdio} fails {std.sys.IoError} {
+    for rate in [16000u64,24000,48000] {
+        for ch in [1u64,2] {
+            for app in [2048i32,2049,2051,2053] {
+                for units in [1u64,4,8,16,48] {
+                    let e=match OpusEncoder.new(rate,ch,match app {2048=>.Voip,2049=>.Audio,2053=>.CeltOnly,_=>.LowDelay}) {.Some(v)=>v,_=>return 2}
+                    let bitrate=32000*ch.to_i32()
+                    e.configure(OpusConfig {bitrate,complexity:9})
+                    if !e.set_frame_duration(units) {return 2}
+                    let k=OpusEncScratch.new()
+                    let n=rate*units/400
+                    let pcm=[0.0f32;23040]
+                    let out=[0u8;22956]
+                    for trial in 0..12u64 {
+                        let len=n+if trial%3==0 {rate/25} else if trial%3==1 {rate/50} else {0}
+                        for i in 0..len*ch {
+                            let q=celt_rand((trial*n*ch+i).to_u32())
+                            let v=((q>>16).to_i32()-32768)/4
+                            let x=v*256+if v==0 {0} else {((i*137+trial*19)%256).to_i32()}
+                            pcm[i]=x.to_f32()/8388608.0
+                        }
+                        let used=match e.encode_float(mut k,pcm[..len*ch],mut out) {.Some(v)=>v,_=>return 3}
+                        let h:u64=14695981039346656037
+                        for v in out[..used] {h=(h^v.to_u64())*1099511628211}
+                        for v in [used.to_u32(),e.final_range(),out[0].to_u32()] {h=(h^v.to_u64())*1099511628211}
+                        std.sys.Stdio.write_out(std.bytes.of_str("$rate $ch $app $units $bitrate 7 $trial $h\n"))?
+                    }
+                }
+            }
+        }
+    }
+    0
+}

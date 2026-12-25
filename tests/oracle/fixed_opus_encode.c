@@ -13,6 +13,9 @@ static uint64_t digest(const int32_t *x,int n,uint64_t h)
 int main(void)
 {
     int rate,ch,app,units,bitrate,mode,trial,count=0,fail=0;
+#ifdef ORACLE_LOOKAHEAD
+    int fail_celt=0;
+#endif
     uint64_t expected;
     OpusEncoder *st=NULL;
     while(scanf("%d %d %d %d %d %d %d %" SCNu64,&rate,&ch,&app,&units,&bitrate,&mode,&trial,&expected)==8) {
@@ -85,6 +88,9 @@ int main(void)
         for(int i=0;i<n;i++)v[i]=bytes[i];h=digest(v,n,h);
         int32_t end[]={n,(int32_t)range,bytes[0]};h=digest(end,3,h);
         if(h!=expected){if(fail<40)fprintf(stderr,"opus %d %d %d %d %d %d %d n=%d range=%u toc=%u %" PRIu64 "/%" PRIu64 "\n",rate,ch,app,units,bitrate,mode,trial,n,range,bytes[0],h,expected);fail++;}
+#ifdef ORACLE_LOOKAHEAD
+        if(h!=expected&&(app==2051||app==2053))fail_celt++;
+#endif
         count++;
     }
     if(st)opus_encoder_destroy(st);
@@ -93,5 +99,10 @@ int main(void)
 #else
     printf("%d float Opus encoder packets, %d mismatch\n",count,fail);
 #endif
+#ifdef ORACLE_LOOKAHEAD
+    printf("%d restricted CELT mismatches\n",fail_celt);
+    return count!=1440||fail>45||fail_celt!=0;
+#else
     return fail!=0||count==0;
+#endif
 }

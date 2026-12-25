@@ -156,6 +156,14 @@ priv fn pitch_undouble_mode(x:[f32],at:u64,len:u64,lag0:u64,old_period:u64,old_g
             g = g1
         }
     }
+    if lag<2*least {
+        let a=lag*5/8
+        let b=lag*6/8
+        let here=x[at..at+len]
+        let ga=pitch_gain(plc_dot(here,x[at-a..at-a+len]),xx,t[a])
+        let gb=pitch_gain(plc_dot(here,x[at-b..at-b+len]),xx,t[b])
+        if ga>=g||gb>=g {g=0.0}
+    }
     best_xy = std.f32.max(0.0, best_xy)
     let gain: f32 = if best_yy <= best_xy { 1.0 } else { best_xy / (best_yy + 1.0) }
     let c = [0.0f32; 3]
