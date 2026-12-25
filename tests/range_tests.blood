@@ -77,3 +77,66 @@ test "range icdf round trip" {
     assert decoder.decode_icdf(icdf, 8)? == 0
     assert decoder.decode_icdf(icdf, 8)? == 1
 }
+
+test "range raw bits count towards tell" {
+    let enc = RangeEncoder.new()
+    enc.encode_bits(5, 3)?
+    assert enc.tell() == 4
+    enc.encode_bits(4294967295, 32)?
+    assert enc.tell() == 36
+    let packet = enc.finish()?
+    let dec = RangeDecoder.new(move packet)
+    assert dec.decode_bits(3)? == 5
+    assert dec.decode_bits(32)? == 4294967295
+    assert dec.tell() == 36
+}
+
+test "range short packet is not an error" {
+    let enc = RangeEncoder.new()
+    enc.encode_uint(2, 4)?
+    let packet = enc.finish()?
+    let dec = RangeDecoder.new(move packet)
+    assert dec.decode_uint(4)? == 2
+    assert !dec.has_error()
+}
+
+test "range finalization keeps the ninth bit" {
+    let enc = RangeEncoder.new()
+    enc.encode_uint(64, 129)?
+    let packet = enc.finish()?
+    assert packet == [127u8, 128].to_vec()
+    let dec = RangeDecoder.new(move packet)
+    assert dec.decode_uint(129)? == 64
+}
+
+test "range raw tail shares the final byte" {
+    let enc = RangeEncoder.new()
+    enc.encode_uint(2, 4)?
+    enc.encode_bits(5, 3)?
+    let packet = enc.finish()?
+    assert packet == [133u8].to_vec()
+    let dec = RangeDecoder.new(move packet)
+    assert dec.decode_uint(4)? == 2
+    assert dec.decode_bits(3)? == 5
+    assert !dec.has_error()
+}
+
+test "range update rejects an inconsistent interval" {
+    let dec = RangeDecoder.new([133u8].to_vec())
+    assert dec.decode(4)? == 2
+    let rejected = try { dec.update(0, 1, 4)?; false } catch { RangeError.BadInterval => true, _ => false }
+    assert rejected
+    dec.update(2, 3, 4)?
+    assert dec.decode_bits(3)? == 5
+}
+
+test "range raw byte fits one byte" {
+    let enc = RangeEncoder.new()
+    enc.encode_bits(255, 8)?
+    assert enc.tell() == 9
+    let packet = enc.finish()?
+    assert packet == [255u8].to_vec()
+    let dec = RangeDecoder.new(move packet)
+    assert dec.decode_bits(8)? == 255
+    assert !dec.has_error()
+}

@@ -60,6 +60,7 @@ pub struct RangeDecoder {
     val: u64,
     rem: u64,
     ext: u64,
+    total: u64,
     nbits_total: u64,
     end_window: u64,
     nend_bits: u64,
@@ -90,6 +91,7 @@ pub fn RangeDecoder.new(move packet: Vec<u8>) -> RangeDecoder {
         val: 0,
         rem: 0,
         ext: 0,
+        total: 0,
         nbits_total: 9,
         end_window: 0,
         nend_bits: 0,
@@ -164,10 +166,11 @@ pub fn RangeEncoder.encode_bits(mut r: RangeEncoder, value: u64, bits: u64) fail
     let mask = if bits == 0 { 0 } else { (1 << bits) - 1 }
     r.end_window |= (value & mask) << r.nend_bits
     r.nend_bits += bits
+    r.nbits_total += bits
 }
 
 pub fn RangeEncoder.encode_cdf(mut r: RangeEncoder, symbol: u64, cdf: [u32]) fails { RangeError } {
-    if symbol + 1 >= cdf.len() || !cdf_valid(cdf) { fail .BadTable }
+    if !cdf_valid(cdf) || symbol >= cdf.len() - 1 { fail .BadTable }
     let total = cdf[cdf.len() - 1].to_u64()
     r.encode(cdf[symbol].to_u64(), cdf[symbol + 1].to_u64(), total)?
 }
@@ -178,8 +181,8 @@ pub fn RangeEncoder.tell(r: RangeEncoder) -> u64 {
 
 pub fn RangeEncoder.finish(move r: RangeEncoder) -> Vec<u8> fails { RangeError } {
     if r.finished { fail .BadInterval }
-    let bits = 32 - ilog(r.rng)
-    let mask = (CODE_TOP - 1) >> bits
+    let bits = (32 - ilog(r.rng)).to_i64()
+    let mask = (CODE_TOP - 1) >> bits.to_u64()
     let end = (r.val + mask) & (4294967295 - mask)
     if (end | mask) >= r.val + r.rng {
         bits += 1
@@ -189,7 +192,7 @@ pub fn RangeEncoder.finish(move r: RangeEncoder) -> Vec<u8> fails { RangeError }
     while bits > 0 {
         r.carry_out(end >> CODE_SHIFT)
         end = (end << SYM_BITS) & (CODE_TOP - 1)
-        bits = 0
+        bits -= 8
     }
     if r.rem >= 0 || r.ext > 0 { r.carry_out(0) }
     while r.nend_bits >= SYM_BITS {
@@ -197,7 +200,14 @@ pub fn RangeEncoder.finish(move r: RangeEncoder) -> Vec<u8> fails { RangeError }
         r.end_window >>= SYM_BITS
         r.nend_bits -= SYM_BITS
     }
-    if r.nend_bits > 0 { r.bytes.push((r.end_window & ((1 << r.nend_bits) - 1)).to_u8()) }
+    if r.nend_bits > 0 {
+        let tail = (r.end_window & ((1 << r.nend_bits) - 1)).to_u8()
+        if !r.bytes.is_empty() && (-bits).to_u64() >= r.nend_bits {
+            r.bytes[r.bytes.len() - 1] |= tail
+        } else {
+            r.bytes.push(tail)
+        }
+    }
     let i = r.end_bytes.len()
     while i > 0 {
         i -= 1
@@ -208,18 +218,21 @@ pub fn RangeEncoder.finish(move r: RangeEncoder) -> Vec<u8> fails { RangeError }
 }
 
 pub fn RangeDecoder.decode(mut r: RangeDecoder, total: u64) -> u64 fails { RangeError } {
-    if total == 0 { fail .BadInterval }
+    if total == 0 || total > r.rng { fail .BadInterval }
     r.ext = r.rng / total
-    if r.ext == 0 { fail .BadInterval }
+    r.total = total
     let scaled = r.val / r.ext
     total - min_u64(scaled + 1, total)
 }
 
 pub fn RangeDecoder.update(mut r: RangeDecoder, low: u64, high: u64, total: u64) fails { RangeError } {
-    if low >= high || high > total || total == 0 || r.ext == 0 { fail .BadInterval }
+    if low >= high || high > total || total == 0 || r.total != total { fail .BadInterval }
+    let symbol = total - min_u64(r.val / r.ext + 1, total)
+    if symbol < low || symbol >= high { fail .BadInterval }
     let offset = r.ext * (total - high)
     r.val -= offset
     r.rng = if low > 0 { r.ext * (high - low) } else { r.rng - offset }
+    r.total = 0
     r.normalize()
 }
 
@@ -245,7 +258,7 @@ pub fn RangeDecoder.decode_uint(mut r: RangeDecoder, total: u64) -> u64 fails { 
 pub fn RangeDecoder.decode_bits(mut r: RangeDecoder, bits: u64) -> u64 fails { RangeError } {
     if bits > WINDOW_BITS { fail .BadInterval }
     if r.nend_bits < bits {
-        while r.nend_bits <= WINDOW_BITS - SYM_BITS {
+        while r.nend_bits < bits {
             r.end_window |= r.read_byte_from_end() << r.nend_bits
             r.nend_bits += SYM_BITS
         }
@@ -260,6 +273,7 @@ pub fn RangeDecoder.decode_bits(mut r: RangeDecoder, bits: u64) -> u64 fails { R
 
 pub fn RangeDecoder.decode_icdf(mut r: RangeDecoder, icdf: [u16], bits: u64) -> u64 fails { RangeError } {
     if !icdf_valid(icdf, bits) { fail .BadTable }
+    r.total = 0
     let unit = r.rng >> bits
     let high = r.rng
     let symbol: u64 = 0
@@ -298,7 +312,7 @@ pub fn RangeDecoder.tell(r: RangeDecoder) -> u64 {
 }
 
 pub fn RangeDecoder.has_error(r: RangeDecoder) -> bool {
-    r.error
+    r.error || r.bytes.is_empty()
 }
 
 fn RangeEncoder.normalize(mut r: RangeEncoder) {
@@ -313,7 +327,7 @@ fn RangeEncoder.normalize(mut r: RangeEncoder) {
 fn RangeEncoder.carry_out(mut r: RangeEncoder, code: u64) {
     if code != SYM_MAX {
         let carry = code >> SYM_BITS
-        if r.rem >= 0 { r.bytes.push((r.rem.to_u64() + carry).to_u8()) }
+        if r.rem >= 0 { r.bytes.push(((r.rem.to_u64() + carry) & SYM_MAX).to_u8()) }
         if r.ext > 0 {
             let byte = (SYM_MAX + carry) & SYM_MAX
             for _ in 0..r.ext { r.bytes.push(byte.to_u8()) }
@@ -338,32 +352,20 @@ fn RangeDecoder.normalize(mut r: RangeDecoder) {
 }
 
 fn RangeDecoder.read_byte(mut r: RangeDecoder) -> u64 {
-    if r.offs >= r.bytes.len() {
-        r.error = true
-        return 0
-    }
+    if r.offs >= r.bytes.len() { return 0 }
     let byte = r.bytes[r.offs].to_u64()
     r.offs += 1
     byte
 }
 
 fn RangeDecoder.read_byte_from_end(mut r: RangeDecoder) -> u64 {
-    if r.end_offs >= r.bytes.len() {
-        r.error = true
-        return 0
-    }
+    if r.end_offs >= r.bytes.len() { return 0 }
     r.end_offs += 1
     r.bytes[r.bytes.len() - r.end_offs].to_u64()
 }
 
 fn ilog(value: u64) -> u64 {
-    let bits: u64 = 0
-    let rest = value
-    while rest > 0 {
-        bits += 1
-        rest >>= 1
-    }
-    bits
+    64 - value.leading_zeros()
 }
 
 fn min_u64(a: u64, b: u64) -> u64 {
