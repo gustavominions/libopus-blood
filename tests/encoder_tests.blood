@@ -460,3 +460,47 @@ test "silk four path reconstruction matches scalar" {
         }
     }
 }
+
+@overflow(wrap)
+priv fn transition_digest(packet:[u8])->u64 {
+    let h=14695981039346656037u64
+    for v in packet {h=(h^v.to_u64())*1099511628211}
+    h
+}
+
+@overflow(wrap)
+priv fn transition_check(rate:u64,channels:u64,app:OpusApplication,seed0:u32,frames:u64,expected:[[u64;3]])->bool {
+    let e=match OpusEncoder.new(rate,channels,app) {.Some(v)=>v,_=>return false}
+    let k=OpusEncScratch.new()
+    let pcm=[0i16;23040]
+    let out=[0u8;7656]
+    let seed=seed0
+    for f in 0..frames {
+        let units=[1u64,2,4,8,16,24,32,40,48][(f*7+f/9)%9]
+        let mode=(f/4)%8
+        let bitrate=[6000i32,12000,24000,64000,128000,500,96000,16000][mode]*channels.to_i32()
+        let signal=match mode%3 {0=>OpusSignal.Voice,1=>OpusSignal.Music,_=>OpusSignal.Auto}
+        let bandwidth=match mode%4 {0=>OpusBandwidth.Narrow,1=>OpusBandwidth.Wide,_=>OpusBandwidth.Auto}
+        let fec=mode==0||mode==7
+        e.configure(OpusConfig{bitrate,complexity:(f/8%11).to_i32(),vbr:(f/3)%2==0,constrained:mode%2==0,
+            channels:if channels==2&&mode%3==0 {1} else {0},signal,bandwidth,dtx:mode==5||mode==7,fec,loss:if fec {20} else {0}})
+        let n=rate*units/400*channels
+        for i in 0..n {
+            seed=celt_rand(seed)
+            pcm[i]=if f%23>=18 {0} else {(((seed>>16).to_i32()-32768)>>(f%6).to_i32()).to_i16()}
+        }
+        let used=match e.encode(mut k,pcm[..n],mut out) {.Some(v)=>v,_=>return false}
+        for entry in expected {
+            if f==entry[0]&&(used!=entry[1]||transition_digest(out[..used])!=entry[2]) {return false}
+        }
+    }
+    true
+}
+
+test "celt redundancy keeps previous prediction" {
+    assert transition_check(8000,1,.Voip,0x519326df,78,[[43u64,55,1268325816968392709],[77,800,10743881506008676060]])
+}
+
+test "celt pitch normalization preserves silent transitions" {
+    assert transition_check(48000,2,.LowDelay,0xf5c7781f,68,[[43u64,716,17354157827722135998],[44,473,3501332942009967172],[67,169,8432786464029108901]])
+}

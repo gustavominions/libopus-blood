@@ -1200,7 +1200,7 @@ priv fn enc_frame(
     e.celt.complexity = e.config.complexity
     e.celt.loss = e.config.loss
     e.celt.bitrate = CELT_NO_LIMIT
-    e.celt.prediction = if e.prediction_disabled || e.s.first || e.s.prev_dtx { 0 } else { 2 }
+    if e.s.mode!=.Silk {e.celt.prediction=if e.prediction_disabled || e.s.first || e.s.prev_dtx {0} else {2}}
     let start: u64 = if e.s.mode == .Celt { 0 } else { 17 }
 
     let changed = e.s.mode != .Silk && e.s.mode != e.s.prev_mode && e.s.prev_mode != .None
