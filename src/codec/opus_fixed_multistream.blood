@@ -127,8 +127,8 @@ priv fn opus_fixed_multi_run(mut d: OpusFixedMultiDecoder, packet: [u8], capacit
 @inline(always)
 priv fn opus_fixed_multi_sample(d:OpusFixedMultiDecoder,map:u64,i:u64) -> i16 {
     if map==255 {return 0}
-    if map<2*d.coupled {d.scratch[map/2].pcm[2*i+(map&1)]}
-    else {d.scratch[map-d.coupled].pcm[i]}
+    if map<2*d.coupled {opus_fixed_res16(d.scratch[map/2].pcm[2*i+(map&1)],d.decoders[map/2].res24)}
+    else {opus_fixed_res16(d.scratch[map-d.coupled].pcm[i],d.decoders[map-d.coupled].res24)}
 }
 
 priv fn opus_fixed_multi_write(d:OpusFixedMultiDecoder,samples:u64,mut pcm:[i16]) {

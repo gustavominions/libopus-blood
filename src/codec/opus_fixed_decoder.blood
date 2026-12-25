@@ -23,10 +23,11 @@ pub struct OpusFixedDecoder {
     stream_channels:u64
     end_band:u64=21
     range:u32=0
+    res24:bool=false
 }
 
 pub struct OpusFixedScratch {
-    pcm:[i16;11520]=[0;11520]
+    pcm:[i32;11520]=[0;11520]
     work:OpusFixedWork=OpusFixedWork {}
 }
 
@@ -34,8 +35,8 @@ priv struct OpusFixedWork {
     celt:CeltFixedDecoderScratch=CeltFixedDecoderScratch {}
     silk0:[i16;2880]=[0;2880]
     silk1:[i16;2880]=[0;2880]
-    red:[i16;480]=[0;480]
-    old:[i16;480]=[0;480]
+    red:[i32;480]=[0;480]
+    old:[i32;480]=[0;480]
 }
 
 pub fn OpusFixedDecoder.new_rate(rate:u64,channels:u64) -> Option<OpusFixedDecoder> {
@@ -47,6 +48,12 @@ pub fn OpusFixedDecoder.new_rate(rate:u64,channels:u64) -> Option<OpusFixedDecod
     celt.downsample=48000/rate
     celt.signalling=false
     .Some(OpusFixedDecoder {channels,rate,downsample:48000/rate,mode,mdct,celt,silk:SilkDecoder.new(channels,rate/1000),stream_channels:channels})
+}
+
+pub fn OpusFixedDecoder.new_res24(rate:u64,channels:u64) -> Option<OpusFixedDecoder> {
+    let d=OpusFixedDecoder.new_rate(rate,channels)?
+    d.res24=true
+    .Some(d)
 }
 
 pub fn OpusFixedDecoder.new(channels:u64) -> Option<OpusFixedDecoder> {OpusFixedDecoder.new_rate(48000,channels)}
@@ -93,7 +100,7 @@ pub fn OpusFixedDecoder.decode(mut d:OpusFixedDecoder,mut k:OpusFixedScratch,pac
     let count=p.count*p.frame/d.downsample
     if pcm.len()<count*d.channels {return .None}
     let n=opus_fixed_decode_packet(mut d,mut k,packet,p)?
-    for i in 0..n*d.channels {pcm[i]=k.pcm[i]}
+    for i in 0..n*d.channels {pcm[i]=opus_fixed_res16(k.pcm[i],d.res24)}
     .Some(n)
 }
 
@@ -127,7 +134,7 @@ pub fn OpusFixedDecoder.conceal(mut d:OpusFixedDecoder,mut k:OpusFixedScratch,sa
     if n>OPUS_MAX_SAMPLES/d.downsample || n*d.channels>pcm.len() {return 0}
     if n==0 {return 0}
     opus_fixed_conceal_packet(mut d,mut k,n)
-    for i in 0..n*d.channels {pcm[i]=k.pcm[i]}
+    for i in 0..n*d.channels {pcm[i]=opus_fixed_res16(k.pcm[i],d.res24)}
     n
 }
 
@@ -145,7 +152,7 @@ pub fn OpusFixedDecoder.decode_fec(mut d:OpusFixedDecoder,mut k:OpusFixedScratch
     if packet.len()==0 {return .Some(d.conceal(mut k,samples,mut pcm))}
     let p=opus_parse_packet(packet)?
     let got=opus_fixed_decode_fec_packet(mut d,mut k,packet,p,samples)?
-    for i in 0..got*ch {pcm[i]=k.pcm[i]}
+    for i in 0..got*ch {pcm[i]=opus_fixed_res16(k.pcm[i],d.res24)}
     .Some(got)
 }
 
@@ -171,7 +178,7 @@ priv fn opus_fixed_decode_fec_packet(mut d:OpusFixedDecoder,mut k:OpusFixedScrat
 }
 
 @overflow(wrap)
-priv fn opus_fixed_silk(mut d:OpusFixedDecoder,mut w:OpusFixedWork,mut r:OpusRange,p:OpusPacket,n:u64,fec:bool,mut out:[i16]) {
+priv fn opus_fixed_silk(mut d:OpusFixedDecoder,mut w:OpusFixedWork,mut r:OpusRange,p:OpusPacket,n:u64,fec:bool,mut out:[i32]) {
     if d.prev_mode==.Celt {d.silk.reset()}
     let done:u64=0
     let samples=n/d.downsample
@@ -183,20 +190,20 @@ priv fn opus_fixed_silk(mut d:OpusFixedDecoder,mut w:OpusFixedWork,mut r:OpusRan
         done+=count
     }
     for i in 0..samples {
-        out[i*d.channels]=w.silk0[i]
-        if d.channels==2 {out[2*i+1]=w.silk1[i]}
+        out[i*d.channels]=w.silk0[i].to_i32() << if d.res24 {8} else {0}
+        if d.channels==2 {out[2*i+1]=w.silk1[i].to_i32() << if d.res24 {8} else {0}}
     }
     d.silk_pitch=opus_silk_pitch(d.silk)
 }
 
 @overflow(wrap)
-priv fn opus_fixed_celt(mut d:OpusFixedDecoder,mut w:OpusFixedWork,mut r:OpusRange,bytes:u64,mut out:[i16],n:u64,start:u64,accum:bool) -> bool {
+priv fn opus_fixed_celt(mut d:OpusFixedDecoder,mut w:OpusFixedWork,mut r:OpusRange,bytes:u64,mut out:[i32],n:u64,start:u64,accum:bool) -> bool {
     let chans=d.stream_channels
     let end=d.end_band
     d.celt.start=start
     d.celt.end=end
     d.celt.coded=chans
-    celt_fixed_decode_accum(mut d.celt,d.mode,d.mdct,mut w.celt,mut r,bytes,mut out,n,chans,start,end,accum)
+    celt_fixed_decode_res(mut d.celt,d.mode,d.mdct,mut w.celt,mut r,bytes,mut out,n,chans,start,end,accum,d.res24)
 }
 
 @overflow(wrap)
@@ -207,12 +214,12 @@ priv fn opus_fixed_redundant(mut d:OpusFixedDecoder,mut w:OpusFixedWork,data:[u8
     d.celt.start=0
     d.celt.end=end
     d.celt.coded=chans
-    let _=celt_fixed_decode(mut d.celt,d.mode,d.mdct,mut w.celt,mut r,data.len(),mut w.red,240,chans,0,end)
+    let _=celt_fixed_decode_res(mut d.celt,d.mode,d.mdct,mut w.celt,mut r,data.len(),mut w.red,240,chans,0,end,false,d.res24)
     d.celt.rng
 }
 
 @overflow(wrap)
-priv fn opus_fixed_frame(mut d:OpusFixedDecoder,mut w:OpusFixedWork,data:[u8],p:OpusPacket,mut out:[i16],fec:bool) -> bool {
+priv fn opus_fixed_frame(mut d:OpusFixedDecoder,mut w:OpusFixedWork,data:[u8],p:OpusPacket,mut out:[i32],fec:bool) -> bool {
     let n=p.frame
     let r=OpusRange.new(data)
     let was_celt=d.prev_mode==.Celt
@@ -242,7 +249,7 @@ priv fn opus_fixed_frame(mut d:OpusFixedDecoder,mut w:OpusFixedWork,data:[u8],p:
         if redundancy {transition=false}
         if transition {
             let count=fade/down*ch
-            let temp=[0i16;480]
+            let temp=[0i32;480]
             opus_fixed_conceal(mut d,mut w,mut temp[..count],fade)
             for i in 0..count {w.old[i]=temp[i]}
         }
@@ -262,16 +269,16 @@ priv fn opus_fixed_frame(mut d:OpusFixedDecoder,mut w:OpusFixedWork,data:[u8],p:
     if redundancy&&!celt_to_silk {
         celt_fixed_decoder_reset(mut d.celt,d.mode)
         extra=opus_fixed_redundant(mut d,mut w,data[end..])
-        opus_fixed_fade_into(mut out[samples-overlap..samples],w.red[overlap..2*overlap],ch,down)
+        opus_fixed_fade_into(mut out[samples-overlap..samples],w.red[overlap..2*overlap],ch,down,d.res24)
     }
     if redundancy&&celt_to_silk&&(d.prev_mode!=.Silk||d.prev_redundancy) {
-        opus_fixed_fade_from(w.red,mut out,ch,down)
+        opus_fixed_fade_from(w.red,mut out,ch,down,d.res24)
     }
     if transition {
-        if n>=240 {opus_fixed_fade_from(w.old,mut out,ch,down)}
-        else {opus_fixed_fade(w.old,mut out,ch,down)}
+        if n>=240 {opus_fixed_fade_from(w.old,mut out,ch,down,d.res24)}
+        else {opus_fixed_fade(w.old,mut out,ch,down,d.res24)}
     }
-    opus_fixed_gain(d.decode_gain,mut out)
+    opus_fixed_gain(d.decode_gain,mut out,d.res24)
     d.range=if end<=1 {0} else if fec&&p.mode==.Hybrid {d.celt.rng} else {r.rng^extra}
     d.prev_mode=p.mode
     d.prev_redundancy=redundancy&&!celt_to_silk
@@ -279,7 +286,7 @@ priv fn opus_fixed_frame(mut d:OpusFixedDecoder,mut w:OpusFixedWork,data:[u8],p:
 }
 
 @overflow(wrap)
-priv fn opus_fixed_conceal(mut d:OpusFixedDecoder,mut w:OpusFixedWork,mut out:[i16],n:u64) {
+priv fn opus_fixed_conceal(mut d:OpusFixedDecoder,mut w:OpusFixedWork,mut out:[i32],n:u64) {
     let mode:OpusMode=if d.prev_redundancy {.Celt} else {d.prev_mode}
     if mode==.None {out.fill(0);return}
     let ch=d.channels
@@ -294,7 +301,7 @@ priv fn opus_fixed_conceal(mut d:OpusFixedDecoder,mut w:OpusFixedWork,mut out:[i
 }
 
 @overflow(wrap)
-priv fn opus_fixed_conceal_step(mut d:OpusFixedDecoder,mut w:OpusFixedWork,mode:OpusMode,mut out:[i16],n:u64) {
+priv fn opus_fixed_conceal_step(mut d:OpusFixedDecoder,mut w:OpusFixedWork,mode:OpusMode,mut out:[i32],n:u64) {
     if mode!=.Celt {
         if d.prev_mode==.Celt {d.silk.reset()}
         let r=OpusRange.new([])
@@ -303,8 +310,8 @@ priv fn opus_fixed_conceal_step(mut d:OpusFixedDecoder,mut w:OpusFixedWork,mode:
         let fs=d.silk.ch[0].fs_khz
         let _=d.silk.frame(mut r,mut w.silk0,mut w.silk1,.Lost,chans,fs,ms)
         for i in 0..n/d.downsample {
-            out[i*d.channels]=w.silk0[i]
-            if d.channels==2 {out[2*i+1]=w.silk1[i]}
+            out[i*d.channels]=w.silk0[i].to_i32() << if d.res24 {8} else {0}
+            if d.channels==2 {out[2*i+1]=w.silk1[i].to_i32() << if d.res24 {8} else {0}}
         }
         d.silk_pitch=opus_silk_pitch(d.silk)
     }
@@ -313,45 +320,46 @@ priv fn opus_fixed_conceal_step(mut d:OpusFixedDecoder,mut w:OpusFixedWork,mode:
         let r=OpusRange.new([])
         let _=opus_fixed_celt(mut d,mut w,mut r,0,mut out,n,start,mode!=.Celt)
     }
-    opus_fixed_gain(d.decode_gain,mut out)
+    opus_fixed_gain(d.decode_gain,mut out,d.res24)
     d.prev_mode=mode
     d.prev_redundancy=false
 }
 
 @overflow(wrap)
-priv fn opus_fixed_fade_into(mut out:[i16],next:[i16],ch:u64,down:u64) {
+priv fn opus_fixed_fade_into(mut out:[i32],next:[i32],ch:u64,down:u64,res24:bool) {
     for i in 0..120u64/down {
         let w=celt_fix_q15(CELT_FIX_WINDOW120[i*down].to_i32(),CELT_FIX_WINDOW120[i*down].to_i32())
         for c in 0..ch {
             let j=i*ch+c
-            out[j]=((w*next[j].to_i32()+(32767-w)*out[j].to_i32())>>15).to_i16()
+            out[j]=if res24 {celt_fix_mul16(w,next[j])+celt_fix_mul16(32767-w,out[j])} else {((w*next[j]+(32767-w)*out[j])>>15).to_i16().to_i32()}
         }
     }
 }
 
 @overflow(wrap)
-priv fn opus_fixed_fade(old:[i16],mut out:[i16],ch:u64,down:u64) {
+priv fn opus_fixed_fade(old:[i32],mut out:[i32],ch:u64,down:u64,res24:bool) {
     for i in 0..120u64/down {
         let w=celt_fix_q15(CELT_FIX_WINDOW120[i*down].to_i32(),CELT_FIX_WINDOW120[i*down].to_i32())
         for c in 0..ch {
             let j=i*ch+c
-            out[j]=((w*out[j].to_i32()+(32767-w)*old[j].to_i32())>>15).to_i16()
+            out[j]=if res24 {celt_fix_mul16(w,out[j])+celt_fix_mul16(32767-w,old[j])} else {((w*out[j]+(32767-w)*old[j])>>15).to_i16().to_i32()}
         }
     }
 }
 
-priv fn opus_fixed_fade_from(old:[i16],mut out:[i16],ch:u64,down:u64) {
+priv fn opus_fixed_fade_from(old:[i32],mut out:[i32],ch:u64,down:u64,res24:bool) {
     let overlap=120/down*ch
     for i in 0..overlap {out[i]=old[i]}
-    opus_fixed_fade(old[overlap..2*overlap],mut out[overlap..2*overlap],ch,down)
+    opus_fixed_fade(old[overlap..2*overlap],mut out[overlap..2*overlap],ch,down,res24)
 }
 
 @overflow(wrap)
-priv fn opus_fixed_gain(gain:i32,mut pcm:[i16]) {
+priv fn opus_fixed_gain(gain:i32,mut pcm:[i32],res24:bool) {
     if gain==0 {return}
     let g=celt_fix_exp2(celt_fix_p15(21771,gain))
     for i in 0..pcm.len() {
-        let v=((pcm[i].to_i64()*g.to_i64()+32768)>>16).to_i32()
-        pcm[i]=fix_max(-32767,fix_min(32767,v)).to_i16()
+        let v=((pcm[i].to_i64()*g.to_i64()+if res24 {0} else {32768})>>16).to_i32()
+        let cap=if res24 {CELT_FIX_SIG_SAT>>4} else {32767}
+        pcm[i]=fix_max(-cap,fix_min(cap,v))
     }
 }

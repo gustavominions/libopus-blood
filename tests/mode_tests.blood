@@ -725,3 +725,25 @@ test "dred sample extent and validation" {
     let pcm=[0i16;960]
     assert d.decode_dred(mut k,f,960,960,mut pcm) is .None
 }
+
+test "fixed res24 decode retains low bits" {
+    if OpusFixedEncoder.new(16000,1,.LowDelay) is .Some(e) {
+        if OpusFixedDecoder.new_res24(16000,1) is .Some(d) {
+            let ek=OpusFixedEncScratch.new()
+            let dk=OpusFixedScratch.new()
+            let pcm=[0i16;320]
+            let out=[0i32;320]
+            let packet=[0u8;1276]
+            for i in 0..320u64 {pcm[i]=(((i*143)%1031).to_i32()-515).to_i16()}
+            if e.encode(mut ek,pcm,mut packet) is .Some(n) {
+                assert d.decode24(mut dk,packet[..n],mut out)==.Some(320)
+                let low=false
+                for v in out {if (v&255)!=0 {low=true}}
+                assert low
+                assert d.final_range()==e.final_range()
+                d.reset()
+                assert d.res24
+            } else {assert false}
+        } else {assert false}
+    } else {assert false}
+}

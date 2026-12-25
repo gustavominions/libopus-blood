@@ -6,7 +6,28 @@
 #include "opus_projection.h"
 
 static uint32_t next(uint32_t *s){return *s=1664525u*(*s)+1013904223u;}
-static uint64_t digest(const int16_t *pcm,int n)
+#ifdef ENABLE_RES24
+typedef int32_t output_sample;
+#define DECODE_MULTI opus_multistream_decode24
+#define DECODE_PROJ opus_projection_decode24
+#define BLOOD_NEW "new_res24"
+#define BLOOD_TYPE "i32"
+#define BLOOD_CONCEAL "conceal24"
+#define BLOOD_DECODE "decode24"
+#define BLOOD_FEC "decode_fec24"
+#define BLOOD_DIGEST "fixed_opus_digest24"
+#else
+typedef int16_t output_sample;
+#define DECODE_MULTI opus_multistream_decode
+#define DECODE_PROJ opus_projection_decode
+#define BLOOD_NEW "new_rate"
+#define BLOOD_TYPE "i16"
+#define BLOOD_CONCEAL "conceal"
+#define BLOOD_DECODE "decode"
+#define BLOOD_FEC "decode_fec"
+#define BLOOD_DIGEST "fixed_opus_digest"
+#endif
+static uint64_t digest(const output_sample *pcm,int n)
 {
     uint64_t h=UINT64_C(14695981039346656037);
     for(int i=0;i<n;i++)h=(h^(uint32_t)(int32_t)pcm[i])*UINT64_C(1099511628211);
@@ -57,37 +78,37 @@ static void emit(int rate,int channels,int family,int ms,int fec,int projection)
     int n=rate*ms/1000;
     int16_t *pcm=calloc(n*channels,sizeof(*pcm));
     unsigned char *packet=malloc(65004);
-    int16_t *out=calloc(n*channels,sizeof(*out));
+    output_sample *out=calloc(n*channels,sizeof(*out));
     printf("test \"native fixed multi %d %d %d %d %d %d\" {\n",rate,channels,family,ms,fec,projection);
-    printf("    let d=match %s.new_rate(%d,%d,%d,%d,",projection?"OpusFixedProjectionDecoder":"OpusFixedMultiDecoder",rate,channels,streams,coupled);
+    printf("    let d=match %s." BLOOD_NEW "(%d,%d,%d,%d,",projection?"OpusFixedProjectionDecoder":"OpusFixedMultiDecoder",rate,channels,streams,coupled);
     bytes(projection?matrix:mapping,projection?matrix_size:channels);
     printf(") {.Some(v)=>v,_=>{assert false;return}}\n");
-    printf("    let pcm=[0i16;%d]\n    assert d.set_gain(128)\n",n*channels);
+    printf("    let pcm=[0" BLOOD_TYPE ";%d]\n    assert d.set_gain(128)\n",n*channels);
     uint32_t seed=0x71d1a541;int left=0;
     for(int f=0;f<6;f++){
         for(int i=0;i<n*channels;i++){left=(3*left+(int)(next(&seed)&65535)-32768)/4;pcm[i]=left/2;}
         int len=projection?opus_projection_encode(pe,pcm,n,packet,65004):opus_multistream_encode(e,pcm,n,packet,65004);
         if(len<=0)abort();
         if(f==2){
-            int got=projection?opus_projection_decode(pd,NULL,0,out,n,0):opus_multistream_decode(d,NULL,0,out,n,0);
+            int got=projection?DECODE_PROJ(pd,NULL,0,out,n,0):DECODE_MULTI(d,NULL,0,out,n,0);
             if(got!=n)abort();
-            printf("    assert d.conceal(%d,mut pcm)==%d\n    assert fixed_opus_digest(pcm)==%" PRIu64 "u64\n",n,n,digest(out,n*channels));
+            printf("    assert d." BLOOD_CONCEAL "(%d,mut pcm)==%d\n    assert " BLOOD_DIGEST "(pcm)==%" PRIu64 "u64\n",n,n,digest(out,n*channels));
             continue;
         }
         if(f==3)continue;
         printf("    let p%d=",f);bytes(packet,len);printf("\n");
         if(f==4){
-            int got=projection?opus_projection_decode(pd,packet,len,out,n,1):opus_multistream_decode(d,packet,len,out,n,1);
+            int got=projection?DECODE_PROJ(pd,packet,len,out,n,1):DECODE_MULTI(d,packet,len,out,n,1);
             uint32_t range=0;
             if(projection)opus_projection_decoder_ctl(pd,OPUS_GET_FINAL_RANGE(&range));else opus_multistream_decoder_ctl(d,OPUS_GET_FINAL_RANGE(&range));
             if(got!=n)abort();
-            printf("    assert d.decode_fec(p%d,%d,mut pcm)==.Some(%d)\n    assert fixed_opus_digest(pcm)==%" PRIu64 "u64\n    assert d.final_range()==%uu32\n",f,n,n,digest(out,n*channels),range);
+            printf("    assert d." BLOOD_FEC "(p%d,%d,mut pcm)==.Some(%d)\n    assert " BLOOD_DIGEST "(pcm)==%" PRIu64 "u64\n    assert d.final_range()==%uu32\n",f,n,n,digest(out,n*channels),range);
         }
-        int got=projection?opus_projection_decode(pd,packet,len,out,n,0):opus_multistream_decode(d,packet,len,out,n,0);
+        int got=projection?DECODE_PROJ(pd,packet,len,out,n,0):DECODE_MULTI(d,packet,len,out,n,0);
         uint32_t range=0;
         if(projection)opus_projection_decoder_ctl(pd,OPUS_GET_FINAL_RANGE(&range));else opus_multistream_decoder_ctl(d,OPUS_GET_FINAL_RANGE(&range));
         if(got!=n)abort();
-        printf("    assert d.decode(p%d,mut pcm)==.Some(%d)\n    assert fixed_opus_digest(pcm)==%" PRIu64 "u64\n    assert d.final_range()==%uu32\n",f,n,digest(out,n*channels),range);
+        printf("    assert d." BLOOD_DECODE "(p%d,mut pcm)==.Some(%d)\n    assert " BLOOD_DIGEST "(pcm)==%" PRIu64 "u64\n    assert d.final_range()==%uu32\n",f,n,digest(out,n*channels),range);
     }
     printf("}\n");
     if(projection){opus_projection_encoder_destroy(pe);opus_projection_decoder_destroy(pd);}else{opus_multistream_encoder_destroy(e);opus_multistream_decoder_destroy(d);}

@@ -135,16 +135,34 @@ priv fn celt_fixed_decode_accum(
     end: u64,
     accum:bool,
 ) -> bool {
+    let empty=[0i32;1]
+    celt_fixed_decode_output(mut s,mode,m,mut k,mut r,bytes,mut pcm,mut empty[..0],n,chans,start,end,accum,false)
+}
+
+@overflow(wrap)
+priv fn celt_fixed_decode_res(
+    mut s:CeltFixedDecoder,mode:CeltMode,m:CeltFixedMdct,mut k:CeltFixedDecoderScratch,mut r:OpusRange,
+    bytes:u64,mut pcm:[i32],n:u64,chans:u64,start:u64,end:u64,accum:bool,res24:bool,
+) -> bool {
+    let empty=[0i16;1]
+    celt_fixed_decode_output(mut s,mode,m,mut k,mut r,bytes,mut empty[..0],mut pcm,n,chans,start,end,accum,res24)
+}
+
+@overflow(wrap)
+priv fn celt_fixed_decode_output(
+    mut s:CeltFixedDecoder,mode:CeltMode,m:CeltFixedMdct,mut k:CeltFixedDecoderScratch,mut r:OpusRange,
+    bytes:u64,mut pcm:[i16],mut res:[i32],n:u64,chans:u64,start:u64,end:u64,accum:bool,res24:bool,
+) -> bool {
     let lm:u64=0
     while lm<=mode.max_lm && (mode.short<<lm)!=n { lm+=1 }
     let stride=mode.bands.len()-1
     if lm>mode.max_lm || bytes>1275 || chans==0 || chans>2 || start>=end || end>stride { return false }
-    if pcm.len()<n/s.downsample*s.chans { return false }
+    if pcm.len()<n/s.downsample*s.chans&&res.len()<n/s.downsample*s.chans {return false}
     if bytes<=1 {
         if s.plc>=40 || start!=0 || s.skip_plc {
             if !celt_fixed_noise_plc(mut s,mode,m,mut k,n,lm,start,end) { return false }
         } else { celt_fixed_periodic_plc(mut s,mode,m,n,lm) }
-        celt_fixed_decoder_output(mut s,mode,mut pcm,n,accum)
+        if res.len()!=0 {celt_fixed_decoder_res(mut s,mode,mut res,n,accum,res24)} else {celt_fixed_decoder_output(mut s,mode,mut pcm,n,accum)}
         return true
     }
     if s.lost==0 { s.skip_plc=false }
@@ -255,7 +273,7 @@ priv fn celt_fixed_decode_accum(
         }
     }
     s.rng = r.rng
-    celt_fixed_decoder_output(mut s,mode,mut pcm,n,accum)
+    if res.len()!=0 {celt_fixed_decoder_res(mut s,mode,mut res,n,accum,res24)} else {celt_fixed_decoder_output(mut s,mode,mut pcm,n,accum)}
     s.lost=0
     s.plc=0
     s.noise=false

@@ -1,0 +1,156 @@
+namespace opus
+
+@overflow(wrap)
+priv fn celt_fixed_deemphasis_res(rate:u64,x:[i32],mut pcm:[i32],stride:u64,downsample:u64,mem:i32,accum:bool,res24:bool) -> i32 {
+    let c=celt_fixed_preemph(rate)
+    let m=mem
+    for i in 0..x.len() {
+        let t=celt_fixed_sig_sat(x[i]+m)
+        m=celt_fix_mul16(c[0],t)
+        let y=t
+        if c[1]!=0 {m-=celt_fix_mul16(c[1],x[i]);y=celt_fix_mul16(c[3],t)<<2}
+        if i%downsample==0 {
+            let at=i/downsample*stride
+            let v=if res24 {celt_fix_pshr(y,4)} else {celt_fixed_pcm16(y).to_i32()}
+            pcm[at]=if !accum {v} else if res24 {pcm[at]+v} else {fix_limit(pcm[at]+v,-32768,32767)}
+        }
+    }
+    m
+}
+
+priv fn celt_fixed_decoder_res(mut s:CeltFixedDecoder,mode:CeltMode,mut pcm:[i32],n:u64,accum:bool,res24:bool) {
+    let size=CELT_HISTORY+mode.overlap
+    let at=CELT_HISTORY-n
+    s.preemph[0]=celt_fixed_deemphasis_res(mode.rate,s.mem[at..CELT_HISTORY],mut pcm,s.chans,s.downsample,s.preemph[0],accum,res24)
+    if s.chans==2 {
+        s.preemph[1]=celt_fixed_deemphasis_res(mode.rate,s.mem[size+at..size+CELT_HISTORY],mut pcm[1..],s.chans,s.downsample,s.preemph[1],accum,res24)
+    }
+}
+
+@inline
+@overflow(wrap)
+priv fn opus_fixed_res16(x:i32,res24:bool) -> i16 {
+    if res24 {fix_limit(celt_fix_pshr(x,8),-32768,32767).to_i16()} else {x.to_i16()}
+}
+
+@inline
+@overflow(wrap)
+priv fn opus_fixed_res24(x:i32,res24:bool) -> i32 {if res24 {x} else {x<<8}}
+
+pub fn OpusFixedDecoder.decode24(mut d:OpusFixedDecoder,mut k:OpusFixedScratch,packet:[u8],mut pcm:[i32]) -> Option<u64> {
+    let p=opus_parse_packet(packet)?
+    let n=p.count*p.frame/d.downsample
+    if pcm.len()<n*d.channels {return .None}
+    let got=opus_fixed_decode_packet(mut d,mut k,packet,p)?
+    for i in 0..got*d.channels {pcm[i]=opus_fixed_res24(k.pcm[i],d.res24)}
+    .Some(got)
+}
+
+pub fn OpusFixedDecoder.decode_float(mut d:OpusFixedDecoder,mut k:OpusFixedScratch,packet:[u8],mut pcm:[f32]) -> Option<u64> {
+    let p=opus_parse_packet(packet)?
+    let n=p.count*p.frame/d.downsample
+    if pcm.len()<n*d.channels {return .None}
+    let got=opus_fixed_decode_packet(mut d,mut k,packet,p)?
+    for i in 0..got*d.channels {pcm[i]=opus_fixed_res24(k.pcm[i],d.res24).to_f32()/8388608.0}
+    .Some(got)
+}
+
+pub fn OpusFixedDecoder.conceal24(mut d:OpusFixedDecoder,mut k:OpusFixedScratch,samples:u64,mut pcm:[i32]) -> u64 {
+    let unit=120/d.downsample
+    let n=samples/unit*unit
+    if n==0||n>OPUS_MAX_SAMPLES/d.downsample||pcm.len()<n*d.channels {return 0}
+    opus_fixed_conceal_packet(mut d,mut k,n)
+    for i in 0..n*d.channels {pcm[i]=opus_fixed_res24(k.pcm[i],d.res24)}
+    n
+}
+
+pub fn OpusFixedDecoder.decode_fec24(mut d:OpusFixedDecoder,mut k:OpusFixedScratch,packet:[u8],samples:u64,mut pcm:[i32]) -> Option<u64> {
+    if samples==0||samples>OPUS_MAX_SAMPLES/d.downsample||samples%(120/d.downsample)!=0||pcm.len()<samples*d.channels {return .None}
+    if packet.is_empty() {return .Some(d.conceal24(mut k,samples,mut pcm))}
+    let p=opus_parse_packet(packet)?
+    let got=opus_fixed_decode_fec_packet(mut d,mut k,packet,p,samples)?
+    for i in 0..got*d.channels {pcm[i]=opus_fixed_res24(k.pcm[i],d.res24)}
+    .Some(got)
+}
+
+pub fn OpusFixedMultiDecoder.new_res24(rate:u64,channels:u64,streams:u64,coupled:u64,mapping:[u8]) -> Option<OpusFixedMultiDecoder> {
+    let d=OpusFixedMultiDecoder.new_rate(rate,channels,streams,coupled,mapping)?
+    for i in 0..d.streams {d.decoders[i].res24=true}
+    .Some(d)
+}
+
+pub fn OpusFixedMultiDecoder.new_surround_res24(rate:u64,channels:u64,family:u64) -> Option<OpusFixedMultiDecoder> {
+    let layout=opus_multistream_layout(channels,family)?
+    OpusFixedMultiDecoder.new_res24(rate,channels,layout.streams,layout.coupled,layout.mapping)
+}
+
+priv fn opus_fixed_multi_sample24(d:OpusFixedMultiDecoder,map:u64,i:u64) -> i32 {
+    if map==255 {return 0}
+    if map<2*d.coupled {opus_fixed_res24(d.scratch[map/2].pcm[2*i+(map&1)],d.decoders[map/2].res24)}
+    else {opus_fixed_res24(d.scratch[map-d.coupled].pcm[i],d.decoders[map-d.coupled].res24)}
+}
+
+priv fn opus_fixed_multi_write24(d:OpusFixedMultiDecoder,n:u64,mut pcm:[i32]) {
+    for c in 0..d.channels {for i in 0..n {pcm[i*d.channels+c]=opus_fixed_multi_sample24(d,d.mapping[c].to_u64(),i)}}
+}
+
+pub fn OpusFixedMultiDecoder.decode24(mut d:OpusFixedMultiDecoder,packet:[u8],mut pcm:[i32]) -> Option<u64> {
+    let n=opus_fixed_multi_run(mut d,packet,pcm.len()/d.channels,0)?
+    opus_fixed_multi_write24(d,n,mut pcm)
+    .Some(n)
+}
+
+pub fn OpusFixedMultiDecoder.decode_fec24(mut d:OpusFixedMultiDecoder,packet:[u8],samples:u64,mut pcm:[i32]) -> Option<u64> {
+    if samples==0||samples>pcm.len()/d.channels {return .None}
+    let n=opus_fixed_multi_run(mut d,packet,samples,samples)?
+    opus_fixed_multi_write24(d,n,mut pcm)
+    .Some(n)
+}
+
+pub fn OpusFixedMultiDecoder.conceal24(mut d:OpusFixedMultiDecoder,samples:u64,mut pcm:[i32]) -> u64 {
+    let unit=120/d.downsample
+    match d.decode_fec24([],samples/unit*unit,mut pcm) {.Some(n)=>n,_=>0}
+}
+
+pub fn OpusFixedProjectionDecoder.new_res24(rate:u64,channels:u64,streams:u64,coupled:u64,demixing:[u8]) -> Option<OpusFixedProjectionDecoder> {
+    let d=OpusFixedProjectionDecoder.new_rate(rate,channels,streams,coupled,demixing)?
+    for i in 0..d.decoder.streams {d.decoder.decoders[i].res24=true}
+    .Some(d)
+}
+
+pub fn OpusFixedProjectionDecoder.new_extended_res24(rate:u64,channels:u64) -> Option<OpusFixedProjectionDecoder> {
+    let d=OpusFixedProjectionDecoder.new_extended(rate,channels)?
+    for i in 0..d.decoder.streams {d.decoder.decoders[i].res24=true}
+    .Some(d)
+}
+
+@overflow(wrap)
+priv fn fixed_project_write24(d:OpusFixedProjectionDecoder,n:u64,mut pcm:[i32]) {
+    let rows=d.matrix.rows
+    for i in 0..rows*n {pcm[i]=0}
+    for col in 0..rows {
+        let coeff=d.matrix.data[col*rows..(col+1)*rows]
+        for i in 0..n {
+            let x=opus_fixed_multi_sample24(d.decoder,col,i).to_i64()
+            for row in 0..rows {pcm[i*rows+row]+=((x*coeff[row].to_i64()+16384)>>15).to_i32()}
+        }
+    }
+}
+
+pub fn OpusFixedProjectionDecoder.decode24(mut d:OpusFixedProjectionDecoder,packet:[u8],mut pcm:[i32]) -> Option<u64> {
+    let n=opus_fixed_multi_run(mut d.decoder,packet,pcm.len()/d.matrix.rows,0)?
+    fixed_project_write24(d,n,mut pcm)
+    .Some(n)
+}
+
+pub fn OpusFixedProjectionDecoder.decode_fec24(mut d:OpusFixedProjectionDecoder,packet:[u8],samples:u64,mut pcm:[i32]) -> Option<u64> {
+    if samples==0||samples>pcm.len()/d.matrix.rows {return .None}
+    let n=opus_fixed_multi_run(mut d.decoder,packet,samples,samples)?
+    fixed_project_write24(d,n,mut pcm)
+    .Some(n)
+}
+
+pub fn OpusFixedProjectionDecoder.conceal24(mut d:OpusFixedProjectionDecoder,samples:u64,mut pcm:[i32]) -> u64 {
+    let unit=120/d.decoder.downsample
+    match d.decode_fec24([],samples/unit*unit,mut pcm) {.Some(n)=>n,_=>0}
+}

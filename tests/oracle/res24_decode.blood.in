@@ -1,0 +1,39 @@
+namespace opus
+@overflow(wrap)
+pub fn main() -> u8 needs {std.sys.Stdio,std.sys.Fs} fails {std.sys.IoError} {
+    let records=std.sys.Fs.read("records.bin")?
+    let last:u64=0
+    let d=match OpusFixedDecoder.new_res24(48000,1) {.Some(v)=>v,_=>return 1}
+    let k=OpusFixedScratch.new()
+    let pcm=[0i32;11520]
+    let at:u64=0
+    let count:u64=0
+    while at<records.len() {
+        let id=neural_u32(records,at).to_u64()
+        let rate=neural_u32(records,at+4).to_u64()
+        let ch=neural_u32(records,at+8).to_u64()
+        let n=neural_u32(records,at+12).to_u64()
+        let gain=neural_u32(records,at+16).to_i32()
+        let op=neural_u32(records,at+20)
+        let len=neural_u32(records,at+24).to_u64()
+        let range=neural_u32(records,at+28)
+        let pitch=neural_u32(records,at+32).to_i32()
+        let expected=neural_u32(records,at+36).to_u64()|(neural_u32(records,at+40).to_u64()<<32)
+        at+=44
+        let p=records[at..at+len]
+        at+=len
+        if id!=last {d=match OpusFixedDecoder.new_res24(rate,ch) {.Some(v)=>v,_=>return 2};last=id}
+        if !d.set_gain(gain) {return 3}
+        let got:Option<u64>=if op==1 {.Some(d.conceal24(mut k,n,mut pcm))} else if op==2 {d.decode_fec24(mut k,p,n,mut pcm)} else {d.decode24(mut k,p,mut pcm)}
+        if got!=.Some(n)||d.final_range()!=range||d.pitch()!=pitch {return 4}
+        let h:u64=14695981039346656037
+        for v in pcm[..n*ch] {h=(h^v.to_u32().to_u64())*1099511628211}
+        if h!=expected {
+            std.sys.Stdio.write_out(std.bytes.of_str("res24 $id $count $op $gain hash $h $expected\n"))?
+            return 5
+        }
+        count+=1
+    }
+    std.sys.Stdio.write_out(std.bytes.of_str("$count fixed res24 decode calls match native exactly\n"))?
+    0
+}
