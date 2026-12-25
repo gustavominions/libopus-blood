@@ -65,3 +65,28 @@ test "multistream encoder pcm formats and cbr" {
         } else { assert false }
     } else { assert false }
 }
+
+test "encoder dtx silence at low complexity" {
+    if OpusEncoder.new(48000, 1, .LowDelay) is .Some(e) {
+        assert e.configure_checked(OpusConfig { bitrate: 32000, complexity: 0, dtx: true })
+        let k = OpusEncScratch.new()
+        let pcm = [0i16; 960]
+        let packet = [0u8; 1276]
+        for i in 0..35 {
+            if e.encode(mut k, pcm, mut packet) is .Some(n) {
+                if i >= 10 && i != 30 { assert n == 1 } else { assert n > 1 }
+                assert e.in_dtx() == (i >= 9)
+            } else { assert false }
+        }
+        for i in 0..960 { pcm[i] = ((i*26729%16384).to_i32()-8192).to_i16() }
+        if e.encode(mut k, pcm, mut packet) is .Some(n) { assert n > 1 } else { assert false }
+        assert !e.in_dtx()
+        assert e.set_lsb_depth(8)
+        assert !e.set_lsb_depth(7)
+        e.set_prediction_disabled(true)
+        e.reset()
+        assert e.lsb_depth() == 8
+        assert e.prediction_disabled()
+        assert !e.in_dtx()
+    } else { assert false }
+}

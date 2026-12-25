@@ -12,6 +12,7 @@ priv struct SilkEncControl {
     loss: i32 = 0
     complexity: i32 = 9
     fec: bool = false
+    reduced_dependency: bool = false
     dtx: bool = false
     cbr: bool = false
     max_bits: i32 = 0
@@ -600,6 +601,7 @@ pub fn SilkEncoder.encode(
     for n in 0..chans {
         senc_setup(mut s.ch[n], mut q, s.allow_switch, if n == 1 { s.ch[0].fs_khz } else { 0 })
         if s.ch[n].first || transition { s.ch[n].lbrr = [false; 3] }
+        if q.reduced_dependency { s.ch[n].first = true }
         s.ch[n].in_dtx = q.dtx
     }
     let frames = s.ch[0].frames_per_packet

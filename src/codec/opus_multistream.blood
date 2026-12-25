@@ -111,6 +111,18 @@ pub fn OpusMultiEncoder.set_phase_inversion_disabled(mut e: OpusMultiEncoder, di
     for stream in 0..e.streams { e.encoders[stream].set_phase_inversion_disabled(disabled) }
 }
 
+pub fn OpusMultiEncoder.lsb_depth(e: OpusMultiEncoder) -> i32 { e.encoders[0].lsb_depth() }
+pub fn OpusMultiEncoder.set_lsb_depth(mut e: OpusMultiEncoder, depth: i32) -> bool {
+    if depth < 8 || depth > 24 { return false }
+    for stream in 0..e.streams { e.encoders[stream].set_lsb_depth(depth) }
+    true
+}
+
+pub fn OpusMultiEncoder.prediction_disabled(e: OpusMultiEncoder) -> bool { e.encoders[0].prediction_disabled() }
+pub fn OpusMultiEncoder.set_prediction_disabled(mut e: OpusMultiEncoder, disabled: bool) {
+    for stream in 0..e.streams { e.encoders[stream].set_prediction_disabled(disabled) }
+}
+
 pub fn OpusMultiEncoder.set_frame_duration(mut e: OpusMultiEncoder, units: u64) -> bool {
     if !e.encoders[0].set_frame_duration(units) { return false }
     for stream in 1..e.streams { e.encoders[stream].set_frame_duration(units) }
@@ -194,7 +206,7 @@ priv fn multi_encode(mut e: OpusMultiEncoder, pcm16: [i16], pcmf: [f32], pcm24: 
         if capacity == 0 { return .None }
         if cbr && remaining == 0 { e.encoders[stream].set_bitrate((capacity * 8 * e.rate / samples).to_i32()) }
         let packet = [0u8; 7664]
-        let size = enc_packet(mut e.encoders[stream], mut e.scratch[stream], samples, mut packet[..capacity])?
+        let size = enc_packet(mut e.encoders[stream], mut e.scratch[stream], samples, if pcm16.len() != 0 { 16 } else { 24 }, mut packet[..capacity])?
         let parsed = opus_parse_packet(packet[..size])?
         if stream + 1 < e.streams {
             for byte in packet[..parsed.offset] { out.push(byte) }

@@ -1,0 +1,54 @@
+namespace opus
+
+@overflow(wrap)
+pub fn main() -> u8 needs { std.sys.Stdio } fails { std.sys.IoError } {
+    let id: u64 = 0
+    for rate in [16000u64, 48000] {
+        for channels in [1u64, 2] {
+            for app in [OpusApplication.Voip, OpusApplication.Audio, OpusApplication.LowDelay] {
+                for bitrate in [12000i32, 32000, 64000] {
+                    for profile in [0u64, 1, 2, 3] {
+                        let vbr = profile != 0
+                        let constrained = profile != 2
+                        let complexity: i32 = if profile == 3 { 9 } else { 5 }
+                        id += 1
+                        let frame = rate / 50
+                        let total = bitrate * channels.to_i32()
+                        let enc = OpusEncoder.new(rate, channels, app)
+                        if enc is .Some(e) {
+                            let k = OpusEncScratch.new()
+                            e.configure_checked(OpusConfig { bitrate: total, vbr, constrained, complexity })
+                            let data = Vec.filled(frame * channels, 0i16)
+                            let packet = [0u8; 7664]
+                            let seed: u32 = 0x42a32f5b
+                            let history = [0i32; 2]
+                            let look = e.lookahead()
+                            let application: u64 = match app { .Voip => 2048, .Audio => 2049, _ => 2051 }
+                            let variable = profile
+                            for f in 0..20 {
+                                for i in 0..data.len() {
+                                    seed ^= seed << 13
+                                    seed ^= seed >> 17
+                                    seed ^= seed << 5
+                                    let c = i % channels
+                                    let x = (seed & 65535).to_i32() - 32768
+                                    history[c] = (3 * history[c] + x) / 4
+                                    data[i] = if f >= 15 { 0 } else if f < 8 { (history[c] / 2).to_i16() } else { (x / 4).to_i16() }
+                                }
+                                let encoded = e.encode(mut k, data, mut packet)
+                                if encoded is .Some(n) {
+                                    let b = std.bytes.Bytes.with_capacity(2 * n)
+                                    for byte in packet[..n] { b.push_hex(byte.to_u64(), 2, .Lower) }
+                                    let hex = std.text.from_utf8_lossy(b.view_of())
+                                    let rng = e.final_range()
+                                    std.sys.Stdio.write_out(std.bytes.of_str("$id $rate $channels $application $total $variable $look $rng $hex\n"))?
+                                } else { return 2 }
+                            }
+                        } else { return 3 }
+                    }
+                }
+            }
+        }
+    }
+    0
+}
