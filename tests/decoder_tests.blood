@@ -405,3 +405,30 @@ test "decoder scratch grows with decoded duration and reuses storage" {
     }
     assert k.pcm0.len()==5760&&k.pcm1.len()==5760
 }
+
+test "fixed stereo deemphasis matches independent channels" {
+    let mode=match celt_mode_new(48000,960) {.Some(v)=>v,_=>{assert false;return}}
+    let s=celt_fixed_decoder_new(mode,2)
+    let history=celt_mode_history(mode)
+    let size=history+mode.overlap
+    let seed:u32=0x124ad321
+    for i in 0..s.mem.len() {
+        seed=celt_rand(seed)
+        s.mem[i]=seed.to_i32()>>3
+    }
+    s.preemph=[123456,-654321]
+    let a=[0i32;1920]
+    let b=[0i32;1920]
+    for n in [120u64,240,480,960] {
+        for res24 in [false,true] {
+            for accum in [false,true] {
+                for i in 0..2*n {a[i]=i.to_i32()*19-18000;b[i]=a[i]}
+                let m0=celt_fixed_deemphasis_res(mode.rate,s.mem[history-n..history],mut b[..2*n],2,1,s.preemph[0],accum,res24)
+                let m1=celt_fixed_deemphasis_res(mode.rate,s.mem[size+history-n..size+history],mut b[1..2*n],2,1,s.preemph[1],accum,res24)
+                celt_fixed_decoder_res(mut s,mode,mut a[..2*n],n,accum,res24)
+                assert s.preemph==[m0,m1]
+                for i in 0..2*n {assert a[i]==b[i]}
+            }
+        }
+    }
+}
