@@ -486,7 +486,7 @@ priv fn enc_high_pass(x: [f32], mut y: [f32], cutoff: i32, mut mem: [f32; 4], ch
 /// Removes the constant component: everything below 3 Hz.
 @overflow(wrap)
 priv fn enc_no_dc(x: [f32], mut y: [f32], mut mem: [f32; 4], chans: u64, rate: u64) {
-    let a: f32 = 18.9 / rate.to_f32()
+    let a: f32 = (6.3f32 * 3.0) / rate.to_f32()
     let b = 1.0 - a
     for c in 0..chans {
         let m = mem[2 * c]

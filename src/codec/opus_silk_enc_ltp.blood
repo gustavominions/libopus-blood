@@ -12,14 +12,14 @@ priv fn ltp_correlate(mut xx: [i32; 25], mut xy: [i32; 5], r: [f32], at: u64, la
     let v = [0.0f32; 5]
     for a in 0..5u64 {
         let p = r[base - a..base - a + len]
-        v[a] = plc_dot(p, t)
+        v[a] = flp_dot(p,t).to_f32()
         for b in a..5u64 {
-            let e = plc_dot(p, r[base - b..base - b + len])
+            let e = flp_dot(p,r[base-b..base-b+len]).to_f32()
             m[a * 5 + b] = e
             m[b * 5 + a] = e
         }
     }
-    let own = plc_dot(r[at..at + len + 5], r[at..at + len + 5])
+    let own = flp_dot(r[at..at+len+5],r[at..at+len+5]).to_f32()
     let scale = 1.0 / std.f32.max(own, 0.03 * 0.5 * (m[0] + m[24]) + 1.0)
     for i in 0..25u64 { xx[i] = fix_nearest(m[i] * scale * 131072.0) }
     for i in 0..5u64 { xy[i] = fix_nearest(v[i] * scale * 131072.0) }

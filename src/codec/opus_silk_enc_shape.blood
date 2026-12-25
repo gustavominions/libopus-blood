@@ -89,7 +89,7 @@ priv fn senc_shape_noise(mut c: SilkEncChannel, mut f: SilkEncFrame, mut k: Silk
         let before: f32 = 0.0
         for i in 0..count {
             let at = c.ltp_mem + i * n
-            let log = (n.to_f32() + plc_dot(k.pitch_res[at..at + n], k.pitch_res[at..at + n])).log2()
+            let log = (n.to_f32() + flp_dot(k.pitch_res[at..at+n],k.pitch_res[at..at+n]).to_f32()).log2()
             if i > 0 { change += (log - before).abs() }
             before = log
         }

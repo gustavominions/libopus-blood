@@ -1,0 +1,29 @@
+namespace opus
+
+@overflow(wrap)
+pub fn main() -> u8 needs {std.sys.Stdio} fails {std.sys.IoError} {
+    let seed:u32=0x467c3512
+    for order in [6u64,8,10,12,16] {
+        for n in [19u64,64,137,288,640] {
+            for t in 0..32u64 {
+                let x=[0.0f32;640]
+                let a=[0.0f32;16]
+                let y=[0.0f32;640]
+                for i in 0..n {
+                    seed=celt_rand(seed)
+                    x[i]=((seed>>16).to_i32()-32768).to_f32()/8.0
+                }
+                for i in 0..order {
+                    seed=celt_rand(seed)
+                    a[i]=((seed>>16).to_i32()-32768).to_f32()/131072.0
+                }
+                flp_whiten(mut y[..n],a,x[..n],order)
+                let h:u64=14695981039346656037
+                for v in y[..n] {h=(h^v.to_bits().to_u64())*1099511628211}
+                h=(h^flp_dot(x[..n],y[..n]).to_bits())*1099511628211
+                std.sys.Stdio.write_out(std.bytes.of_str("$order $n $t $h\n"))?
+            }
+        }
+    }
+    0
+}

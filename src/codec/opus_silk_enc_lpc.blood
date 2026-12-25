@@ -1,25 +1,38 @@
 /// SILK encoder: linear prediction in floating point. Port of the `*_FLP.c` helpers from libopus 1.5.2.
 namespace opus
 
-/// First `order` samples are zero, the rest is the prediction error of `x`.
 @overflow(wrap)
-priv fn flp_whiten(mut out: [f32], a: [f32; 16], x: [f32], order: u64) {
-    // Taps in sample order, the last one is the newest; unused ones are zero.
-    let taps = [0.0f32; 16]
-    for i in 0..order { taps[15 - i] = a[i] }
-    let lo = std.simd.f32x8.load_slice(taps, 0)
-    let hi = std.simd.f32x8.load_slice(taps, 8)
-    let n = out.len()
-    for i in 0..order { out[i] = 0.0 }
-    for i in order..n {
-        if i < 16 {
-            let sum: f32 = 0.0
-            for j in 0..order { sum += x[i - 1 - j] * a[j] }
-            out[i] = x[i] - sum
-            continue
+priv fn flp_dot(x:[f32],y:[f32]) -> f64 {
+    let sum:f64=0.0
+    let i:u64=0
+    while i+4<=x.len() {
+        sum+=x[i].to_f64()*y[i].to_f64()+x[i+1].to_f64()*y[i+1].to_f64()+x[i+2].to_f64()*y[i+2].to_f64()+x[i+3].to_f64()*y[i+3].to_f64()
+        i+=4
+    }
+    while i<x.len() {sum+=x[i].to_f64()*y[i].to_f64();i+=1}
+    sum
+}
+
+@overflow(wrap)
+priv fn flp_whiten(mut out:[f32],a:[f32;16],x:[f32],order:u64) {
+    for i in 0..order {out[i]=0.0}
+    let i=order
+    let n=out.len()
+    let first=std.simd.f32x8.splat(a[0])
+    while i+8<=n {
+        let sum=std.simd.f32x8.mul(std.simd.f32x8.load_slice(x,i-1),first)
+        for j in 1..order {
+            let v=std.simd.f32x8.load_slice(x,i-1-j)
+            sum=std.simd.f32x8.add(sum,std.simd.f32x8.mul(v,std.simd.f32x8.splat(a[j])))
         }
-        let p = std.simd.f32x8.fma(std.simd.f32x8.load_slice(x, i - 8), hi, std.simd.f32x8.mul(std.simd.f32x8.load_slice(x, i - 16), lo))
-        out[i] = x[i] - std.simd.f32x8.reduce_add(p)
+        std.simd.f32x8.store_slice(std.simd.f32x8.load_slice(x,i)-sum,mut out,i)
+        i+=8
+    }
+    while i<n {
+        let sum:f32=x[i-1]*a[0]
+        for j in 1..order {sum+=x[i-1-j]*a[j]}
+        out[i]=x[i]-sum
+        i+=1
     }
 }
 
@@ -93,18 +106,18 @@ priv fn flp_sine_window(mut out: [f32], x: [f32], falling: bool) {
 
 priv fn flp_autocorrelation(mut out: [f32; 25], x: [f32], count: u64) {
     let n = x.len()
-    for i in 0..count { out[i] = plc_dot(x[..n - i], x[i..n]) }
+    for i in 0..count { out[i] = flp_dot(x[..n - i], x[i..n]).to_f32() }
 }
 
 /// Burg's method over `parts` pieces of `len` samples each, starting without history from one piece to the next.
 /// Limits the prediction gain to `1 / min_inverse`. Returns the residual energy.
 @overflow(wrap)
 priv fn flp_burg(mut out: [f32; 16], x: [f32], min_inverse: f32, len: u64, parts: u64, order: u64) -> f32 {
-    let c0 = plc_dot(x[..parts * len], x[..parts * len]).to_f64()
+    let c0 = flp_dot(x[..parts * len], x[..parts * len])
     let first = [0.0f64; 16]
     for s in 0..parts {
         let p = x[s * len..(s + 1) * len]
-        for n in 1..order + 1 { first[n - 1] = first[n - 1] + plc_dot(p[..len - n], p[n..len]).to_f64() }
+        for n in 1..order + 1 { first[n - 1] = first[n - 1] + flp_dot(p[..len - n], p[n..len]) }
     }
     let last = first
     let caf = [0.0f64; 17]
@@ -178,7 +191,7 @@ priv fn flp_burg(mut out: [f32; 16], x: [f32], min_inverse: f32, len: u64, parts
     for k in 0..order { out[k] = (-af[k]).to_f32() }
     if capped {
         let left = c0
-        for s in 0..parts { left -= plc_dot(x[s * len..s * len + order], x[s * len..s * len + order]).to_f64() }
+        for s in 0..parts { left -= flp_dot(x[s * len..s * len + order], x[s * len..s * len + order]) }
         return (left * inverse).to_f32()
     }
     let nrg = caf[0]
@@ -224,7 +237,7 @@ priv fn senc_find_lpc(mut c: SilkEncChannel, mut f: SilkEncFrame, mut k: SilkEnc
             i -= 1
             let mid = flp_from_nlsf(nlsf_between(c.prev_nlsf, x, i, order), order)
             flp_whiten(mut k.lpc_res[..2 * len], mid, k.lpc_in, order)
-            let e = plc_dot(k.lpc_res[order..len], k.lpc_res[order..len]) + plc_dot(k.lpc_res[len + order..2 * len], k.lpc_res[len + order..2 * len])
+            let e = (flp_dot(k.lpc_res[order..len], k.lpc_res[order..len]) + flp_dot(k.lpc_res[len + order..2 * len], k.lpc_res[len + order..2 * len])).to_f32()
             if e < nrg {
                 nrg = e
                 part = i
@@ -256,8 +269,8 @@ priv fn senc_find_lpc(mut c: SilkEncChannel, mut f: SilkEncFrame, mut k: SilkEnc
     for h in 0..c.subframes / 2 {
         flp_whiten(mut k.lpc_res[..2 * len], if h == 0 { early } else { late }, k.lpc_in[2 * h * len..], order)
         for s in 0..2u64 {
-            let e = plc_dot(k.lpc_res[s * len + order..(s + 1) * len], k.lpc_res[s * len + order..(s + 1) * len])
-            f.residual[2 * h + s] = f.gains[2 * h + s] * f.gains[2 * h + s] * e
+            let e = flp_dot(k.lpc_res[s * len + order..(s + 1) * len], k.lpc_res[s * len + order..(s + 1) * len])
+            f.residual[2 * h + s] = ((f.gains[2 * h + s] * f.gains[2 * h + s]).to_f64() * e).to_f32()
         }
     }
 }
