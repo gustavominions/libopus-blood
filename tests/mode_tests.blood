@@ -1282,3 +1282,36 @@ test "fixed standard opus and multistream accept 96k" {
         } else {assert false}
     } else {assert false}
 }
+
+test "standard 96k encoder handles all three opus modes" {
+    if OpusEncoder.new(96000,2,.Voip) is .Some(e) {
+        if OpusDecoder.new_rate(96000,2) is .Some(d) {
+            let k=OpusEncScratch.new()
+            let w=OpusScratch.new()
+            let pcm=[0.0f32;3840]
+            let output=[0.0f32;3840]
+            let packet=[0u8;3826]
+            let seed:u32=41
+            let seen=[false;3]
+            for i in 0..pcm.len() {seed=celt_rand(seed);pcm[i]=((seed>>16).to_i32()-32768).to_f32()/65536.0}
+            assert e.lookahead()==624
+            for t in 0..12u64 {
+                let c=OpusConfig {bitrate:40000,signal:.Voice,bandwidth:.Wide,vbr:false,complexity:5}
+                if t>=4 {c.bitrate=96000;c.bandwidth=.SuperWide}
+                if t>=8 {c.bitrate=1024000;c.signal=.Music;c.bandwidth=.Full}
+                e.configure(c)
+                e.set_qext(t>=8)
+                if e.encode_float(mut k,pcm,mut packet) is .Some(n) {
+                    assert d.decode_float(mut w,packet[..n],mut output)==.Some(1920)
+                    assert d.final_range()==e.final_range()
+                    if opus_parse_packet(packet[..n]) is .Some(p) {
+                        let i:u64=match p.mode {.Silk=>0,.Hybrid=>1,.Celt=>2,_=>3}
+                        assert i<3
+                        if i<3 {seen[i]=true}
+                    } else {assert false}
+                } else {assert false}
+            }
+            assert seen==[true,true,true]
+        } else {assert false}
+    } else {assert false}
+}

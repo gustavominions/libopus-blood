@@ -3,7 +3,7 @@ namespace opus
 @overflow(wrap)
 pub fn main() -> u8 needs { std.sys.Stdio } fails { std.sys.IoError } {
     let id: u64 = 0
-    for rate in [16000u64, 48000] {
+    for rate in [16000u64, 48000, 96000] {
         for channels in [1u64, 2] {
             for app in [OpusApplication.Voip, OpusApplication.Audio, OpusApplication.LowDelay] {
                 for bitrate in [12000i32, 32000, 64000] {

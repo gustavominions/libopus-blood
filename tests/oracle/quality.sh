@@ -9,7 +9,10 @@ git -C "$opus" diff --quiet HEAD
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT HUP INT TERM
 
-make -s -C "$opus" -f Makefile.unix -j"${JOBS:-4}" libopus.a
+mkdir "$tmp/native"
+git -C "$opus" archive HEAD | tar -x -C "$tmp/native"
+opus="$tmp/native"
+make -s -C "$opus" -f Makefile.unix -j"${JOBS:-4}" CDEFINES="ENABLE_QEXT ENABLE_OPUS_CUSTOM_API CUSTOM_MODES" libopus.a
 cc -O2 -DOPUS_BUILD -DUSE_ALLOCA -I"$opus/include" -I"$opus/celt" \
     -I"$opus/silk" -I"$opus/src" "$test_dir/quality.c" "$opus/libopus.a" -lm -o "$tmp/multi"
 mkdir -p "$tmp/blood"

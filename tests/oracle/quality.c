@@ -5,7 +5,7 @@
 #include <math.h>
 #include "opus.h"
 
-enum { FRAMES = 20, MAX_PCM = 960 * 2 * FRAMES };
+enum { FRAMES = 20, MAX_PCM = 1920 * 2 * FRAMES };
 static opus_int16 input[MAX_PCM], port[MAX_PCM], native[MAX_PCM];
 
 static void check(int status)
@@ -97,5 +97,5 @@ int main(void)
     }
     fflush(stdout);
     fprintf(stderr,"%d quality cases, %d regressions\n",count,failures);
-    return count != 144 || pos != 0 || failures;
+    return count != 216 || pos != 0 || failures;
 }

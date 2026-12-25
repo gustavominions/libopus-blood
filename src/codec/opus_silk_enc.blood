@@ -146,7 +146,7 @@ priv struct SilkEncScratch {
     ltp15: [i32; 640] = [0; 640]
     delayed_gain: [i32; 40] = [0; 40]
     paths: [NsqPath; 4] = [NsqPath {}, NsqPath {}, NsqPath {}, NsqPath {}]
-    api: [i16; 960] = [0; 960]
+    api: [i16; 1920] = [0; 1920]
     /// Bytes of the best attempt that fits.
     kept: [u8; 1276] = [0; 1276]
 }
@@ -236,7 +236,7 @@ priv fn senc_setup(mut c: SilkEncChannel, mut q: SilkEncControl, allow: bool, fo
             // The history moves to the new rate through the caller's rate.
             let ms = c.subframes * 10 + 5
             let own = [0i16; 720]
-            let wide = [0i16; 2160]
+            let wide = [0i16; 4320]
             let n = ms * c.fs_khz.to_u64()
             for i in 0..n { own[i] = if c.fixed {c.x_fixed[i]} else {fix_sat16(fix_nearest(c.x[i]))} }
             let back = senc_resampler(c.fs_khz.to_u64(), api.to_u64(), false)
