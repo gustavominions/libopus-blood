@@ -1,0 +1,57 @@
+namespace opus
+@overflow(wrap)
+pub fn main() -> u8 needs {std.sys.Stdio} fails {std.sys.IoError} {
+    let base=CeltBandView {bands:CELT_EBAND5MS,logn:CELT_LOGN400,cache_index:CELT_CACHE_INDEX50,cache_bits:CELT_CACHE_BITS50}
+    let high=CeltBandView {bands:QEXT_BANDS_240,logn:QEXT_LOGN_240,cache_index:QEXT_CACHE_INDEX50,cache_bits:QEXT_CACHE_BITS50}
+    for t in 0..1536u64 {
+        let mode=if t<512||t>=1024 {base} else {high}
+        let end=if t<512||t>=1024 {21u64} else {2u64}
+        let lm=t%4
+        let ch=1+t/4%2
+        let dual=ch==2&&t/8%2==1
+        let transient=t/16%2==1
+        let spread=(t/32%4).to_i32()
+        let complexity=(t/64%2).to_i32()*8
+        let intensity=if t<512||t>=1024 {12+t/128%4} else {1+t/128%2}
+        let seed=0x2a66d07bu32+t.to_u32()
+        let s=CeltShape {}
+        for c in 0..ch {
+            for i in 0..end {
+                let a=c*CELT_RIGHT+(mode.bands[i].to_u64()<<lm)
+                let b=c*CELT_RIGHT+(mode.bands[i+1].to_u64()<<lm)
+                let sum:f32=0.0
+                for j in a..b {
+                    seed=celt_rand(seed)
+                    let v=((seed>>16).to_i32()-32768).to_f32()/32768.0
+                    s.w[j]=v
+                    sum+=v*v
+                }
+                let g=1.0f32/sum.sqrt()
+                for j in a..b {s.w[j]*=g}
+            }
+        }
+        s.band=CeltBand {intensity,spread,seed,no_inversion:false}
+        s.energy.fill(1.0)
+        let a=CeltAlloc {coded:end,intensity,dual}
+        let extra=[0i32;21]
+        let tf=[0i32;21]
+        for i in 0..end {
+            let n=(mode.bands[i+1]-mode.bands[i]).to_i32()<<lm.to_i32()
+            a.pulses[i]=n*ch.to_i32()*(10+t.to_i32()/32%64)
+            extra[i]=if t<512 {n*ch.to_i32()*(18+t.to_i32()/16%92)} else {0}
+        }
+        let caps=celt_caps(lm,ch)
+        let r=OpusRangeEnc.new(512)
+        let q=QextBandEnc {r:OpusRangeEnc.new(if t<512 {1024} else {0}),enabled:true,highband:t>=512&&t<1024,total:if t<512 {65536} else {0}}
+        shape_all_bands_mode_ext(mode,mut s,mut r,0,end,ch,a,tf,transient,32768,lm,complexity,mut q,extra,if t<512||t>=1024 {caps[..]} else {caps[..0]})
+        std.sys.Stdio.write_out(std.bytes.of_str("$t ${r.s.rng} ${q.r.s.rng} ${r.tell_frac()} ${q.r.tell_frac()}"))?
+        r.finish()
+        if t<512 {q.r.finish()}
+        let h:u64=14695981039346656037
+        let hx=h
+        for b in r.output() {h=(h^b.to_u64())*1099511628211}
+        if t<512 {for b in q.r.output() {hx=(hx^b.to_u64())*1099511628211}}
+        std.sys.Stdio.write_out(std.bytes.of_str(" $h $hx\n"))?
+    }
+    0
+}
