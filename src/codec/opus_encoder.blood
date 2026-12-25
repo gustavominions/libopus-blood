@@ -156,6 +156,7 @@ pub struct OpusEncScratch {
     celt96: Vec<CeltDynamicEncScratch> = Vec.new<CeltDynamicEncScratch>()
     silk: SilkEncScratch = SilkEncScratch {}
     analysis: InfoScratch = InfoScratch {}
+    analysis_input:Vec<f32>=Vec.new<f32>()
 }
 
 /// Everything one frame needs to know from the packet.
@@ -334,12 +335,20 @@ pub fn OpusEncoder.final_range(e: OpusEncoder) -> u32 { e.s.range }
 /// Input samples per channel at the encoder's rate by which the decoded sound lags behind.
 pub fn OpusEncoder.lookahead(e: OpusEncoder) -> u64 { e.rate / 400 + if e.application == .LowDelay||e.application==.CeltOnly { 0 } else { e.rate / 250 } }
 
+priv fn enc_analysis_active(e:OpusEncoder) -> bool {
+    e.config.complexity>=7&&e.rate>=16000&&e.rate<=48000&&e.application!=.SilkOnly
+}
+
 /// Encodes one packet. `pcm` is interleaved and its length sets the packet duration: 2.5, 5, 10, 20, 40, 60, 80, 100 or 120 ms.
 /// Returns the size of the packet written to `out`; one byte is a silent frame that need not be sent. `None`: the duration is wrong or `out` is too short.
 /// 1276 bytes are enough for a packet of up to 20 ms, `OPUS_MAX_PACKET` for any.
 pub fn OpusEncoder.encode(mut e: OpusEncoder, mut k: OpusEncScratch, pcm: [i16], mut out: [u8]) -> Option<u64> {
     let n = enc_frame_size(e, pcm.len(), out.len())?
     for i in 0..n * e.channels { k.input[i] = pcm[i].to_f32() * (1.0 / 32768.0) }
+    k.analysis_input.clear()
+    if pcm.len()>n*e.channels&&enc_analysis_active(e) {
+        for i in 0..std.num.min(pcm.len(),95*e.rate/50*e.channels) {k.analysis_input.push(pcm[i].to_f32()*(1.0/32768.0))}
+    }
     enc_packet(mut e, mut k, n, 16, mut out)
 }
 
@@ -350,12 +359,20 @@ pub fn OpusEncoder.encode_float(mut e: OpusEncoder, mut k: OpusEncScratch, pcm: 
         if !sample.is_finite() { return .None }
         k.input[i] = sample
     }
+    k.analysis_input.clear()
+    if pcm.len()>n*e.channels&&enc_analysis_active(e) {
+        for i in 0..std.num.min(pcm.len(),95*e.rate/50*e.channels) {k.analysis_input.push(if pcm[i].is_finite() {pcm[i]} else {0.0})}
+    }
     enc_packet(mut e, mut k, n, 24, mut out)
 }
 
 pub fn OpusEncoder.encode24(mut e: OpusEncoder, mut k: OpusEncScratch, pcm: [i32], mut out: [u8]) -> Option<u64> {
     let n = enc_frame_size(e, pcm.len(), out.len())?
     for i in 0..n * e.channels { k.input[i] = pcm[i].to_f32() * (1.0 / 8388608.0) }
+    k.analysis_input.clear()
+    if pcm.len()>n*e.channels&&enc_analysis_active(e) {
+        for i in 0..std.num.min(pcm.len(),95*e.rate/50*e.channels) {k.analysis_input.push(pcm[i].to_f32()*(1.0/8388608.0))}
+    }
     enc_packet(mut e, mut k, n, 24, mut out)
 }
 
@@ -695,9 +712,10 @@ priv fn enc_packet(mut e: OpusEncoder, mut k: OpusEncScratch, n: u64, depth: i32
     let silent = enc_silent(k.input[..n * chans], e.celt.lsb)
     let read_pos = e.analysis.read_pos
     let read_part = e.analysis.read_part
-    let analysed = c.complexity >= 7 && rate >= 16000 && rate <= 48000&&e.application!=.SilkOnly
+    let analysed = enc_analysis_active(e)
     if analysed {
-        info_run(mut e.analysis, mut k.analysis, k.input[..n * chans], chans, e.rate,e.celt.lsb)
+        if k.analysis_input.is_empty() {info_run_lookahead(mut e.analysis,mut k.analysis,k.input[..n*chans],chans,e.rate,e.celt.lsb,n)}
+        else {info_run_lookahead(mut e.analysis,mut k.analysis,k.analysis_input,chans,e.rate,e.celt.lsb,n)}
         info = info_get(mut e.analysis, n, e.rate)
     } else if e.analysis.started {
         e.analysis = InfoState {}

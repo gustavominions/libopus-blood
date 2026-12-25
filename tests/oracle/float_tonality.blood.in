@@ -1,0 +1,65 @@
+namespace opus
+
+priv const ORACLE_LOOKAHEAD:bool=false
+
+@overflow(wrap)
+pub fn main() -> u8 needs {std.sys.Stdio} fails {std.sys.IoError} {
+    if ORACLE_LOOKAHEAD {
+        for rate in [16000u64,24000,48000] {
+            for ch in [1u64,2] {
+                for units in [1u64,4,8,16,48] {
+                    let depth:i32=24
+                    let s=InfoState {}
+                    let k=InfoScratch {}
+                    let n=rate*units/400
+                    let pcm=[0.0f32;23040]
+                    for frame in 0..12u64 {
+                        let len=n+if frame%3==0 {rate/25} else if frame%3==1 {rate/50} else {0}
+                        for i in 0..len*ch {
+                            let q=celt_rand((frame*n*ch+i).to_u32())
+                            let v=((q>>16).to_i32()-32768)/4
+                            let x=v*256+if v==0 {0} else {((i*137+frame*19)%256).to_i32()}
+                            pcm[i]=x.to_f32()/8388608.0
+                        }
+                        info_run_lookahead(mut s,mut k,pcm[..len*ch],ch,rate,depth,n)
+                        let info=info_get(mut s,n,rate)
+                        let valid:i32=if info.valid {1} else {0}
+                        let hash:u64=14695981039346656037
+                        for v in info.leak {hash=(hash^v.to_u64())*1099511628211}
+                        std.sys.Stdio.write_out(std.bytes.of_str("$rate $ch $depth $units $frame $valid ${info.bandwidth} ${info.tonality} ${info.slope} ${info.noisiness} ${info.activity} ${info.music} ${info.music_min} ${info.music_max} ${info.speech} ${info.pitch_ratio} $hash\n"))?
+                    }
+                }
+            }
+        }
+    } else {
+        for rate in [16000u64,24000,48000] {
+            for ch in [1u64,2] {
+                for depth in [8i32,16,24] {
+                    for units in [1u64,2,4,8,16,24,32,40,48] {
+                        let s=InfoState {}
+                        let k=InfoScratch {}
+                        let seed:u32=1
+                        let n=rate*units/400
+                        let pcm=[0.0f32;11520]
+                        for frame in 0..16u64 {
+                            for i in 0..n*ch {
+                                seed=celt_rand(seed)
+                                let v=((seed>>8).to_i32()-8388608)
+                                if frame>=8&&frame<12 {v>>=12}
+                                else if frame>=12 {v=0}
+                                pcm[i]=v.to_f32()/8388608.0
+                            }
+                            info_run(mut s,mut k,pcm[..n*ch],ch,rate,depth)
+                            let info=info_get(mut s,n,rate)
+                            let valid:i32=if info.valid {1} else {0}
+                            let hash:u64=14695981039346656037
+                            for v in info.leak {hash=(hash^v.to_u64())*1099511628211}
+                            std.sys.Stdio.write_out(std.bytes.of_str("$rate $ch $depth $units $frame $valid ${info.bandwidth} ${info.tonality} ${info.slope} ${info.noisiness} ${info.activity} ${info.music} ${info.music_min} ${info.music_max} ${info.speech} ${info.pitch_ratio} $hash\n"))?
+                        }
+                    }
+                }
+            }
+        }
+    }
+    0
+}

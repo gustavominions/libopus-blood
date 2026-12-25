@@ -10,6 +10,7 @@ priv const INFO_SPAN: u64 = 720
 
 priv struct InfoState {
     started: bool = false
+    offset:u64=0
     angle: [f32; 240] = [0.0; 240]
     d_angle: [f32; 240] = [0.0; 240]
     d2_angle: [f32; 240] = [0.0; 240]
@@ -52,7 +53,7 @@ priv struct InfoScratch {
 /// Halves the sample rate; returns the energy of the removed upper half.
 @overflow(wrap)
 priv fn info_down2(mut s: [f32; 3], mut out: [f32], input: [f32], n: u64) -> f32 {
-    let sum: f32 = 0.0
+    let sum: f64 = 0.0
     for k in 0..n / 2 {
         let a = input[2 * k]
         let x = 0.6074371 * (a - s[0])
@@ -66,10 +67,10 @@ priv fn info_down2(mut s: [f32; 3], mut out: [f32], input: [f32], n: u64) -> f32
         x = 0.15063 * (-b - s[2])
         high = high + s[2] + x
         s[2] = -b + x
-        sum += high * high
+        sum += high.to_f64() * high.to_f64()
         out[k] = 0.5 * low
     }
-    sum
+    sum.to_f32()
 }
 
 /// `count` samples at 24 kHz from interleaved input at `rate`, starting at sample `at` (also at 24 kHz).
@@ -100,15 +101,24 @@ priv fn info_resample(mut s: InfoState, mut k: InfoScratch, pcm: [f32], chans: u
 /// Analyses one frame of interleaved samples (full scale is 1.0) at 16, 24 or 48 kHz.
 @overflow(wrap)
 priv fn info_run(mut s: InfoState, mut k: InfoScratch, pcm: [f32], chans: u64, rate: u64, depth:i32) {
-    s.started = true
-    let left = pcm.len() / chans * 24000 / rate
-    let at: u64 = 0
-    while left > 0 {
-        let n = if left < 480 { left } else { 480 }
-        info_step(mut s, mut k, pcm, chans, rate, at, n,depth)
-        at += n
-        left -= n
+    info_run_lookahead(mut s,mut k,pcm,chans,rate,depth,pcm.len()/chans)
+}
+
+@overflow(wrap)
+priv fn info_run_lookahead(mut s:InfoState,mut k:InfoScratch,pcm:[f32],chans:u64,rate:u64,depth:i32,frame:u64) {
+    s.started=true
+    let count=std.num.min(pcm.len()/chans&(~1u64),95*rate/50)
+    let offset=std.num.min(s.offset,count)
+    let input=pcm[offset*chans..count*chans]
+    let left=input.len()/chans*24000/rate
+    let at:u64=0
+    while left>0 {
+        let n=std.num.min(480,left)
+        info_step(mut s,mut k,input,chans,rate,at,n,depth)
+        at+=n
+        left-=n
     }
+    s.offset=if count>=frame {count-frame} else {0}
 }
 
 @overflow(wrap)
@@ -125,7 +135,7 @@ priv fn info_step(mut s: InfoState, mut k: InfoScratch, pcm: [f32], chans: u64, 
     let slot = s.write_pos
     s.write_pos = (s.write_pos + 1) % INFO_RING
     let silent = true
-    let threshold=1.0/(1i32<<depth).to_f32()
+    let threshold=(1.0/32768.0)/(1i32<<depth).to_f32()
     for x in s.input { if x.abs()>threshold {silent=false} }
     for i in 0..240u64 {
         let w = INFO_WINDOW[i]
@@ -161,10 +171,10 @@ priv fn info_phases(mut s: InfoState, mut k: InfoScratch) {
         let br = k.fft.re2[480 - i]
         let bi = k.fft.im2[480 - i]
         k.power[i] = ar * ar + br * br + ai * ai + bi * bi
-        let a1 = turn * shape_atan2(ai - bi, ar + br)
+        let a1 = turn * shape_atan2((ai-bi)*32768.0,(ar+br)*32768.0)
         let d1 = a1 - s.angle[i]
         let dd1 = d1 - s.d_angle[i]
-        let a2 = turn * shape_atan2(br - ar, ai + bi)
+        let a2 = turn * shape_atan2((br-ar)*32768.0,(ai+bi)*32768.0)
         let d2 = a2 - a1
         let dd2 = d2 - d1
         let m1 = dd1 - (dd1 + 0.5).floor()

@@ -20,6 +20,18 @@ int main(void)
         for(int i=0;i<9;i++)if(scanf("%f",expected+i)!=1)return 2;
         if(scanf("%" SCNu64,&hash)!=1)return 2;
         if(frame==0){tonality_analysis_init(&s,rate);seed=1;}
+#ifdef ORACLE_LOOKAHEAD
+        int n=rate*units/400;
+        int len=n+(frame%3==0?rate/25:frame%3==1?rate/50:0);
+        float pcm[23040];
+        for(int i=0;i<len*ch;i++){
+            uint32_t q=(uint32_t)(frame*n*ch+i)*1664525u+1013904223u;
+            int v=((int)(q>>16)-32768)/4;
+            pcm[i]=(v*256+(v==0?0:(i*137+frame*19)%256))/8388608.f;
+        }
+        AnalysisInfo info={0};
+        run_analysis(&s,m,pcm,len,n,0,-2,ch,rate,depth,downmix_float,&info);
+#else
         int n=rate*units/400;
         int32_t pcm[11520];
         for(int i=0;i<n*ch;i++){
@@ -31,6 +43,7 @@ int main(void)
         }
         AnalysisInfo info={0};
         run_analysis(&s,m,pcm,n,n,0,-2,ch,rate,depth,downmix_int24,&info);
+#endif
         float got[]={info.tonality,info.tonality_slope,info.noisiness,info.activity,info.music_prob,
             info.music_prob_min,info.music_prob_max,info.activity_probability,info.max_pitch_ratio};
         uint64_t h=UINT64_C(14695981039346656037);
@@ -50,8 +63,12 @@ int main(void)
         count++;
     }
     opus_custom_mode_destroy(m);
-    printf("%d fixed tonality frames, %d mismatch (%d bandwidth); max",count,fail,width);
+    printf("%d tonality frames, %d mismatch (%d bandwidth); max",count,fail,width);
     for(int i=0;i<9;i++)printf(" %.9g",max[i]);
     puts("");
+#ifdef ORACLE_LOOKAHEAD
+    return count!=360||fail!=0;
+#else
     return count!=2592||fail!=0;
+#endif
 }

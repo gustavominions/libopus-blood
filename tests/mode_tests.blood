@@ -1487,7 +1487,7 @@ test "tonality analysis respects input precision" {
     let b=InfoState {}
     let k=InfoScratch {}
     let x=[0.0f32;480]
-    for i in 0..480u64 {x[i]=if (i%32)<16 {0.0009765625} else {-0.0009765625}}
+    for i in 0..480u64 {x[i]=if (i%32)<16 {0.000000059604644775390625} else {-0.000000059604644775390625}}
     info_run(mut a,mut k,x,1,24000,8)
     assert a.count==0
     info_run(mut b,mut k,x,1,24000,16)

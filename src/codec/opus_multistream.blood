@@ -440,6 +440,20 @@ priv fn multi_encode(mut e: OpusMultiEncoder, pcm16: [i16], pcmf: [f32], pcm24: 
                 }
             }
         }
+        e.scratch[stream].analysis_input.clear()
+        if enc_analysis_active(e.encoders[stream])&&(length>samples*e.channels||dimension!=0) {
+            let count=std.num.min(length/e.channels,95*e.rate/50)
+            for i in 0..count {
+                for channel in 0..coded {
+                    let at=i*e.channels+e.sources[first+channel]
+                    let signal=if !pcmf.is_empty() {if pcmf[at].is_finite() {pcmf[at]} else {0.0}}
+                        else if !pcm16.is_empty() {pcm16[at].to_f32()/32768.0}
+                        else if dimension==0 {pcm24[at].to_f32()/8388608.0}
+                        else {(pcm24[at/2]>>(16*(at%2).to_i32())).to_i16().to_f32()/32768.0}
+                    e.scratch[stream].analysis_input.push(signal)
+                }
+            }
+        }
         let remaining = e.streams - stream - 1
         let reserve = if remaining == 0 { 0 } else { 2 * remaining - 1 + if long { remaining } else { 0 } }
         if out.len() + reserve >= budget { return .None }
