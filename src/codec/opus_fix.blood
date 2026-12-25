@@ -194,6 +194,12 @@ priv fn fix_add_pos_sat(a: i32, b: i32) -> i32 {
     if s < 0 { 0x7fff_ffff } else { s }
 }
 
-/// Nearest integer.
+/// Nearest integer, with ties to even.
 @inline(always)
-priv fn fix_nearest(x: f32) -> i32 { x.round().to_i32() }
+priv fn fix_nearest(x: f32) -> i32 {
+    let r=x.round().to_i32()
+    if (r&1)!=0 && (x-r.to_f32()).abs()==0.5 {
+        return if x<r.to_f32() {r-1} else {r+1}
+    }
+    r
+}

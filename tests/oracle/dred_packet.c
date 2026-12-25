@@ -95,6 +95,6 @@ int main(void)
     return decoded!=1152||exact!=decoded||extensions==0||qext==0||both==0;
 #else
     printf("%d exact encoder packets, %d mismatches\n",exact,decoded-exact);
-    return decoded!=2880||extensions==0||qext!=0||exact<2878;
+    return decoded!=2880||extensions==0||qext!=0||exact!=decoded;
 #endif
 }
