@@ -1,0 +1,72 @@
+namespace opus
+
+@overflow(wrap)
+pub fn main() -> u8 needs {std.sys.Stdio} fails {std.sys.IoError} {
+    let res24=true
+    let id:u64=0
+    let seed:u32=0x419a6537
+    for ch in [1u64,2] {
+        for units in [1u64,2,4,8,16,24,32,40,48] {
+            for vbr in [false,true] {
+                for profile in 0..8u64 {
+                    if units<4&&profile<4 {continue}
+                    let n=240*units
+                    id+=1
+                    let app:OpusApplication=if profile>=6 {.LowDelay} else {.Voip}
+                    let e=match OpusFixedEncoder.new_qext(96000,ch,app,res24) {.Some(v)=>v,_=>return 1}
+                    let d=match OpusFixedDecoder.new_qext(96000,ch,res24) {.Some(v)=>v,_=>return 1}
+                    let k=OpusFixedEncScratch.new()
+                    let w=OpusFixedScratch.new()
+                    let config=OpusConfig {bitrate:20000*ch.to_i32(),vbr,complexity:9,signal:.Voice,bandwidth:.Wide}
+                    let pcm=[0.0f32;23040]
+                    let out=[0u8;22956]
+                    let decoded=[0.0f32;23040]
+                    let history=[0.0f32;2]
+                    for t in 0..8u64 {
+                        config.signal=if profile<4||profile==5&&t<4 {.Voice} else {.Music}
+                        config.bandwidth=match profile {
+                            0=>.Narrow,1=>.Wide,2=>.SuperWide,3=>.Full,
+                            5=>if t<2||t>=6 {.Wide} else if t<4 {.SuperWide} else {.Full},
+                            _=>.Full
+                        }
+                        config.bitrate=ch.to_i32()*match profile {
+                            0=>12000,1=>20000,2=>32000,3=>48000,4=>128000,
+                            5=>if t<2||t>=6 {20000} else if t<4 {48000} else {128000},
+                            6=>256000,_=>512000
+                        }
+                        config.fec=profile==1||profile==2||profile==5&&t<4
+                        config.loss=if config.fec {20} else {0}
+                        e.configure(config)
+                        e.set_qext(profile==7)
+                        for i in 0..n*ch {
+                            seed=celt_rand(seed)
+                            let v=((seed>>16).to_i32()-32768).to_f32()/65536.0
+                            let c=i%ch
+                            history[c]=0.8*history[c]+0.2*v
+                            pcm[i]=if config.signal==.Voice {history[c]} else {v}
+                            if t==3&&i<n*ch/2 {pcm[i]*=0.001}
+                        }
+                        let len=match e.encode_float(mut k,pcm[..n*ch],mut out) {
+                            .Some(v)=>v,
+                            _=>{std.sys.Stdio.write_out(std.bytes.of_str("fail $id $ch $units $vbr $profile $t\n"))?;return 2}
+                        }
+                        let p=out[..len]
+                        let parsed=match opus_parse_packet(p) {.Some(v)=>v,_=>{std.sys.Stdio.write_out(std.bytes.of_str("parse $id $ch $units $vbr $profile $t $len\n"))?;return 3}}
+                        let got=d.decode_float(mut w,p,mut decoded)
+                        if got!=.Some(n)||d.final_range()!=e.final_range() {
+                            std.sys.Stdio.write_out(std.bytes.of_str("range $id $ch $units $vbr $profile $t $len ${d.final_range()} ${e.final_range()}\n"))?
+                            return 4
+                        }
+                        let hex=std.bytes.Bytes.with_capacity(len*2)
+                        for b in p {hex.push_hex(b.to_u64(),2,.Lower)}
+                        let mode:u64=match parsed.mode {.Silk=>0,.Hybrid=>1,.Celt=>2,_=>3}
+                        std.sys.Stdio.write_out(std.bytes.of_str("$id $ch $n $mode ${e.final_range()} "))?
+                        std.sys.Stdio.write_out(std.bytes.of_str(std.text.from_utf8_lossy(hex.view_of())))?
+                        std.sys.Stdio.write_out(std.bytes.of_str("\n"))?
+                    }
+                }
+            }
+        }
+    }
+    0
+}

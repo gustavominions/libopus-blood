@@ -1315,3 +1315,38 @@ test "standard 96k encoder handles all three opus modes" {
         } else {assert false}
     } else {assert false}
 }
+
+test "fixed standard 96k encoder handles all opus modes" {
+    for res24 in [false,true] {
+        if OpusFixedEncoder.new_qext(96000,2,.Voip,res24) is .Some(e) {
+            if OpusFixedDecoder.new_qext(96000,2,res24) is .Some(d) {
+                let k=OpusFixedEncScratch.new()
+                let w=OpusFixedScratch.new()
+                let pcm=[0i32;3840]
+                let output=[0i32;3840]
+                let packet=[0u8;3826]
+                let seed:u32=41
+                let seen=[false;3]
+                for i in 0..pcm.len() {seed=celt_rand(seed);pcm[i]=((seed>>8).to_i32()-8388608)/2}
+                assert e.lookahead()==624
+                for t in 0..12u64 {
+                    let c=OpusConfig {bitrate:40000,signal:.Voice,bandwidth:.Wide,vbr:false,complexity:5}
+                    if t>=4 {c.bitrate=96000;c.bandwidth=.SuperWide}
+                    if t>=8 {c.bitrate=1024000;c.signal=.Music;c.bandwidth=.Full}
+                    e.configure(c)
+                    assert e.set_qext(t>=8)
+                    if e.encode24(mut k,pcm,mut packet) is .Some(n) {
+                        assert d.decode24(mut w,packet[..n],mut output)==.Some(1920)
+                        assert d.final_range()==e.final_range()
+                        if opus_parse_packet(packet[..n]) is .Some(p) {
+                            let i:u64=match p.mode {.Silk=>0,.Hybrid=>1,.Celt=>2,_=>3}
+                            assert i<3
+                            if i<3 {seen[i]=true}
+                        } else {assert false}
+                    } else {assert false}
+                }
+                assert seen==[true,true,true]
+            } else {assert false}
+        } else {assert false}
+    }
+}

@@ -37,7 +37,7 @@ priv struct OpusFixedEncState {
     bandwidth_switch: bool = false
     first: bool = true
     width: OpusFixedWidth = OpusFixedWidth {}
-    delay:[i32;960]=[0;960]
+    delay:[i32;1920]=[0;1920]
     more: bool = false
     idle: i32 = 0
     peak_energy:i32=0
@@ -57,11 +57,11 @@ priv struct OpusFixedWidth {
 }
 
 pub struct OpusFixedEncScratch {
-    input: [i32;11520]=[0;11520]
-    pcm: [i32;6144]=[0;6144]
-    warm: [i32;240]=[0;240]
-    input16:[i16;11520]=[0;11520]
-    tmp16:[i16;5760]=[0;5760]
+    input: [i32;23040]=[0;23040]
+    pcm: [i32;12288]=[0;12288]
+    warm: [i32;480]=[0;480]
+    input16:[i16;23040]=[0;23040]
+    tmp16:[i16;11520]=[0;11520]
     depth:i32=16
     range: OpusRangeEnc = OpusRangeEnc.new(1275)
     redundant: OpusRangeEnc = OpusRangeEnc.new(257)
@@ -80,11 +80,11 @@ pub fn OpusFixedEncScratch.new() -> OpusFixedEncScratch { OpusFixedEncScratch {}
 pub fn OpusFixedEncoder.new(rate: u64, channels: u64, application: OpusApplication) -> Option<OpusFixedEncoder> {
     if channels != 1 && channels != 2 { return .None }
     match rate {
-        8000 | 12000 | 16000 | 24000 | 48000 => {}
+        8000 | 12000 | 16000 | 24000 | 48000 | 96000 => {}
         _ => return .None
     }
-    let mode=celt_mode_new(48000,960)?
-    let mdct=celt_fixed_mdct_new(mode)?
+    let mode=if rate==96000 {celt_mode_new_qext(96000,1920)?} else {celt_mode_new(48000,960)?}
+    let mdct=celt_fixed_mdct_new_mode(mode,rate==96000)?
     let e = OpusFixedEncoder {
         application
         rate
@@ -93,7 +93,7 @@ pub fn OpusFixedEncoder.new(rate: u64, channels: u64, application: OpusApplicati
         celt:celt_fixed_encoder_new(mode,channels), mode, mdct
             s: OpusFixedEncState { stream_channels: channels }
     }
-    e.celt.upsample = 48000 / rate
+    e.celt.upsample = if rate==96000 {1} else {48000/rate}
     e.celt.signalling=false
     .Some(e)
 }
@@ -266,7 +266,7 @@ priv fn fixed_enc_frame_size(e: OpusFixedEncoder, samples: u64, capacity: u64) -
     if samples % e.channels != 0 || capacity == 0 { return .None }
     let available = samples / e.channels
     let n = if e.frame_units == 0 { available } else { e.rate * e.frame_units / 400 }
-    if n > available || n > 5760 || n * e.channels > 11520 { return .None }
+    if n > available || n > e.rate*120/1000 { return .None }
     let units = n * 400 / e.rate
     if units * e.rate != n * 400 { return .None }
     match units {
@@ -791,6 +791,11 @@ priv fn fixed_enc_silk_control(mut e: OpusFixedEncoder, total: i32, limit: i32, 
             e.control.want_khz = 8
         }
     }
+    if rate==96000 {
+        e.control.want_khz=16
+        e.control.min_khz=16
+        e.control.max_khz=16
+    }
     e.control.cbr = !e.config.vbr
     let most = (limit - 1) * 8
     if redundancy && extra >= 2 {
@@ -858,9 +863,9 @@ priv fn fixed_enc_hp(x:[i16],mut y:[i16],cutoff:i32,mut mem:[i32;4],chans:u64,ra
 }
 
 @overflow(wrap)
-priv fn fixed_enc_fade(i:u64,step:u64,g0:i32,g1:i32) -> i32 {
-    if i>=120/step {return g1}
-    let w=CELT_FIX_WINDOW120[i*step].to_i32()
+priv fn fixed_enc_fade(i:u64,rate:u64,g0:i32,g1:i32) -> i32 {
+    if i>=rate/400 {return g1}
+    let w=if rate==96000 {QEXT_WINDOW240[i]>>16} else {CELT_FIX_WINDOW120[i*(48000/rate)].to_i32()}
     w=celt_fix_q15(w,w)
     (w*g1+(32767-w)*g0)>>15
 }
@@ -903,11 +908,12 @@ priv fn fixed_enc_width(mut w:OpusFixedWidth,pcm:[i16],rate:i32) -> i32 {
 }
 
 priv fn fixed_enc_celt(mut e:OpusFixedEncoder,mut k:CeltFixedEncScratch,mut r:OpusRangeEnc,pcm:[i32],n:u64,limit:u64,start:u64,end:u64) -> u64 {
+    let n=n*if e.rate==96000 {2u64} else {1u64}
     e.celt.start=start
     e.celt.end=end
     e.celt.coded=e.s.stream_channels
     if e.res24 {return celt_fixed_encode_res24(mut e.celt,e.mode,e.mdct,mut k,mut r,pcm,n,limit)}
-    let input=[0i16;2048]
+    let input=[0i16;3840]
     for i in 0..pcm.len() {input[i]=pcm[i].to_i16()}
     celt_fixed_encode_frame(mut e.celt,e.mode,e.mdct,mut k,mut r,input[..pcm.len()],n,limit)
 }
@@ -934,9 +940,8 @@ priv fn fixed_enc_reset_celt(mut c:CeltFixedEncoder) {
 @overflow(wrap)
 priv fn fixed_enc_gain_fade_res(mut x:[i32],g0:i32,g1:i32,chans:u64,rate:u64,res24:bool) {
     if res24 {fixed_enc_gain_fade24(mut x,g0,g1,chans,rate);return}
-    let step=48000/rate
     for i in 0..x.len()/chans {
-        let g=fixed_enc_fade(i,step,g0,g1)
+        let g=fixed_enc_fade(i,rate,g0,g1)
         for c in 0..chans {x[i*chans+c]=celt_fix_q15(g,x[i*chans+c]).to_i16().to_i32()}
     }
 }
@@ -946,9 +951,8 @@ priv fn fixed_enc_stereo_fade_res(mut x:[i32],g0:i32,g1:i32,rate:u64,res24:bool)
     if res24 {fixed_enc_stereo_fade24(mut x,g0,g1,rate);return}
     let a=32767-(if g0==16384 {32767} else {g0<<1})
     let b=32767-(if g1==16384 {32767} else {g1<<1})
-    let step=48000/rate
     for i in 0..x.len()/2 {
-        let g=fixed_enc_fade(i,step,a,b)
+        let g=fixed_enc_fade(i,rate,a,b)
         let diff=celt_fix_mul16(g,(x[2*i]-x[2*i+1])>>1)
         x[2*i]=(x[2*i]-diff).to_i16().to_i32()
         x[2*i+1]=(x[2*i+1]+diff).to_i16().to_i32()
