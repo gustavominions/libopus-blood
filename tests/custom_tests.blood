@@ -1,8 +1,8 @@
 namespace opus
 
 test "custom controls and variable frames" {
-    assert OpusCustomMode.new_rate(44100,480,1) is .None
-    assert OpusCustomMode.new(100,1) is .None
+    assert OpusCustomMode.new_rate(44100,480,1) is .Some(_)
+    assert OpusCustomMode.new(101,1) is .None
     assert OpusCustomMode.new(480,3) is .None
     if OpusCustomMode.new(960,2) is .Some(m) {
         assert m.sample_rate()==48000
@@ -41,4 +41,55 @@ test "custom controls and variable frames" {
         assert e.phase_inversion_disabled()
         assert d.complexity()==7
     } else { assert false }
+}
+
+test "custom nonstandard modes and reset" {
+    for rate in [8000u64,44100,96000] {
+        let frame:u64=if rate==8000 { 80 } else if rate==44100 { 480 } else { 960 }
+        if OpusCustomMode.new_rate(rate,frame,2) is .Some(m) {
+            assert m.sample_rate()==rate
+            assert m.frame_size()==frame
+            let e=OpusCustomEncoder.new(m)
+            let d=OpusCustomDecoder.new(m)
+            assert d.lookahead()==m.overlap
+            assert d.set_complexity(7)
+            e.set_phase_inversion_disabled(true)
+            d.set_phase_inversion_disabled(true)
+            assert e.set_bitrate(128000)
+            assert e.set_lsb_depth(24)
+            assert e.set_channels(1)
+            assert d.set_channels(1)
+            let x=[0i32;2048]
+            let pcm=[0i32;2048]
+            let p=[0u8;1276]
+            let first=[0u8;1276]
+            for i in 0..2*frame { x[i]=((i*26729%16384).to_i32()-8192)*256 }
+            let n=match e.encode24(x[..2*frame],mut p) { .Some(v)=>v,.None=>{ assert false; return } }
+            for i in 0..n { first[i]=p[i] }
+            if d.decode24(p[..n],mut pcm) is .Some(got) { assert got==frame } else { assert false }
+            assert e.final_range()==d.final_range()
+            let lost=[0.0f32;2048]
+            if d.conceal(frame,mut lost) is .Some(got) { assert got==frame } else { assert false }
+            e.reset()
+            d.reset()
+            assert e.final_range()==0 && d.final_range()==0
+            assert e.phase_inversion_disabled() && d.phase_inversion_disabled()
+            assert d.complexity()==7
+            if e.encode24(x[..2*frame],mut p) is .Some(got) { assert got==n } else { assert false }
+            for i in 0..n { assert p[i]==first[i] }
+            e.set_signalling(false)
+            d.set_signalling(false)
+            let y=[0i16;2048]
+            let z=[0.0f32;2048]
+            for lm in 0..m.max_lm+1 {
+                let count=m.short<<lm
+                for i in 0..count*2 { y[i]=x[i].to_i16() }
+                if e.encode16(y[..count*2],mut p) is .Some(bytes) {
+                    if d.decode_frame(p[..bytes],count,mut z[..count*2]) is .Some(got) { assert got==count } else { assert false }
+                    assert d.final_range()==e.final_range()
+                } else { assert false }
+            }
+            assert d.decode_frame([],frame,mut z[..2*frame-1]) is .None
+        } else { assert false }
+    }
 }

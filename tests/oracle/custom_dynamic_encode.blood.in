@@ -1,0 +1,54 @@
+namespace opus
+
+@overflow(wrap)
+pub fn main() -> u8 needs { std.sys.Stdio } fails { std.sys.IoError } {
+    for rate in [8000u64,16000,22050,32000,44100,48000,64000,96000] {
+        for frame in [40u64,60,80,120,160,240,320,480,512,720,960,1024] {
+            if celt_mode_new(rate,frame) is .Some(m) {
+                for ch in [1u64,2] {
+                    for vbr in [false,true] {
+                        for complexity in [0i32,5,9] {
+                            let n=m.short<<m.max_lm
+                            let mode=match OpusCustomMode.new_rate(rate,frame,ch) { .Some(v)=>v, .None=>return 4 }
+                            let e=OpusCustomEncoder.new(mode)
+                            let d=OpusCustomDecoder.new(mode)
+                            let signalling=(rate+frame+ch)%3!=0
+                            e.set_signalling(signalling)
+                            d.set_signalling(signalling)
+                            let _=e.set_bitrate(64000*ch.to_i32())
+                            let _=e.set_complexity(complexity)
+                            e.set_vbr(vbr)
+                            let pcm=[0.0f32;2048]
+                            let output=[0u8;1276]
+                            let decoded=[0.0f32;2048]
+                            let seed:u32=0x376d9c0f
+                            for trial in 0..5u64 {
+                                for i in 0..n*ch {
+                                    seed^=seed<<13
+                                    seed^=seed>>17
+                                    seed^=seed<<5
+                                    pcm[i]=if trial==0 { 0.0 } else if trial>=2 {
+                                        (if (i/ch+trial*n)%101<35 { 0.12 } else { -0.06 })+((seed&65535).to_i32()-32768).to_f32()/1048576.0
+                                    } else { ((seed&65535).to_i32()-32768).to_f32()/131072.0 }
+                                }
+                                let bytes=match e.encode(pcm[..n*ch],mut output) { .Some(v)=>v,.None=>return 1 }
+                                let p=output[..bytes]
+                                let range=e.final_range()
+                                if d.decode_frame(p,n,mut decoded) is .None { return 2 }
+                                if d.final_range()!=range { return 3 }
+                                let flag:u64=if vbr { 1 } else { 0 }
+                                let sig:u64=if signalling { 1 } else { 0 }
+                                std.sys.Stdio.write_out(std.bytes.of_str("$rate $frame $n $ch $flag $sig $complexity $trial $bytes $range\n"))?
+                                let hex=std.bytes.Bytes.with_capacity(2*bytes)
+                                for q in p { hex.push_hex(q.to_u64(),2,.Lower) }
+                                std.sys.Stdio.write_out(std.bytes.of_str(std.text.from_utf8_lossy(hex.view_of())))?
+                                std.sys.Stdio.write_out(std.bytes.of_str("\n"))?
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    0
+}

@@ -33,7 +33,7 @@ pub struct CeltEncoder {
 priv struct CeltEncState {
     rng: u32 = 0
     energy: EncEnergy = EncEnergy {}
-    leftover: [f32; 42] = [0.0; 42]
+    leftover: [f32;50] = [0.0;50]
     spread: EncSpread = EncSpread {}
     delayed: f32 = 1.0
     coded: u64 = 0
@@ -44,7 +44,7 @@ priv struct CeltEncState {
     silk_voiced: bool = false
     silk_offset: i32 = 0
     preemph: [f32; 2] = [0.0; 2]
-    overlap: [f32; 240] = [0.0; 240]
+    overlap: [f32;1024] = [0.0;1024]
     overlap_max: f32 = 0.0
     reservoir: i32 = 0
     drift: i32 = 0
@@ -308,15 +308,20 @@ priv fn enc_vbr_target(
     temporal: f32,
     masking: f32,
 ) -> i32 {
+    enc_vbr_target_mode(CELT_EBAND5MS,s,base,lm,rate,chans,boost,estimate,pitch_change,depth,temporal,masking)
+}
+
+@overflow(wrap)
+priv fn enc_vbr_target_mode(ebands: [i16],s: CeltEncoder,base: i32,lm: u64,rate: i32,chans: u64,boost: i32,estimate: f32,pitch_change: bool,depth: f32,temporal: f32,masking: f32) -> i32 {
     let info = s.s.info
-    let bands = if s.s.coded != 0 { s.s.coded } else { CELT_BANDS }
-    let bins = CELT_EBAND5MS[bands].to_i32() << lm.to_i32()
+    let bands = if s.s.coded != 0 { s.s.coded } else { (ebands.len()-1) }
+    let bins = ebands[bands].to_i32() << lm.to_i32()
     let stereo = if s.s.intensity < bands { s.s.intensity } else { bands }
-    if chans == 2 { bins += CELT_EBAND5MS[stereo].to_i32() << lm.to_i32() }
+    if chans == 2 { bins += ebands[stereo].to_i32() << lm.to_i32() }
     let target = base
     if info.valid && info.activity < 0.4 { target -= ((bins << 3).to_f32() * (0.4 - info.activity)).to_i32() }
     if chans == 2 {
-        let dof = (CELT_EBAND5MS[stereo].to_i32() << lm.to_i32()) - stereo.to_i32()
+        let dof = (ebands[stereo].to_i32() << lm.to_i32()) - stereo.to_i32()
         let most = 0.8 * dof.to_f32() / bins.to_f32()
         let saving = std.f32.min(s.s.saving, 1.0)
         target -= std.f32.min(most * target.to_f32(), (saving - 0.1) * (dof << 3).to_f32()).to_i32()
@@ -330,7 +335,7 @@ priv fn enc_vbr_target(
         target = more
     }
     if s.has_mask && !s.lfe { target = fix_max(target/4,target+((bins<<3).to_f32()*masking).to_i32()) }
-    let low = ((((chans.to_i32() * CELT_EBAND5MS[19].to_i32()) << lm.to_i32()) << 3).to_f32() * depth).to_i32()
+    let low = ((((chans.to_i32() * ebands[std.num.min(19,ebands.len()-1)].to_i32()) << lm.to_i32()) << 3).to_f32() * depth).to_i32()
     target = fix_min(target, fix_max(low, target >> 2))
     if s.constrained && (!s.has_mask || s.lfe) { target = base + (0.67 * (target - base).to_f32()).to_i32() }
     if !s.has_mask && estimate < 0.2 {
@@ -660,7 +665,7 @@ pub fn CeltEncoder.frame(
     if anti > 0 { r.bits(if s.s.transients < 2 { 1 } else { 0 }, 1) }
     enc_final_energy(mut r, mut s.s.energy, start, end, a, bytes * 8 - r.tell(), chans)
 
-    s.s.leftover = [0.0; 42]
+    s.s.leftover = [0.0;50]
     for c in 0..chans {
         for i in start..end {
             let at = c * CELT_BANDS + i

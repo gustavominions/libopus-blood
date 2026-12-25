@@ -1,0 +1,432 @@
+// Copyright (c) 2007-2008 CSIRO; 2007-2010 Xiph.Org Foundation; 2008 Gregory Maxwell.
+// See LICENSE.CELT.
+namespace opus
+
+priv const DYN_ENC_IN: u64 = 1536
+
+priv struct CeltDynamicEncScratch {
+    shape: CeltShape = CeltShape {}
+    x: [f32;3072] = [0.0;3072]
+    pre: [f32;4096] = [0.0;4096]
+    freq: [f32;2048] = [0.0;2048]
+    t: [f32;1536] = [0.0;1536]
+    t1: [f32;1536] = [0.0;1536]
+    transform: CeltTransform = CeltTransform {}
+}
+
+@overflow(wrap)
+priv fn enc_dynamic_spectrum(s: CeltEncoder,mode: CeltMode,mut k: CeltDynamicEncScratch,short: bool,coded: u64,lm: u64,n: u64) {
+    let blocks:u64=if short { 1u64<<lm } else { 1 }
+    let half=n/blocks
+    let sub:u64=if short { 0 } else { lm }
+    for c in 0..s.chans {
+        for b in 0..blocks {
+            let at=c*DYN_ENC_IN+b*half
+            let _=celt_transform_forward(mode,mut k.transform,k.x[at..at+half+mode.overlap],sub,mut k.t[..half])
+            for i in 0..half { k.freq[c*n+b+i*blocks]=k.t[i] }
+        }
+    }
+    if s.chans==2 && coded==1 { for i in 0..n { k.freq[i]=0.5*k.freq[i]+0.5*k.freq[n+i] } }
+}
+
+@overflow(wrap)
+priv fn enc_dynamic_comb(mut y: [f32],x: [f32],a0: CeltComb,b0: CeltComb,window: [f32]) {
+    let a=CeltComb { period:a0.period,gain:-a0.gain,tapset:a0.tapset }
+    let b=CeltComb { period:b0.period,gain:-b0.gain,tapset:b0.tapset }
+    if a.gain==0.0 && b.gain==0.0 { opus_copy(mut y,x[ENC_PAST..ENC_PAST+y.len()]); return }
+    let fade=if a.gain==b.gain && a.period==b.period && a.tapset==b.tapset { 0 } else { window.len() }
+    for i in 0..fade {
+        let p=ENC_PAST+i
+        let w=window[i]*window[i]
+        y[i]=x[p]+(1.0-w)*celt_tap_mode(x,p,a)+w*celt_tap_mode(x,p,b)
+    }
+    for i in fade..y.len() { let p=ENC_PAST+i; y[i]=x[p]+celt_tap_mode(x,p,b) }
+}
+
+@overflow(wrap)
+priv fn enc_dynamic_prefilter(mut s: CeltEncoder,mode: CeltMode,mut k: CeltDynamicEncScratch, n: u64, on: bool, bytes: i32) -> (CeltComb, u32) {
+    let span=ENC_PAST+n
+    let overlap=mode.overlap
+    for c in 0..s.chans {
+        opus_copy(mut k.pre[c * span..c * span + ENC_PAST], s.past[c * ENC_PAST..(c + 1) * ENC_PAST])
+        opus_copy(mut k.pre[c * span + ENC_PAST..(c + 1) * span], k.x[c * DYN_ENC_IN + overlap..c * DYN_ENC_IN + overlap + n])
+    }
+    let old = s.s.comb
+    let new = CeltComb { period: 15, gain: 0.0, tapset: s.s.spread.tapset }
+    if on {
+        let half = span / 2
+        let right = if s.chans == 2 { k.pre[span..2 * span] } else { k.pre[..0] }
+        pitch_halve(k.pre[..span], right, mut k.t[..half])
+        let lag = ENC_PAST - pitch_search(k.t[512..half], k.t[..half], n, 979, mut k.t1)
+        let (period, gain) = pitch_undouble(k.t[..half], 512, n / 2, lag, old.period, old.gain, mut k.t1)
+        new.period = if period > 1022 { 1022 } else { period }
+        new.gain = 0.7 * gain
+        if s.loss > 2 { new.gain *= 0.5 }
+        if s.loss > 4 { new.gain *= 0.5 }
+        if s.loss > 8 { new.gain = 0.0 }
+    }
+    if s.s.info.valid { new.gain *= s.s.info.pitch_ratio }
+    let limit: f32 = 0.2
+    let jump = (new.period.to_i32() - old.period.to_i32()).abs()
+    if jump * 10 > new.period.to_i32() { limit += 0.2 }
+    if bytes < 25 { limit += 0.1 }
+    if bytes < 35 { limit += 0.1 }
+    if old.gain > 0.4 { limit -= 0.1 }
+    if old.gain > 0.55 { limit -= 0.1 }
+    let code: u32 = 0
+    if new.gain < std.f32.max(limit, 0.2) {
+        new.gain = 0.0
+    } else {
+        if (new.gain - old.gain).abs() < 0.1 { new.gain = old.gain }
+        let q = fix_max(0, fix_min(7, (0.5 + new.gain * 32.0 / 3.0).floor().to_i32() - 1))
+        new.gain = 0.09375 * (q + 1).to_f32()
+        code = q.to_u32() + 1
+    }
+    for c in 0..s.chans {
+        let at = c * DYN_ENC_IN
+        opus_copy(mut k.x[at..at + overlap], s.s.overlap[c * overlap..c * overlap + overlap])
+        enc_dynamic_comb(mut k.x[at+overlap..at+overlap+n],k.pre[c*span..(c+1)*span],old,new,mode.window)
+        opus_copy(mut s.s.overlap[c * overlap..c * overlap + overlap], k.x[at + n..at + n + overlap])
+        opus_copy(mut s.past[c * ENC_PAST..(c + 1) * ENC_PAST], k.pre[c * span + n..(c + 1) * span])
+    }
+    (new, code)
+}
+
+@overflow(wrap)
+priv fn celt_dynamic_encode_frame(
+    mut s: CeltEncoder,
+    mode: CeltMode,
+    mut k: CeltDynamicEncScratch,
+    mut r: OpusRangeEnc,
+    pcm: [f32],
+    n: u64,
+    limit: u64,
+    chans: u64,
+    start: u64,
+    end: u64,
+) -> u64 {
+    let lm:u64=0
+    while lm<=mode.max_lm && mode.short<<lm!=n { lm+=1 }
+    let stride=mode.bands.len()-1
+    let fs=mode.rate.to_i32()
+    let overlap=mode.overlap
+    if lm>mode.max_lm || chans==0 || chans>s.chans || start>=end || end>mode.effective || pcm.len()!=n*s.chans || limit<2 { return 0 }
+    let slm = lm.to_i32()
+    let ch = chans.to_i32()
+    let hybrid = start != 0
+    let tell0 = r.tell()
+    let tell0_frac = if tell0 == 1 { 1 } else { r.tell_frac() }
+    let filled = (tell0 + 4) >> 3
+    let bytes = fix_min(limit.to_i32(), 1275)
+    let rate: i32 = 0
+    let effective: i32 = 0
+    if s.vbr && s.bitrate != CELT_NO_LIMIT {
+        rate = (s.bitrate*6/(6*fs/n.to_i32()))*8 - if s.signalling { 64 } else { 0 }
+        effective = rate >> 6
+    } else {
+        if s.bitrate != CELT_NO_LIMIT {
+            let bits = s.bitrate.to_i64()*n.to_i64()+if tell0>1 { tell0.to_i64()*fs.to_i64() } else { 0 }
+            bytes = fix_max(2, fix_min(bytes, ((bits+4*fs.to_i64())/(8*fs.to_i64())).to_i32() - if s.signalling { 1 } else { 0 }))
+            r.shrink(bytes.to_u64())
+        }
+        effective = bytes - filled
+    }
+    let avail = bytes - filled
+    let overhead = (40 * ch + 20) * ((400 >> slm) - 50)
+    let equiv = ((bytes * 400) << (3 - slm)) - overhead
+    if s.bitrate != CELT_NO_LIMIT { equiv = fix_min(equiv, s.bitrate - overhead) }
+    if rate > 0 && s.constrained {
+        let most = fix_min(fix_max(if tell0 == 1 { 2 } else { 0 }, (2 * rate - s.s.reservoir) >> 6), avail)
+        if most < avail {
+            bytes = filled + most
+            avail = most
+            r.shrink(bytes.to_u64())
+        }
+    }
+    let total = bytes * 8
+
+    let count = n
+    let peak = s.s.overlap_max
+    let tail = s.chans*(n-overlap)
+    for i in 0..tail { peak = std.f32.max(peak, pcm[i].abs()) }
+    s.s.overlap_max = 0.0
+    for i in tail..s.chans * count { s.s.overlap_max = std.f32.max(s.s.overlap_max, pcm[i].abs()) }
+    peak = std.f32.max(peak, s.s.overlap_max)
+    let silence = tell0 == 1 && peak <= 1.0 / (1i32 << s.lsb).to_f32()
+    if tell0 == 1 { r.bit_logp(silence, 15) }
+    let tell = r.tell()
+    if silence {
+        if rate > 0 {
+            bytes = fix_min(bytes, filled + 2)
+            effective = bytes
+            total = bytes * 8
+            avail = 2
+            r.shrink(bytes.to_u64())
+        }
+        tell = bytes * 8
+        r.s.total_bits += (tell - r.tell()).to_u32()
+    }
+
+    for c in 0..s.chans {
+        let at=c*DYN_ENC_IN
+        for i in 0..count { k.t[i]=pcm[c+i*s.chans] }
+        s.s.preemph[c]=celt_preemphasis_mode(mode,k.t[..n],mut k.x[at+overlap..at+overlap+n],s.s.preemph[c])
+        opus_copy(mut k.x[at..at+overlap],s.past[(c+1)*ENC_PAST-overlap..(c+1)*ENC_PAST])
+    }
+    let attack=EncTransient {}
+    if s.complexity>=1 { attack=enc_transient_mode(k.x,n+overlap,DYN_ENC_IN,s.chans,false,mut k.t) }
+
+    let old = s.s.comb
+    let on=avail>12*ch && !hybrid && !silence && tell+16<=total && s.prediction==2 && s.complexity>=5
+    let (comb, code) = enc_dynamic_prefilter(mut s,mode,mut k,n,on,avail)
+    let ratio = comb.period.to_f64()
+    let pitch_change = (comb.gain > 0.4 || old.gain > 0.4)
+        && (!s.s.info.valid || s.s.info.tonality > 0.3)
+        && (ratio > 1.26 * old.period.to_f64() || ratio < 0.79 * old.period.to_f64())
+    if code == 0 {
+        if !hybrid && tell + 16 <= total { r.bit_logp(false, 1) }
+    } else {
+        r.bit_logp(true, 1)
+        let period = (comb.period + 1).to_u32()
+        let octave = 32 - period.leading_zeros() - 5
+        r.uint(octave, 6)
+        r.bits(period - (16u32 << octave), 4 + octave)
+        r.bits(code - 1, 3)
+        r.icdf(comb.tapset.to_i32(), CELT_TAPSET_ICDF, 0, 2)
+    }
+
+    let short = lm > 0 && r.tell() + 3 <= total && attack.on
+    let disabled = !(lm > 0 && r.tell() + 3 <= total)
+    let estimate = attack.estimate
+    let log2 = [0.0f32;50]
+    let second = short && s.complexity >= 8
+    if second {
+        enc_dynamic_spectrum(s,mode,mut k, false, chans, lm, n)
+        enc_band_energies_mode(mode.bands,k.freq,mut k.shape.energy,mut log2,end,end,chans,lm,n)
+        for i in 0..2*stride { log2[i] += 0.5 * lm.to_f32() }
+    }
+    enc_dynamic_spectrum(s,mode,mut k, short, chans, lm, n)
+    if s.chans == 2 && chans == 1 { attack.channel = 0 }
+    let log = [0.0f32;50]
+    enc_band_energies_mode(mode.bands,k.freq,mut k.shape.energy,mut log,end,end,chans,lm,n)
+
+    if s.lfe {
+        for i in 2..end {
+            k.shape.energy[i] = std.f32.max(1.0e-15, std.f32.min(k.shape.energy[i], 0.0001*k.shape.energy[0]))
+            log[i] = celt_log2(k.shape.energy[i]) - CELT_EMEANS[i]
+        }
+    }
+
+    // Loudness against its running average moves bits between frames.
+    let follow: f32 = -10.0
+    let mean: f32 = 0.0
+    let shift: f32 = if short { 0.5 * lm.to_f32() } else { 0.0 }
+    for i in start..end {
+        follow = std.f32.max(follow - 1.0, log[i] - shift)
+        if chans == 2 { follow = std.f32.max(follow, log[i + stride] - shift) }
+        mean += follow
+    }
+    mean /= (end - start).to_f32()
+    let temporal = std.f32.min(3.0, std.f32.max(-1.5, mean - s.s.average))
+    if s.lfe { temporal = 0.0 } else { s.s.average += 0.02 * temporal }
+    if !second { log2 = log }
+
+    if lm > 0 && r.tell() + 3 <= total && !short && s.complexity >= 5 && !hybrid
+        && !s.lfe && enc_energy_jump_mode(log,s.s.energy.old,start,end,chans,stride) {
+        short = true
+        enc_dynamic_spectrum(s,mode,mut k, true, chans, lm, n)
+        enc_band_energies_mode(mode.bands,k.freq,mut k.shape.energy,mut log,end,end,chans,lm,n)
+        for i in 0..2*stride { log2[i] += 0.5 * lm.to_f32() }
+        estimate = 0.2
+    }
+    if lm > 0 && r.tell() + 3 <= total { r.bit_logp(short, 3) }
+
+    for c in 0..chans {
+        for i in 0..end {
+            let a = mode.bands[i].to_u64() << lm
+            let b = mode.bands[i + 1].to_u64() << lm
+            opus_copy(mut k.shape.w[c * CELT_RIGHT + a..c * CELT_RIGHT + b], k.freq[c * n + a..c * n + b])
+            celt_scale(mut k.shape.w[c * CELT_RIGHT + a..c * CELT_RIGHT + b], 1.0 / (1.0e-27 + k.shape.energy[i + c * stride]))
+        }
+    }
+    let surround=[0.0f32;25]
+    let boosts = enc_boosts_mode(mode.bands,mode.logn,log,log2,s.s.energy.old,start,end,chans,lm,s.lsb,short,s.vbr,s.constrained,effective,s.s.info,s.lfe,surround,true)
+    let tf = [0i32;25]
+    let select = false
+    if effective >= 15 * ch && !hybrid && s.complexity >= 2 && !s.lfe {
+        let price = fix_max(80, 20480 / effective + 2)
+        let from = attack.channel * CELT_RIGHT
+        select = enc_resolution_mode(mode.bands,k.shape.w[from..from+n],end,short,price,lm,estimate,boosts.importance,mut tf,mut k.t,mut k.t1)
+    } else if hybrid && attack.weak {
+        tf = [1;25]
+    } else if hybrid && effective < 15 && !s.s.silk_voiced {
+        select = short
+    } else if short {
+        tf = [1;25]
+    }
+
+    for c in 0..chans {
+        for i in start..end {
+            let at = c * stride + i
+            if (log[at] - s.s.energy.old[at]).abs() < 2.0 { log[at] -= 0.25 * s.s.leftover[at] }
+        }
+    }
+    let coarse = EncCoarse { start, end, chans, lm,stride,effective:mode.effective, budget: total, lfe: s.lfe, decay: if s.lfe { 3.0 } else if end - start > 10 { std.f32.min(16.0, 0.125 * avail.to_f32()) } else { 16.0 } }
+    enc_coarse_energy(
+        mut r,
+        log,
+        mut s.s.energy,
+        coarse,
+        mut s.s.delayed,
+        mut k.shape.bytes,
+        s.prediction == 0,
+        s.complexity >= 4,
+        s.loss,
+        avail,
+    )
+    enc_write_tf(mut r, start, end, short, mut tf, lm, select)
+
+    if r.tell() + 4 <= total {
+        if s.lfe {
+            s.s.spread.tapset = 0
+            s.s.spread.spread = 2
+        } else if hybrid {
+            s.s.spread.spread = if s.complexity == 0 { 0 } else if short { 2 } else { 3 }
+        } else if short || s.complexity < 3 || avail < 10 * ch {
+            s.s.spread.spread = if s.complexity == 0 { 0 } else { 2 }
+        } else {
+            enc_spreading_mode(mode.bands,k.shape.w,mut s.s.spread,code!=0,end,chans,lm,CELT_RIGHT,boosts.spread_weight)
+        }
+        r.icdf(s.s.spread.spread, CELT_SPREAD_ICDF, 0, 5)
+    }
+
+    if s.lfe { boosts.offsets[0] = fix_min(8, effective / 3) }
+    let cap = celt_mode_caps(mode,lm,chans)
+    let logp: u32 = 6
+    let boosted: i32 = 0
+    tell = r.tell_frac()
+    for i in start..end {
+        let width = (ch * (mode.bands[i+1]-mode.bands[i]).to_i32()) << slm
+        let quanta = fix_min(width << 3, fix_max(48, width))
+        let now = logp
+        let boost: i32 = 0
+        let j: i32 = 0
+        while tell + (now << 3).to_i32() < (total << 3) - boosted && boost < cap[i] {
+            let more = j < boosts.offsets[i]
+            r.bit_logp(more, now)
+            tell = r.tell_frac()
+            if !more { break }
+            boost += quanta
+            boosted += quanta
+            now = 1
+            j += 1
+        }
+        if j > 0 && logp > 2 { logp -= 1 }
+        boosts.offsets[i] = boost
+    }
+    let dual = false
+    if chans == 2 {
+        if lm != 0 { dual = enc_dual_stereo_mode(mode.bands,k.shape.w,lm,CELT_RIGHT) }
+        let v = enc_hysteresis((equiv / 1000).to_f32(), ENC_INTENSITY, ENC_INTENSITY_SLACK, s.s.intensity)
+        s.s.intensity = if v < start { start } else if v > end { end } else { v }
+    }
+    let trim: i32 = 5
+    if tell + 48 <= (total << 3) - boosted {
+        if hybrid || s.lfe {
+            s.s.saving = 0.0
+        } else {
+            trim = enc_trim_mode(mode.bands,k.shape.w,log,end,lm,chans,CELT_RIGHT,s.s.info,mut s.s.saving,estimate,s.s.intensity,equiv,0.0)
+        }
+        r.icdf(trim, CELT_TRIM_ICDF, 0, 7)
+        tell = r.tell_frac()
+    }
+
+    if rate > 0 {
+        bytes = fix_min(bytes, 1275 >> (3 - slm))
+        let base = if hybrid { fix_max(0, rate - ((9 * ch + 4) << 3)) } else { rate - ((40 * ch + 20) << 3) }
+        if s.constrained { base += s.s.offset >> (mode.max_lm.to_i32()-slm) }
+        let target = base
+        if hybrid {
+            if s.s.silk_offset < 100 { target += (12 << 3) >> (3 - slm) }
+            if s.s.silk_offset > 100 { target -= (18 << 3) >> (3 - slm) }
+            target += ((estimate - 0.25) * 400.0).to_i32()
+            if estimate > 0.7 { target = fix_max(target, 400) }
+        } else {
+            target = enc_vbr_target_mode(mode.bands,s,base,lm,equiv,chans,boosts.total,estimate,pitch_change,boosts.depth,temporal,0.0)
+        }
+        target += tell
+        let least = ((tell + boosted + 63) >> 6) + 2
+        if hybrid { least = fix_max(least, (tell0_frac + 296 + boosted + 63) >> 6) }
+        avail = fix_min(bytes, fix_max(least, (target + 32) >> 6))
+        let delta = target - rate
+        target = avail << 6
+        if silence {
+            avail = 2
+            target = 128
+            delta = 0
+        }
+        let alpha: f32 = 0.001
+        if s.s.count < 970 {
+            s.s.count += 1
+            alpha = 1.0 / (s.s.count + 20).to_f32()
+        }
+        if s.constrained {
+            s.s.reservoir += target - rate
+            s.s.drift += (alpha * ((delta * (1i32 << (mode.max_lm.to_i32()-slm))) - s.s.offset - s.s.drift).to_f32()).to_i32()
+            s.s.offset = -s.s.drift
+            if s.s.reservoir < 0 {
+                if !silence { avail += -s.s.reservoir / 64 }
+                s.s.reservoir = 0
+            }
+        }
+        bytes = fix_min(bytes, avail)
+        r.shrink(bytes.to_u64())
+    }
+
+    let bits = ((bytes * 8) << 3) - r.tell_frac() - 1
+    let anti: i32 = if short && lm >= 2 && bits >= (slm + 2) << 3 { 8 } else { 0 }
+    bits -= anti
+    let width = end - 1
+    if s.s.info.valid {
+        let least: i32 = if equiv < 32000 * ch { 13 } else if equiv < 48000 * ch { 16 } else if equiv < 60000 * ch { 18 } else if equiv < 80000 * ch { 19 } else { 20 }
+        width = fix_max(s.s.info.bandwidth, least).to_u64()
+    }
+    if s.lfe { width = 1 }
+    let rate_view=CeltRateView { bands:mode.bands, allocation:mode.allocation, logn:mode.logn }
+    let a = enc_allocate_mode(rate_view,mut r, start, end, boosts.offsets, cap, trim, bits, chans, lm, s.s.intensity, dual, s.s.coded, width)
+    // `clt_compute_allocation` also stores the limit it coded.
+    s.s.intensity = a.intensity
+    if s.s.coded != 0 {
+        let least = if s.s.coded - 1 > a.coded { s.s.coded - 1 } else { a.coded }
+        s.s.coded = if s.s.coded + 1 < least { s.s.coded + 1 } else { least }
+    } else {
+        s.s.coded = a.coded
+    }
+    enc_fine_energy_mode(mut r,mut s.s.energy,start,end,a.fine,chans,stride)
+    k.shape.band = CeltBand { intensity: a.intensity, spread: s.s.spread.spread, seed: s.s.rng, no_inversion: s.no_inversion }
+    let band_view=CeltBandView { bands:mode.bands, logn:mode.logn, cache_index:mode.cache_index, cache_bits:mode.cache_bits }
+    shape_all_bands_mode(band_view,mut k.shape, mut r, start, end, chans, a, tf, short, ((bytes * 8) << 3) - anti, lm, s.complexity)
+    if anti > 0 { r.bits(if s.s.transients < 2 { 1 } else { 0 }, 1) }
+    enc_final_energy_mode(mut r,mut s.s.energy,start,end,a,bytes*8-r.tell(),chans,stride)
+
+    s.s.leftover = [0.0;50]
+    for c in 0..chans {
+        for i in start..end {
+            let at = c * stride + i
+            s.s.leftover[at] = std.f32.max(-0.5, std.f32.min(0.5, s.s.energy.error[at]))
+        }
+    }
+    if silence { for i in 0..chans * stride { s.s.energy.old[i] = -28.0 } }
+    s.s.comb = comb
+    if s.chans == 2 && chans == 1 { for i in 0..stride { s.s.energy.old[stride + i] = s.s.energy.old[i] } }
+    s.s.transients = if short || disabled { s.s.transients + 1 } else { 0 }
+    for i in 0..stride {
+        if i >= start && i < end { continue }
+        s.s.energy.old[i] = 0.0
+        s.s.energy.old[stride + i] = 0.0
+    }
+    s.s.rng = r.s.rng
+    r.finish()
+    if r.s.error { return 0 }
+    bytes.to_u64()
+}

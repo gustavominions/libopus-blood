@@ -39,6 +39,25 @@ priv fn celt_dynamic_decoder_new(mode: CeltMode,chans: u64) -> CeltDynamicDecode
     CeltDynamicDecoder { chans, no_inversion:chans==1, coded:chans, end:mode.effective, mem:Vec.filled(chans*(CELT_HISTORY+mode.overlap),0.0f32) }
 }
 
+priv fn celt_dynamic_reset(mut s: CeltDynamicDecoder) {
+    s.mem.items.fill(0.0)
+    s.rng=0
+    s.lost=0
+    s.plc_noise=true
+    s.plc_pitch=0
+    s.plc_decay=[0.0;2]
+    s.fold=false
+    s.comb=CeltComb {}
+    s.comb_old=CeltComb {}
+    s.preemph=[0.0;2]
+    s.lpc=[0.0;48]
+    s.energy=[0.0;50]
+    s.log1=[-28.0;50]
+    s.log2=[-28.0;50]
+    s.floor=[0.0;50]
+    s.error=false
+}
+
 @overflow(wrap)
 priv fn celt_tap_mode(x: [f32], i: u64, v: CeltComb) -> f32 {
     let p=i-std.num.max(v.period,15)

@@ -24,10 +24,10 @@ static void emit(int rate, int n, int channels, int coded, int lm, int signallin
     check(opus_custom_encoder_ctl(e, OPUS_SET_VBR(0)));
     int count = m->shortMdctSize << lm;
     printf("test \"native dynamic %d %d %d %d %d %d\" {\n",rate,n,channels,coded,lm,signalling);
-    printf("    let m = match celt_mode_new(%d,%d) { .Some(m) => m, .None => { assert false\n        return } }\n",rate,n);
-    printf("    let d = celt_dynamic_decoder_new(m,%d)\n    let k = CeltDynamicScratch {}\n",channels);
-    printf("    d.signalling=%s\n    d.coded=%d\n",signalling?"true":"false",coded);
-    printf("    let left = [0.0f32;%d]\n    let right = [0.0f32;%d]\n",count,count);
+    printf("    let m = match OpusCustomMode.new_rate(%d,%d,%d) { .Some(m) => m, .None => { assert false\n        return } }\n",rate,n,channels);
+    printf("    let d = OpusCustomDecoder.new(m)\n");
+    printf("    d.set_signalling(%s)\n    assert d.set_channels(%d)\n",signalling?"true":"false",coded);
+    printf("    let pcm = [0.0f32;%d]\n",count*channels);
     uint32_t rng=0x376d9c0f;
     for (int frame=0;frame<7;frame++) {
         float x[2048], y[2048];
@@ -47,15 +47,14 @@ static void emit(int rate, int n, int channels, int coded, int lm, int signallin
             for (int i=1;i<bytes;i++) printf(",%u",p[i]);
         }
         printf("]\n");
-        printf("    assert celt_dynamic_packet(mut d,m,mut k,p%d[..%d],%d,mut left,mut right) is .Some(%d)\n",frame,lost?0:bytes,count,count);
-        printf("    assert d.rng==%u\n",range);
+        printf("    assert d.decode_frame(p%d[..%d],%d,mut pcm) is .Some(%d)\n",frame,lost?0:bytes,count,count);
+        printf("    assert d.final_range()==%u\n",range);
         printf("    let expected%d=[",frame);
         for (int i=0;i<count*channels;i++) printf("%s%.10ff32",i?",":"",y[i]);
         double tol=0.00025;
         if (frame>=4 && rate==16000 && n==60 && lm==0 && coded==2 && channels==2 && signalling) tol=0.0045;
         if (frame>=4 && rate==96000 && n==240 && lm==0 && coded==1 && channels==1 && !signalling) tol=0.001;
-        printf("]\n    for i in 0..%du64 { assert (left[i]-expected%d[%d*i]).abs()<%.8f",count,frame,channels,tol);
-        if (channels==2) printf("\n        assert (right[i]-expected%d[2*i+1]).abs()<%.8f",frame,tol);
+        printf("]\n    for i in 0..%du64 { assert (pcm[i]-expected%d[i]).abs()<%.8f",count*channels,frame,tol);
         printf(" }\n");
     }
     printf("}\n");
@@ -77,7 +76,7 @@ int main(void)
             while (n%2==0) n/=2;
             while (n%3==0) n/=3;
             while (n%5==0) n/=5;
-            if(n!=1) continue;
+            if(n!=1 || (rates[r]==48000 && (sizes[s]==120 || sizes[s]==240 || sizes[s]==480 || sizes[s]==960))) continue;
             OpusCustomMode *m=opus_custom_mode_create(rates[r],sizes[s],&err);
             if (!m) continue;
             int lm=m->maxLM;
