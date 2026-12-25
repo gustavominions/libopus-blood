@@ -1,0 +1,81 @@
+namespace opus
+
+@overflow(wrap)
+priv fn fixed_shape_digest(x:[i32]) -> u64 {
+    let h:u64=14695981039346656037
+    for v in x { h=(h^v.to_u32().to_u64())*1099511628211 }
+    h
+}
+
+@overflow(wrap)
+pub fn main() -> u8 needs { std.sys.Stdio } fails { std.sys.IoError } {
+    for rate in [8000u64,16000,22050,32000,44100,48000,64000,96000] {
+        for frame in [80u64,120,160,240,320,480,720,960] {
+            if celt_mode_new(rate,frame) is .Some(m) {
+                let mode=CeltBandView {bands:m.bands,logn:m.logn,cache_index:m.cache_index,cache_bits:m.cache_bits}
+                for lm in 0..m.max_lm+1 {
+                    for ch in [1u64,2] {
+                        for trial in 0..10u64 {
+                            let end=m.effective
+                            let start=if trial>=8 && end>18 {17} else {trial%2}
+                            let transient=lm>0 && trial%3!=0
+                            let tf=[0i32;25]
+                            let spread=(trial%4).to_i32()
+                            let storage:u64=512
+                            let total=storage.to_i32()*64-1
+                            let a=CeltAlloc {coded:if trial==3 {end-2} else {end},intensity:if trial>4 {end/2} else {end},dual:ch==2 && trial%3==1}
+                            for i in start..end {
+                                tf[i]=if transient {if i%2==0 {lm.to_i32()} else {-1}} else {if i%2==0 {0} else {-1}}
+                                a.pulses[i]=match trial {
+                                    0=>0,
+                                    1=>8+(i%4).to_i32()*8,
+                                    2=>32+(i%6).to_i32()*31,
+                                    3=>80+(i%5).to_i32()*45,
+                                    4=>500+(i%5).to_i32()*63,
+                                    5=>if i%2==0 {0} else {300},
+                                    6=>700+(i%7).to_i32()*71,
+                                    _=>if i%3!=0 {8} else {400},
+                                }
+                            }
+                            let r=OpusRangeEnc.new(storage)
+                            let s=CeltFixedShape {}
+                            let seed:u32=0x456731cf
+                            s.band=CeltBand {intensity:a.intensity,spread,seed,no_inversion:trial%2==1}
+                            for c in 0..ch {
+                                for b in start..end {
+                                    let at=c*CELT_RIGHT+(m.bands[b].to_u64()<<lm)
+                                    let n=(m.bands[b+1]-m.bands[b]).to_u64()<<lm
+                                    for i in at..at+n {
+                                        seed=celt_rand(seed)
+                                        s.w[i]=((seed&65535).to_i32()-32768)<<7
+                                    }
+                                    celt_fixed_renormalise(mut s.w[at..at+n],2147483647)
+                                    s.energy[c*m.logn.len()+b]=if trial==7 && b%3==0 && c==0 {1} else {4096+(seed&16383).to_i32()}
+                                }
+                            }
+                            let complexity=if trial%2==0 {4} else {9}
+                            let masks=fixed_shape_all_bands_mode(mode,mut s,mut r,start,end,ch,a,tf,transient,total,lm,complexity)
+                            let rng=r.s.rng
+                            r.finish()
+                            if r.s.error { return 1 }
+                            let buf=r.output()
+                            std.sys.Stdio.write_out(std.bytes.of_str("$rate $frame $lm $ch $trial $rng ${s.band.seed}\n"))?
+                            let bytes=std.bytes.Bytes.with_capacity(storage*2)
+                            for v in buf { bytes.push_hex(v.to_u64(),2,.Lower) }
+                            std.sys.Stdio.write_out(std.bytes.of_str("${std.text.from_utf8_lossy(bytes.view_of())}\n"))?
+                            for b in start..end {
+                                for c in 0..ch {
+                                    let at=c*CELT_RIGHT+(m.bands[b].to_u64()<<lm)
+                                    let n=(m.bands[b+1]-m.bands[b]).to_u64()<<lm
+                                    let h=if s.resynth {fixed_shape_digest(s.w[at..at+n])} else {0u64}
+                                    std.sys.Stdio.write_out(std.bytes.of_str("${masks[b*ch+c]} $h\n"))?
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    0
+}

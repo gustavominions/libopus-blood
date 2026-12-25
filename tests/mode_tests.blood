@@ -251,3 +251,39 @@ test "custom fixed decoder api" {
         } else { assert false }
     } else { assert false }
 }
+
+test "fixed celt spectrum encoding" {
+    if celt_mode_new(48000,960) is .Some(m) {
+        let view=CeltBandView {bands:m.bands,logn:m.logn,cache_index:m.cache_index,cache_bits:m.cache_bits}
+        let a=CeltAlloc {coded:m.effective,intensity:m.effective/2}
+        let s=CeltFixedShape {}
+        let tf=[0i32;25]
+        s.band=CeltBand {intensity:a.intensity,spread:2,seed:0x456731cf,no_inversion:false}
+        for b in 0..m.effective {
+            let at=m.bands[b].to_u64()<<3
+            let width=(m.bands[b+1]-m.bands[b]).to_u64()<<3
+            a.pulses[b]=100+(b%6).to_i32()*40
+            for c in 0..2u64 {
+                let x=c*CELT_RIGHT+at
+                for j in 0..width { s.w[x+j]=(((j*41+b*37+c*83)%503).to_i32()-251)<<12 }
+                celt_fixed_renormalise(mut s.w[x..x+width],2147483647)
+                s.energy[c*m.logn.len()+b]=8192
+            }
+        }
+        let r=OpusRangeEnc.new(512)
+        let masks=fixed_shape_all_bands_mode(view,mut s,mut r,0,m.effective,2,a,tf,true,32767,3,9)
+        let range=r.s.rng
+        r.finish()
+        assert !r.s.error
+        let d=OpusRange.new(r.output())
+        let band=CeltBand {intensity:a.intensity,spread:2,seed:0x456731cf,no_inversion:false}
+        let w=[0i32;4512]
+        let decoded=celt_fixed_all_bands_mode(view,mut band,mut d,mut w,0,m.effective,2,a,tf,true,32767,3)
+        assert d.rng==range
+        assert band.seed==s.band.seed
+        for i in 0..2*m.effective { assert masks[i]==decoded[i] }
+        for c in 0..2u64 {
+            for i in 0..m.bands[m.effective].to_u64()<<3 { assert w[c*CELT_RIGHT+i]==s.w[c*CELT_RIGHT+i] }
+        }
+    } else { assert false }
+}
