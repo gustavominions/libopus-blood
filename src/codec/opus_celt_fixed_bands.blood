@@ -51,22 +51,24 @@ priv fn celt_fixed_split(theta:i32,inverted:bool,cost:i32,n:u64,bits:i32,blocks:
 
 @overflow(wrap)
 priv fn celt_fixed_deinterleave(mut w: [i32], x: u64, n0: u64, stride: u64, hadamard: bool) {
+    let shuffle=if w.len()>=8608 {8400u64} else {CELT_SHUFFLE}
     for i in 0..stride {
         let row = if hadamard { CELT_ORDERY_TABLE[stride - 2 + i].to_u64() } else { i }
-        let to = CELT_SHUFFLE + row * n0
+        let to = shuffle + row * n0
         for j in 0..n0 { w[to + j] = w[x + j * stride + i] }
     }
-    w.copy_within(x, CELT_SHUFFLE, n0 * stride)
+    w.copy_within(x, shuffle, n0 * stride)
 }
 
 @overflow(wrap)
 priv fn celt_fixed_interleave(mut w: [i32], x: u64, n0: u64, stride: u64, hadamard: bool) {
+    let shuffle=if w.len()>=8608 {8400u64} else {CELT_SHUFFLE}
     for i in 0..stride {
         let row = if hadamard { CELT_ORDERY_TABLE[stride - 2 + i].to_u64() } else { i }
         let from = x + row * n0
-        for j in 0..n0 { w[CELT_SHUFFLE + j * stride + i] = w[from + j] }
+        for j in 0..n0 { w[shuffle + j * stride + i] = w[from + j] }
     }
-    w.copy_within(x, CELT_SHUFFLE, n0 * stride)
+    w.copy_within(x, shuffle, n0 * stride)
 }
 
 @overflow(wrap)
@@ -238,8 +240,9 @@ priv fn celt_fixed_band_ext(mode: CeltBandView,
     let fill = fill0
     let low = low0
     if low != CELT_NONE && (join > 0 || ((per & 1) == 0 && tf < 0) || blocks0 > 1) {
-        w.copy_within(CELT_COPY, low, n)
-        low = CELT_COPY
+        let copy=if c.band<2&&mode.scratch_at!=CELT_NONE {mode.scratch_at} else {4*mode.layout}
+        w.copy_within(copy,low,n)
+        low=copy
     }
     for k in 0..join {
         if low != CELT_NONE { celt_fixed_haar(mut w[low..low + n], n >> k, 1u64 << k) }
@@ -411,6 +414,9 @@ priv fn celt_fixed_all_bands_mode_ext(
     transient: bool, total: i32, lm: u64,
     mut q:QextBandDec, extras:[i32], caps:[i32],
 ) -> [u8;50] {
+    let right=mode.layout
+    let norm=2*right
+    let norm2=3*right
     let masks=[0u8;50]
     let m = 1u64 << lm
     let blocks = if transient { m } else { 1 }
@@ -451,8 +457,8 @@ priv fn celt_fixed_all_bands_mode_ext(
             let n1 = m * (mode.bands[start+1]-mode.bands[start]).to_u64()
             let n2 = m * (mode.bands[start+2]-mode.bands[start+1]).to_u64()
             if n2 > n1 {
-                w.copy_within(CELT_NORM + n1, CELT_NORM + 2 * n1 - n2, n2 - n1)
-                if dual { w.copy_within(CELT_NORM2 + n1, CELT_NORM2 + 2 * n1 - n2, n2 - n1) }
+                w.copy_within(norm + n1, norm + 2 * n1 - n2, n2 - n1)
+                if dual { w.copy_within(norm2 + n1, norm2 + 2 * n1 - n2, n2 - n1) }
             }
         }
         let low = CELT_NONE
@@ -477,18 +483,18 @@ priv fn celt_fixed_all_bands_mode_ext(
         }
         if dual && i == a.intensity {
             dual = false
-            for j in 0..at - base { w[CELT_NORM + j] = (w[CELT_NORM + j] + w[CELT_NORM2 + j])>>1 }
+            for j in 0..at - base { w[norm + j] = (w[norm + j] + w[norm2 + j])>>1 }
         }
-        let keep = if last { CELT_NONE } else { CELT_NORM + at - base }
-        let low1 = if low == CELT_NONE { CELT_NONE } else { CELT_NORM + low }
+        let keep = if last { CELT_NONE } else { norm + at - base }
+        let low1 = if low == CELT_NONE { CELT_NONE } else { norm + low }
         if dual {
-            let keep2 = if last { CELT_NONE } else { CELT_NORM2 + at - base }
-            let low2 = if low == CELT_NONE { CELT_NONE } else { CELT_NORM2 + low }
+            let keep2 = if last { CELT_NONE } else { norm2 + at - base }
+            let low2 = if low == CELT_NONE { CELT_NONE } else { norm2 + low }
             xm = celt_fixed_band_ext(mode, mut c, mut r, mut w, at, n, bits / 2, blocks, low1, slm, keep,2147483647,xm,mut q,extra/2)
-            ym = celt_fixed_band_ext(mode, mut c, mut r, mut w, CELT_RIGHT + at, n, bits / 2, blocks, low2, slm, keep2,2147483647,ym,mut q,extra/2)
+            ym = celt_fixed_band_ext(mode, mut c, mut r, mut w, right + at, n, bits / 2, blocks, low2, slm, keep2,2147483647,ym,mut q,extra/2)
         } else {
             xm = if chans == 2 {
-                celt_fixed_band_stereo_ext(mode, mut c, mut r, mut w, at, CELT_RIGHT + at, n, bits, blocks, low1, slm, keep,xm|ym,mut q,extra)
+                celt_fixed_band_stereo_ext(mode, mut c, mut r, mut w, at, right + at, n, bits, blocks, low1, slm, keep,xm|ym,mut q,extra)
             } else {
                 celt_fixed_band_ext(mode, mut c, mut r, mut w, at, n, bits, blocks, low1, slm, keep,2147483647,xm|ym,mut q,extra)
             }

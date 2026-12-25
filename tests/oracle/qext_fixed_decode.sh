@@ -16,6 +16,7 @@ if [ "${RES24:-1}" = 1 ]; then
     flags="$flags -DENABLE_RES24"
 fi
 make -s -C "$tmp/native" -f Makefile.unix -j"${JOBS:-4}" FIXED_POINT=1 CDEFINES="$defs" libopus.a
+if [ "${SOURCE96:-0}" = 1 ]; then flags="$flags -DSOURCE96"; fi
 cc -O2 $flags -DUSE_ALLOCA -DENABLE_OPUS_CUSTOM_API -DCUSTOM_MODES -I"$tmp/native/include" -I"$tmp/native/celt" "$test_dir/qext_decode.c" "$tmp/native/libopus.a" -lm -o "$tmp/oracle"
 cp "$root/package.blood" "$tmp/blood/"
 cp -R "$root/src" "$tmp/blood/"

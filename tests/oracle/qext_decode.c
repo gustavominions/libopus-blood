@@ -12,6 +12,11 @@ static void put32(uint32_t v)
 int main(void)
 {
     uint32_t seed = 0x6d289a33;
+#ifdef SOURCE96
+    const int scale = 2;
+#else
+    const int scale = 1;
+#endif
     int rates[] = {8000, 12000, 16000, 24000, 48000};
     int frame[] = {120, 240, 480, 960, 1920, 2880};
     int id = 0;
@@ -20,17 +25,17 @@ int main(void)
     for (int f = 0; f < 6; ++f)
     for (int b = 0; b < 3; ++b) {
         int err, n = frame[f], rate = rates[ri], out = n * rate / 48000;
-        OpusEncoder *enc = opus_encoder_create(48000, ch, OPUS_APPLICATION_RESTRICTED_LOWDELAY, &err);
+        OpusEncoder *enc = opus_encoder_create(48000*scale, ch, OPUS_APPLICATION_RESTRICTED_LOWDELAY, &err);
         OpusDecoder *dec = opus_decoder_create(rate, ch, &err);
 #ifdef FIXED_POINT
 # ifdef ENABLE_RES24
-        int32_t pcm[5760], decoded[5760];
+        int32_t pcm[11520], decoded[5760];
 # else
-        int16_t pcm[5760], decoded16[5760];
+        int16_t pcm[11520], decoded16[5760];
         int32_t decoded[5760];
 # endif
 #else
-        float pcm[5760], decoded[5760];
+        float pcm[11520], decoded[5760];
 #endif
         unsigned char packet[16000];
         if (!enc || !dec) return 1;
@@ -41,7 +46,7 @@ int main(void)
         ++id;
         for (int t = 0; t < 6; ++t) {
             opus_uint32 range, enc_range;
-            for (int i = 0; i < n*ch; ++i) {
+            for (int i = 0; i < scale*n*ch; ++i) {
                 seed = seed*1664525u+1013904223u;
 #ifdef FIXED_POINT
 # ifdef ENABLE_RES24
@@ -49,25 +54,25 @@ int main(void)
 # else
                 pcm[i] = ((int)(seed>>16)-32768) / 2;
 # endif
-                if (t == 2 && i < n*ch/2) pcm[i] /= 1000;
+                if (t == 2 && i < scale*n*ch/2) pcm[i] /= 1000;
 #else
                 pcm[i] = ((int)(seed>>16)-32768) / 65536.f;
-                if (t == 2 && i < n*ch/2) pcm[i] *= 0.001f;
+                if (t == 2 && i < scale*n*ch/2) pcm[i] *= 0.001f;
 #endif
             }
 #ifdef FIXED_POINT
 # ifdef ENABLE_RES24
-            int len = opus_encode24(enc, pcm, n, packet, sizeof(packet));
+            int len = opus_encode24(enc, pcm, scale*n, packet, sizeof(packet));
             if (len <= 0) return 3;
             if (opus_decode24(dec, packet, len, decoded, out, 0) != out) return 4;
 # else
-            int len = opus_encode(enc, pcm, n, packet, sizeof(packet));
+            int len = opus_encode(enc, pcm, scale*n, packet, sizeof(packet));
             if (len <= 0) return 3;
             if (opus_decode(dec, packet, len, decoded16, out, 0) != out) return 4;
             for (int i=0;i<out*ch;++i) decoded[i]=(int32_t)decoded16[i]*256;
 # endif
 #else
-            int len = opus_encode_float(enc, pcm, n, packet, sizeof(packet));
+            int len = opus_encode_float(enc, pcm, scale*n, packet, sizeof(packet));
             if (len <= 0) return 3;
             if (opus_decode_float(dec, packet, len, decoded, out, 0) != out) return 4;
 #endif

@@ -265,7 +265,6 @@ priv fn celt_fixed_decode_output_ext(
         let high_dual=false
         if end==stride&&mode.rate==48000&&mode.short==120 {
             high_end=if q.r.bit_logp(1) {14} else {2}
-            if high_end>2 {return false}
             if chans==2 {
                 high_intensity=q.r.uint((high_end+1).to_u32()).to_u64()
                 if high_intensity!=0 {high_dual=q.r.bit_logp(1)}
@@ -277,7 +276,7 @@ priv fn celt_fixed_decode_output_ext(
         celt_fixed_fine_decode(mut q.r,mut s.energy,start,end,stride,chans,extra.fine[..stride],a.fine)
         masks=celt_fixed_all_bands_mode_ext(view,mut band,mut r,mut k.w,start,end,chans,a,tf,transient,(total<<3)-anti,lm,mut q,extra.pulses[..stride],cap)
         if high_end!=0 {
-            let hv=CeltBandView {bands:QEXT_BANDS_240,logn:QEXT_LOGN_240,cache_index:QEXT_CACHE_INDEX50,cache_bits:QEXT_CACHE_BITS50}
+            let hv=CeltBandView {bands:QEXT_BANDS_240,logn:QEXT_LOGN_240,cache_index:QEXT_CACHE_INDEX50,cache_bits:QEXT_CACHE_BITS50,layout:if high_end>2 {2048} else {1024},scratch_at:if high_end>2 {110u64<<lm} else {CELT_NONE}}
             let alloc=CeltAlloc {coded:high_end,intensity:high_intensity,dual:high_dual,balance:q.total-q.r.tell_frac()}
             for i in 0..high_end {
                 alloc.pulses[i]=extra.pulses[stride+i]
@@ -286,7 +285,14 @@ priv fn celt_fixed_decode_output_ext(
             celt_fixed_fine_decode(mut q.r,mut s.qext_energy,0,high_end,14,chans,extra.fine[stride..],[])
             let dummy=QextBandDec {r:OpusRange.new([]),enabled:true,highband:true}
             band.intensity=high_intensity
-            let _=celt_fixed_all_bands_mode_ext(hv,mut band,mut q.r,mut k.w,0,high_end,chans,alloc,[0i32;25],transient,q.total,lm,mut dummy,[],[])
+            if high_end>2 {
+                let high=[0i32;8608]
+                let _=celt_fixed_all_bands_mode_ext(hv,mut band,mut q.r,mut high,0,high_end,chans,alloc,[0i32;25],transient,q.total,lm,mut dummy,[],[])
+                high_end=2
+                for c in 0..chans {
+                    for j in 100u64<<lm..120u64<<lm {k.w[c*CELT_RIGHT+j]=high[c*2048+j]}
+                }
+            } else {let _=celt_fixed_all_bands_mode_ext(hv,mut band,mut q.r,mut k.w,0,high_end,chans,alloc,[0i32;25],transient,q.total,lm,mut dummy,[],[])}
         }
     } else if m.qext {
         masks=celt_fixed_all_bands_mode_ext(view,mut band,mut r,mut k.w,start,end,chans,a,tf,transient,(total<<3)-anti,lm,mut q,[],cap)
