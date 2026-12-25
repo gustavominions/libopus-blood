@@ -204,3 +204,29 @@ test "fixed celt spectrum folding" {
         for i in 0..m.effective { assert masks[i]==1 }
     } else { assert false }
 }
+
+test "fixed celt packet decode" {
+    if celt_mode_new(8000,40) is .Some(mode) {
+        if celt_fixed_mdct_new(mode) is .Some(m) {
+            let d=celt_fixed_decoder_new(mode,1)
+            let k=CeltFixedDecoderScratch {}
+            let pcm=[0i16;40]
+            d.signalling=false
+            let silence=[0u8;40]
+            silence[0]=255
+            silence[1]=254
+            assert celt_fixed_packet(mut d,mode,m,mut k,silence,40,mut pcm) is .Some(40)
+            assert d.rng==16777216u32
+            for v in pcm { assert v==0 }
+            let p=[104u8,145,94,107,109,92,63,93,209,92,199,71,161,103,65,166,220,9,93,81,188,184,91,232,214,148,60,239,243,236,171,69,130,18,210,235,9,3,227,59]
+            assert celt_fixed_packet(mut d,mode,m,mut k,p,40,mut pcm) is .Some(40)
+            assert d.rng==86271744u32
+            let h:u64=14695981039346656037
+            for v in pcm { h=fix_decoder_hash_word(h,v) }
+            assert h==16463926857396858436u64
+        } else { assert false }
+    } else { assert false }
+}
+
+@overflow(wrap)
+priv fn fix_decoder_hash_word(h:u64,v:i16) -> u64 { (h^v.to_i32().to_u32().to_u64())*1099511628211 }

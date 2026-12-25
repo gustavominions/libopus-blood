@@ -1,0 +1,8 @@
+namespace opus
+
+@overflow(wrap)
+priv fn fixed_decoder_digest(x:[i16]) -> u64 {
+    let h:u64=14695981039346656037
+    for v in x { h=(h^v.to_i32().to_u32().to_u64())*1099511628211 }
+    h
+}
