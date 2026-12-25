@@ -72,6 +72,7 @@ priv struct NeuralLinear {
     indices:Vec<u64>=Vec.new<u64>()
     diag:Vec<f32>=Vec.new<f32>()
     scale:Vec<f32>=Vec.new<f32>()
+    offsets:Vec<i32>=Vec.new<i32>()
 }
 
 priv struct NeuralLinearSpec {
@@ -125,7 +126,27 @@ priv fn neural_load_linear(w:NeuralWeights,s:NeuralLinearSpec) -> Option<NeuralL
         if l.scale.len()!=s.outputs {return .None}
     }
     if !s.floats.is_empty()&&n>0&&l.floats.len()==0&&l.weights.len()==0 {return .None}
+    neural_weight_offsets(mut l)
     .Some(l)
+}
+
+@overflow(wrap)
+priv fn neural_weight_offsets(mut l:NeuralLinear) {
+    if l.weights.is_empty()||!l.floats.is_empty() {return}
+    l.offsets=Vec.filled(l.outputs,0i32)
+    let pos=0u64
+    let w=0u64
+    for group in 0..l.outputs/8 {
+        let n=l.inputs/4
+        if !l.indices.is_empty() {n=l.indices[pos];pos+=1+n}
+        for _ in 0..n {
+            for row in 0..8u64 {
+                let at=w+row*4
+                l.offsets[group*8+row]+=128*(l.weights[at].to_i32()+l.weights[at+1].to_i32()+l.weights[at+2].to_i32()+l.weights[at+3].to_i32())
+            }
+            w+=32
+        }
+    }
 }
 
 @overflow(wrap)
@@ -133,46 +154,111 @@ priv fn neural_linear(l:NeuralLinear,mut y:[f32],x:[f32]) {
     for i in 0..l.outputs {y[i]=0.0}
     if l.floats.len()!=0 {
         if l.indices.len()==0 {
-            for j in 0..l.inputs {
-                let at=j*l.outputs
-                let v=x[j]
-                for i in 0..l.outputs {y[i]+=l.floats[at+i]*v}
+            let i=0u64
+            while i+32<=l.outputs {
+                let a=std.simd.f32x8.splat(0.0)
+                let b=std.simd.f32x8.splat(0.0)
+                let c=std.simd.f32x8.splat(0.0)
+                let d=std.simd.f32x8.splat(0.0)
+                for j in 0..l.inputs {
+                    let v=std.simd.f32x8.splat(x[j])
+                    let at=j*l.outputs+i
+                    a+=std.simd.f32x8.load_slice(l.floats,at)*v
+                    b+=std.simd.f32x8.load_slice(l.floats,at+8)*v
+                    c+=std.simd.f32x8.load_slice(l.floats,at+16)*v
+                    d+=std.simd.f32x8.load_slice(l.floats,at+24)*v
+                }
+                std.simd.f32x8.store_slice(a,mut y,i)
+                std.simd.f32x8.store_slice(b,mut y,i+8)
+                std.simd.f32x8.store_slice(c,mut y,i+16)
+                std.simd.f32x8.store_slice(d,mut y,i+24)
+                i+=32
+            }
+            while i+8<=l.outputs {
+                let acc=std.simd.f32x8.splat(0.0)
+                for j in 0..l.inputs {acc+=std.simd.f32x8.load_slice(l.floats,j*l.outputs+i)*std.simd.f32x8.splat(x[j])}
+                std.simd.f32x8.store_slice(acc,mut y,i)
+                i+=8
+            }
+            while i<l.outputs {
+                let acc:f32=0.0
+                for j in 0..l.inputs {acc+=l.floats[j*l.outputs+i]*x[j]}
+                y[i]=acc
+                i+=1
             }
         } else {
             let pos:u64=0
             let w:u64=0
             for group in 0..l.outputs/8 {
                 let n=l.indices[pos];pos+=1
+                let acc=std.simd.f32x8.splat(0.0)
                 for _ in 0..n {
                     let base=l.indices[pos];pos+=1
                     for j in 0..4u64 {
-                        let v=x[base+j]
-                        for row in 0..8u64 {y[group*8+row]+=l.floats[w+j*8+row]*v}
+                        acc+=std.simd.f32x8.load_slice(l.floats,w+j*8)*std.simd.f32x8.splat(x[base+j])
                     }
                     w+=32
                 }
+                std.simd.f32x8.store_slice(acc,mut y,group*8)
             }
         }
     } else if l.weights.len()!=0 {
         let q=[0i8;2048]
         for j in 0..l.inputs {q[j]=(0.5f64+(127.0f32*x[j]).to_f64()).floor().to_i32().to_i8()}
+        let qv=[std.simd.i8x32.splat(0);512]
+        let uv=[std.simd.u8x32.splat(0);512]
+        for j in 0..l.inputs/4 {
+            let a=q[4*j]
+            let b=q[4*j+1]
+            let c=q[4*j+2]
+            let d=q[4*j+3]
+            qv[j]=std.simd.i8x32.from_array([a,b,c,d,a,b,c,d,a,b,c,d,a,b,c,d,a,b,c,d,a,b,c,d,a,b,c,d,a,b,c,d])
+            if l.offsets.len()!=0 {
+                let a=(a.to_i32()+128).to_u8()
+                let b=(b.to_i32()+128).to_u8()
+                let c=(c.to_i32()+128).to_u8()
+                let d=(d.to_i32()+128).to_u8()
+                uv[j]=std.simd.u8x32.from_array([a,b,c,d,a,b,c,d,a,b,c,d,a,b,c,d,a,b,c,d,a,b,c,d,a,b,c,d,a,b,c,d])
+            }
+        }
         let pos:u64=0
         let w:u64=0
+        let zero=std.simd.i32x8.splat(0)
         for group in 0..l.outputs/8 {
             let n=l.inputs/4
             if l.indices.len()!=0 {n=l.indices[pos];pos+=1}
-            for j in 0..n {
-                let base=j*4
-                if l.indices.len()!=0 {base=l.indices[pos];pos+=1}
-                for row in 0..8u64 {
-                    let acc:i32=0
-                    for c in 0..4u64 {acc+=l.weights[w+row*4+c].to_i32()*q[base+c].to_i32()}
-                    y[group*8+row]+=acc.to_f32()
+            let acc=std.simd.f32x8.splat(0.0)
+            // Integer accumulation is exact while every sum fits the float mantissa.
+            if n<=256 && l.offsets.len()!=0 {
+                let sum=zero
+                for j in 0..n {
+                    let base=j
+                    if l.indices.len()!=0 {base=l.indices[pos]/4;pos+=1}
+                    sum=std.simd.u8x32.usdot(sum,uv[base],std.simd.i8x32.load_slice(l.weights,w))
+                    w+=32
                 }
-                w+=32
+                sum-=std.simd.i32x8.load_slice(l.offsets,group*8)
+                acc=std.simd.i32x8.to_f32(sum)
+            } else if n<=256 {
+                let sum=zero
+                for j in 0..n {
+                    let base=j
+                    if l.indices.len()!=0 {base=l.indices[pos]/4;pos+=1}
+                    sum=std.simd.i8x32.sdot(sum,std.simd.i8x32.load_slice(l.weights,w),qv[base])
+                    w+=32
+                }
+                acc=std.simd.i32x8.to_f32(sum)
+            } else {
+                for j in 0..n {
+                    let base=j
+                    if l.indices.len()!=0 {base=l.indices[pos]/4;pos+=1}
+                    let p=std.simd.i8x32.sdot(zero,std.simd.i8x32.load_slice(l.weights,w),qv[base])
+                    acc+=std.simd.i32x8.to_f32(p)
+                    w+=32
+                }
             }
+            std.simd.f32x8.store_slice(acc*std.simd.f32x8.load_slice(l.scale,group*8),mut y,group*8)
         }
-        for i in 0..l.outputs {y[i]*=l.scale[i]}
     }
     if l.bias.len()!=0 {for i in 0..l.outputs {y[i]+=l.bias[i]}}
     if l.diag.len()!=0 {

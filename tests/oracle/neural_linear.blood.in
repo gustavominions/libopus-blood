@@ -1,0 +1,47 @@
+namespace opus
+
+@overflow(wrap)
+pub fn main() -> u8 needs {std.sys.Stdio} fails {std.sys.IoError} {
+    for inputs in [4u64,8,32,64,256,1024,1028,2048] {
+        for outputs in [1u64,7,8,16,24,31,32,64,128] {
+            for kind in 0..4u64 {
+                if kind!=0&&outputs%8!=0 {continue}
+                for variant in 0..3u64 {
+                    let l=NeuralLinear {inputs,outputs}
+                    let seed:u32=0x81734e2f+variant.to_u32()
+                    let blocks=0u64
+                    if kind==1||kind==3 {
+                        for i in 0..outputs/8 {
+                            let count=if variant==0 {inputs/8} else if variant==1 {inputs/4} else {inputs/4-i%(inputs/4+1)}
+                            l.indices.push(count)
+                            for j in 0..count {l.indices.push((j+i)%(inputs/4)*4)}
+                            blocks+=count
+                        }
+                    }
+                    let size=if l.indices.is_empty() {inputs*outputs} else {32*blocks}
+                    for _ in 0..size {
+                        seed=celt_rand(seed)
+                        if kind>=2 {l.weights.push(if variant==1 {-128i8} else {(seed>>24).to_i8()})}
+                        else {l.floats.push(((seed>>16).to_i32()-32768).to_f32()/65536.0)}
+                    }
+                    for _ in 0..outputs {l.bias.push(0.01);l.scale.push(0.00015)}
+                    if outputs==3*inputs {
+                        for _ in 0..outputs {seed=celt_rand(seed);l.diag.push(((seed>>16).to_i32()-32768).to_f32()/131072.0)}
+                    }
+                    neural_weight_offsets(mut l)
+                    let x=[0.0f32;2048]
+                    let y=[0.0f32;128]
+                    for i in 0..inputs {
+                        seed=celt_rand(seed)
+                        x[i]=if variant==1 {-128.0/127.0} else {((seed>>16).to_i32()-32768).to_f32()/32768.0}
+                    }
+                    neural_linear(l,mut y[..outputs],x[..inputs])
+                    let h:u64=14695981039346656037
+                    for v in y[..outputs] {h=(h^v.to_bits().to_u64())*1099511628211}
+                    std.sys.Stdio.write_out(std.bytes.of_str("$inputs $outputs $kind $variant $h\n"))?
+                }
+            }
+        }
+    }
+    0
+}
