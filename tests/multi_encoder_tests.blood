@@ -132,3 +132,20 @@ test "multistream mapping families" {
         assert layout.coupled == 0
     } else { assert false }
 }
+
+test "surround mask reset" {
+    if OpusMultiEncoder.new_surround(48000,6,1,.Audio) is .Some(e) {
+        assert e.configure_checked(OpusConfig { bitrate: 96000, complexity: 4 })
+        let pcm = [0i16; 5760]
+        for i in 0..pcm.len() { pcm[i] = ((i*23711%16384).to_i32()-8192).to_i16() }
+        if e.encode(pcm) is .Some(first) {
+            assert e.encode(pcm) is .Some(_)
+            e.reset()
+            for i in 0..168u64 { assert e.surround.mask[i]==0.0 }
+            if e.encode(pcm) is .Some(second) {
+                assert first.len()==second.len()
+                for i in 0..first.len() { assert first[i]==second[i] }
+            } else { assert false }
+        } else { assert false }
+    } else { assert false }
+}

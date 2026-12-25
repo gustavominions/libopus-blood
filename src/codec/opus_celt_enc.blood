@@ -20,6 +20,8 @@ pub struct CeltEncoder {
     lsb: i32 = 16
     no_inversion: bool = false
     lfe: bool = false
+    has_mask: bool = false
+    mask: [f32; 42] = [0.0; 42]
     /// 0: every frame on its own, 1: no prefilter, 2: everything.
     prediction: i32 = 2
     s: CeltEncState = CeltEncState {}
@@ -238,6 +240,59 @@ priv fn enc_hysteresis(v: f32, limits: [f32], slack: [f32], old: u64) -> u64 {
 }
 
 /// Size of a variable-bitrate frame in eighths of a bit, before the reservoir.
+priv struct SurroundCoding {
+    boost: [f32; 21] = [0.0; 21]
+    trim: f32 = 0.0
+    masking: f32 = 0.0
+}
+
+@overflow(wrap)
+priv fn surround_coding(s: CeltEncoder, chans: u64, hybrid: bool) -> SurroundCoding {
+    let out = SurroundCoding {}
+    if !s.has_mask || hybrid || s.lfe { return out }
+    let end = std.num.max(2,s.s.coded)
+    let avg: f32 = 0.0
+    let diff: f32 = 0.0
+    let count: i32 = 0
+    for c in 0..chans {
+        for i in 0..end {
+            let mask = std.f32.max(-2.0,std.f32.min(0.25,s.mask[c*21+i]))
+            if mask>0.0 { mask *= 0.5 }
+            let width = celt_width(i)
+            avg += mask*width.to_f32()
+            count += width
+            diff += mask*(1+2*i.to_i32()-end.to_i32()).to_f32()
+        }
+    }
+    avg = avg/count.to_f32()+0.2
+    diff = 3.0*diff/(chans*(end-1)*(end+1)*end).to_f32()
+    diff = std.f32.max(-0.031,std.f32.min(0.031,diff))
+    let mid: u64 = 0
+    while CELT_EBAND5MS[mid+1] < CELT_EBAND5MS[end]/2 { mid+=1 }
+    let boosted: u64 = 0
+    for i in 0..end {
+        let unmask = if chans==2 { std.f32.max(s.mask[i],s.mask[21+i]) } else { s.mask[i] }
+        unmask = std.f32.min(0.0,unmask) - (avg+diff*(i.to_i32()-mid.to_i32()).to_f32())
+        if unmask>0.25 {
+            out.boost[i] = unmask-0.25
+            boosted+=1
+        }
+    }
+    if boosted>=3 {
+        avg += 0.25
+        if avg>0.0 {
+            avg=0.0
+            diff=0.0
+            out.boost=[0.0; 21]
+        } else {
+            for i in 0..end { out.boost[i]=std.f32.max(0.0,out.boost[i]-0.25) }
+        }
+    }
+    out.masking = avg+0.2
+    out.trim = 64.0*diff
+    out
+}
+
 @overflow(wrap)
 priv fn enc_vbr_target(
     s: CeltEncoder,
@@ -250,6 +305,7 @@ priv fn enc_vbr_target(
     pitch_change: bool,
     depth: f32,
     temporal: f32,
+    masking: f32,
 ) -> i32 {
     let info = s.s.info
     let bands = if s.s.coded != 0 { s.s.coded } else { CELT_BANDS }
@@ -272,10 +328,11 @@ priv fn enc_vbr_target(
         if pitch_change { more += ((bins << 3).to_f32() * 0.8).to_i32() }
         target = more
     }
+    if s.has_mask && !s.lfe { target = fix_max(target/4,target+((bins<<3).to_f32()*masking).to_i32()) }
     let low = ((((chans.to_i32() * CELT_EBAND5MS[19].to_i32()) << lm.to_i32()) << 3).to_f32() * depth).to_i32()
     target = fix_min(target, fix_max(low, target >> 2))
-    if s.constrained { target = base + (0.67 * (target - base).to_f32()).to_i32() }
-    if estimate < 0.2 {
+    if s.constrained && (!s.has_mask || s.lfe) { target = base + (0.67 * (target - base).to_f32()).to_i32() }
+    if !s.has_mask && estimate < 0.2 {
         let amount = 0.0000031 * fix_max(0, fix_min(32000, 96000 - rate)).to_f32()
         target += (temporal * amount * target.to_f32()).to_i32()
     }
@@ -444,7 +501,8 @@ pub fn CeltEncoder.frame(
             celt_scale(mut k.shape.w[c * CELT_RIGHT + a..c * CELT_RIGHT + b], 1.0 / (1.0e-27 + k.shape.energy[i + c * CELT_BANDS]))
         }
     }
-    let boosts = enc_boosts(log, log2, s.s.energy.old, start, end, chans, lm, s.lsb, short, s.vbr, s.constrained, effective, s.s.info, s.lfe)
+    let surround = surround_coding(s,chans,hybrid)
+    let boosts = enc_boosts(log, log2, s.s.energy.old, start, end, chans, lm, s.lsb, short, s.vbr, s.constrained, effective, s.s.info, s.lfe, surround.boost)
     let tf = [0i32; 21]
     let select = false
     if effective >= 15 * ch && !hybrid && s.complexity >= 2 && !s.lfe {
@@ -529,7 +587,7 @@ pub fn CeltEncoder.frame(
         if hybrid || s.lfe {
             s.s.saving = 0.0
         } else {
-            trim = enc_trim(k.shape.w, log, end, lm, chans, CELT_RIGHT, s.s.info, mut s.s.saving, estimate, s.s.intensity, equiv)
+            trim = enc_trim(k.shape.w, log, end, lm, chans, CELT_RIGHT, s.s.info, mut s.s.saving, estimate, s.s.intensity, equiv, surround.trim)
         }
         r.icdf(trim, CELT_TRIM_ICDF, 0, 7)
         tell = r.tell_frac()
@@ -546,7 +604,7 @@ pub fn CeltEncoder.frame(
             target += ((estimate - 0.25) * 400.0).to_i32()
             if estimate > 0.7 { target = fix_max(target, 400) }
         } else {
-            target = enc_vbr_target(s, base, lm, equiv, chans, boosts.total, estimate, pitch_change, boosts.depth, temporal)
+            target = enc_vbr_target(s, base, lm, equiv, chans, boosts.total, estimate, pitch_change, boosts.depth, temporal, surround.masking)
         }
         target += tell
         let least = ((tell + boosted + 63) >> 6) + 2

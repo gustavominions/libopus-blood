@@ -1,0 +1,30 @@
+namespace opus
+
+@overflow(wrap)
+pub fn main() -> u8 needs { std.sys.Stdio } fails { std.sys.IoError } {
+    for rate in [8000u64,12000,16000,24000,48000] {
+        for channels in 3..9u64 {
+            for units in [1u64,2,4,8,16,24,48] {
+                let s = SurroundState {}
+                let n = rate*units/400
+                let pcm = Vec.filled(n*channels,0i16)
+                let seed: u32 = 0x923a71ef
+                for frame in 0..3u64 {
+                    for i in 0..n*channels {
+                        seed ^= seed<<13
+                        seed ^= seed>>17
+                        seed ^= seed<<5
+                        pcm[i] = if frame==2 { 0 } else { (((seed&65535).to_i32()-32768)/(1+((i%channels)*2).to_i32())).to_i16() }
+                    }
+                    surround_analysis(mut s,channels,rate,n,pcm,[],[])
+                    for i in 0..channels*21 {
+                        let v = (s.mask[i]*100000.0).to_i32()
+                        std.sys.Stdio.write_out(std.bytes.of_str("$v "))?
+                    }
+                    std.sys.Stdio.write_out(std.bytes.of_str("\n"))?
+                }
+            }
+        }
+    }
+    0
+}

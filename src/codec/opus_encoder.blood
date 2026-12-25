@@ -1011,7 +1011,7 @@ priv fn enc_frame(
     if e.s.mode != .Hybrid || e.s.stream_channels == 1 {
         e.control.width = if j.equiv > 32000 { 16384 } else if j.equiv < 16000 { 0 } else { 16384 - 2048 * (32000 - j.equiv) / (j.equiv - 14000) }
     }
-    if chans == 2 && (e.s.stereo_width < 16384 || e.control.width < 16384) {
+    if !e.celt.has_mask && chans == 2 && (e.s.stereo_width < 16384 || e.control.width < 16384) {
         enc_stereo_fade(mut k.pcm[..n * 2], e.s.stereo_width.to_f32() / 16384.0, e.control.width.to_f32() / 16384.0, rate)
         e.s.stereo_width = e.control.width
     }
@@ -1124,7 +1124,21 @@ priv fn enc_silk_control(mut e: OpusEncoder, total: i32, limit: i32, size: i32, 
     e.control.bitrate = total
     if hybrid {
         e.control.bitrate = enc_hybrid_rate(total, e.s.bandwidth, long, e.config.vbr, e.control.lbrr, stream)
-        gain = 1.0 - celt_exp2((e.control.bitrate - total).to_f32() * (1.0 / 1024.0))
+        if !e.celt.has_mask { gain = 1.0 - celt_exp2((e.control.bitrate - total).to_f32() * (1.0 / 1024.0)) }
+    }
+    if e.celt.has_mask && e.config.vbr && !e.lfe {
+        let end: u64 = match e.s.bandwidth { 0 => 13, 1 => 15, _ => 17 }
+        let srate: i32 = match e.s.bandwidth { 0 => 8000, 1 => 12000, _ => 16000 }
+        let sum: f32 = 0.0
+        for c in 0..e.channels {
+            for i in 0..end {
+                let mask = std.f32.max(-2.0,std.f32.min(0.5,e.celt.mask[c*21+i]))
+                sum += if mask>0.0 { 0.5*mask } else { mask }
+            }
+        }
+        let depth = sum/end.to_f32()*e.channels.to_f32()+0.2
+        let offset = fix_max((srate.to_f32()*depth).to_i32(),-2*e.control.bitrate/3)
+        e.control.bitrate += if hybrid { 3*offset/5 } else { offset }
     }
     e.control.ms = 1000 * size / rate
     e.control.api_channels = e.channels

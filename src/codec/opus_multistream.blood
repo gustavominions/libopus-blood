@@ -10,6 +10,7 @@ pub struct OpusMultiEncoder {
     bitrate: i32 = 0
     family: u64 = 255
     lfe: i32 = -1
+    surround: SurroundState = SurroundState {}
     encoders: Vec<OpusEncoder>
     scratch: Vec<OpusEncScratch>
     application: OpusApplication
@@ -167,6 +168,7 @@ pub fn OpusMultiEncoder.configure_checked(mut e: OpusMultiEncoder, config: OpusC
 
 pub fn OpusMultiEncoder.reset(mut e: OpusMultiEncoder) {
     for i in 0..e.streams { e.encoders[i].reset() }
+    e.surround = SurroundState {}
 }
 
 pub fn OpusMultiEncoder.final_range(e: OpusMultiEncoder) -> u32 {
@@ -219,6 +221,95 @@ pub fn OpusMultiEncoder.encode_float(mut e: OpusMultiEncoder, pcm: [f32]) -> Opt
 
 pub fn OpusMultiEncoder.encode24(mut e: OpusMultiEncoder, pcm: [i32]) -> Option<Vec<u8>> {
     multi_encode(mut e, [], [], pcm, pcm.len(), [], 0)
+}
+
+priv struct SurroundState {
+    overlap: [f32; 960] = [0.0; 960]
+    preemph: [f32; 8] = [0.0; 8]
+    mask: [f32; 168] = [0.0; 168]
+}
+
+priv fn surround_logsum(a: f32, b: f32) -> f32 {
+    let top = std.f32.max(a,b)
+    let diff = (a-b).abs()
+    if !(diff < 8.0) { return top }
+    let table: [f32; 17] = [0.5,0.2924813,0.1609640,0.0849625,0.0437314,0.0221971,0.0111839,0.0056136,0.0028123,0.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0]
+    let low = (2.0*diff).to_u64()
+    top + table[low] + (2.0*diff-low.to_f32())*(table[low+1]-table[low])
+}
+
+@overflow(wrap)
+priv fn surround_analysis(mut s: SurroundState, channels: u64, rate: u64, samples: u64, pcm16: [i16], pcmf: [f32], pcm24: [i32]) {
+    let pos: [u64; 8] = match channels {
+        4 => [1,3,1,3,0,0,0,0]
+        7 => [1,2,3,1,3,2,0,0]
+        8 => [1,2,3,1,3,1,3,0]
+        _ => [1,2,3,1,3,0,0,0]
+    }
+    let up = 48000/rate
+    let n = samples*up
+    let half = std.num.min(n,960)
+    let lm: u64 = match half { 120 => 0, 240 => 1, 480 => 2, _ => 3 }
+    let x = [0.0f32; 5880]
+    let freq = [0.0f32; 960]
+    let fft = CeltFft {}
+    let mask = [-28.0f32; 63]
+    for c in 0..channels {
+        opus_copy(mut x[..120],s.overlap[c*120..c*120+120])
+        let m = s.preemph[c]
+        for i in 0..n {
+            let v: f32 = 0.0
+            if i%up == 0 {
+                let at = i/up*channels+c
+                v = if pcm16.len()!=0 { pcm16[at].to_f32() } else if pcm24.len()!=0 { pcm24[at].to_f32()/256.0 } else { pcmf[at]*32768.0 }
+            }
+            x[120+i] = v-m
+            m = 0.85000610*v
+        }
+        if !(celt_energy(x[..n+120]) < 1.0e18) {
+            opus_zero(mut x[..n+120])
+            m = 0.0
+        }
+        s.preemph[c] = m
+        let energy = [0.0f32; 21]
+        for block in 0..n/half {
+            celt_mdct(mut fft,x[block*half..],half,mut freq,0,1)
+            if up != 1 {
+                celt_scale(mut freq[..half/up],up.to_f32())
+                opus_zero(mut freq[half/up..half])
+            }
+            for i in 0..21u64 {
+                let a = CELT_EBAND5MS[i].to_u64()<<lm
+                let b = CELT_EBAND5MS[i+1].to_u64()<<lm
+                energy[i] = std.f32.max(energy[i],(1.0e-27+celt_energy(freq[a..b])).sqrt())
+            }
+        }
+        let log = [0.0f32; 21]
+        for i in 0..21u64 { log[i] = celt_log2(energy[i])-CELT_EMEANS[i] }
+        for i in 1..21u64 { log[i] = std.f32.max(log[i],log[i-1]-1.0) }
+        let i: u64 = 20
+        while i>0 {
+            i-=1
+            log[i] = std.f32.max(log[i],log[i+1]-2.0)
+        }
+        for i in 0..21u64 {
+            s.mask[c*21+i] = log[i]
+            if pos[c]==1 { mask[i] = surround_logsum(mask[i],log[i]) }
+            if pos[c]==3 { mask[42+i] = surround_logsum(mask[42+i],log[i]) }
+            if pos[c]==2 {
+                mask[i] = surround_logsum(mask[i],log[i]-0.5)
+                mask[42+i] = surround_logsum(mask[42+i],log[i]-0.5)
+            }
+        }
+        opus_copy(mut s.overlap[c*120..c*120+120],x[n..n+120])
+    }
+    for i in 0..21u64 { mask[21+i] = std.f32.min(mask[i],mask[42+i]) }
+    let offset = 0.5*celt_log2(2.0/(channels-1).to_f32())
+    for c in 0..channels {
+        for i in 0..21u64 {
+            s.mask[c*21+i] = if pos[c]==0 { 0.0 } else { s.mask[c*21+i]-mask[(pos[c]-1)*21+i]-offset }
+        }
+    }
 }
 
 @overflow(wrap)
@@ -277,6 +368,18 @@ priv fn multi_encode(mut e: OpusMultiEncoder, pcm16: [i16], pcmf: [f32], pcm24: 
     let floats = if pcmf.len() != 0 { samples * e.channels } else { 0 }
     for i in 0..floats {
         if !pcmf[i].is_finite() { return .None }
+    }
+    if e.family == 1 && e.channels > 2 {
+        surround_analysis(mut e.surround, e.channels, e.rate, samples, pcm16, pcmf, pcm24)
+        for stream in 0..e.streams {
+            let first = if stream < e.coupled { 2*stream } else { stream + e.coupled }
+            let coded: u64 = if stream < e.coupled { 2 } else { 1 }
+            e.encoders[stream].celt.has_mask = true
+            for c in 0..coded {
+                let source = e.sources[first+c]
+                for i in 0..21u64 { e.encoders[stream].celt.mask[c*21+i] = e.surround.mask[source*21+i] }
+            }
+        }
     }
     let total_rate = multi_alloc_rates(mut e, samples)
     let cbr = !e.encoders[0].config.vbr
