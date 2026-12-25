@@ -39,16 +39,16 @@ priv struct OpusCelt96 {
 
 /// Scratch memory, one per thread of execution: nothing is kept in it between calls.
 pub struct OpusScratch {
-    pcm0: [f32;11520]=[0.0;11520]
-    pcm1: [f32;11520]=[0.0;11520]
+    pcm0:Vec<f32>=Vec.new<f32>()
+    pcm1:Vec<f32>=Vec.new<f32>()
     work: OpusWork = OpusWork {}
 }
 
 priv struct OpusWork {
-    celt: CeltScratch = CeltScratch {}
+    celt:Vec<CeltScratch>=Vec.new<CeltScratch>()
     celt96:Vec<CeltDynamicScratch>=Vec.new<CeltDynamicScratch>()
-    silk0: [i16;5760]=[0;5760]
-    silk1: [i16;5760]=[0;5760]
+    silk0:Vec<i16>=Vec.new<i16>()
+    silk1:Vec<i16>=Vec.new<i16>()
     /// 5 ms of redundancy.
     red0: [f32;480]=[0.0;480]
     red1: [f32;480]=[0.0;480]
@@ -179,6 +179,22 @@ pub fn OpusDecoder.set_phase_inversion_disabled(mut d: OpusDecoder, disabled: bo
 /// Scratch memory for any number of decoders on one thread of execution.
 pub fn OpusScratch.new() -> OpusScratch { OpusScratch {} }
 
+@inline(always)
+priv fn opus_pcm_prepare(mut k:OpusScratch,n:u64) {
+    if k.pcm0.len()<n {
+        k.pcm0=Vec.filled(n,0.0f32)
+        k.pcm1=Vec.filled(n,0.0f32)
+    }
+}
+
+@inline(always)
+priv fn opus_silk_prepare(mut w:OpusWork,n:u64) {
+    if w.silk0.len()<n {
+        w.silk0=Vec.filled(n,0i16)
+        w.silk1=Vec.filled(n,0i16)
+    }
+}
+
 /// Decodes a packet into `pcm` (interleaved; needs room for all samples of the packet, `OPUS_MAX_SAMPLES * channels` is enough).
 /// Returns the number of samples per channel; `None` means the packet is corrupt or does not fit, and `pcm` is untouched.
 @overflow(wrap)
@@ -233,6 +249,7 @@ pub fn OpusDecoder.conceal(mut d: OpusDecoder, mut k: OpusScratch, samples: u64,
     let n = samples / unit * unit
     if n > OPUS_MAX_SAMPLES*d.scale/d.downsample || n * d.channels > pcm.len() { return 0 }
     opus_neural_clear(mut d)
+    opus_pcm_prepare(mut k,n)
     opus_conceal(mut d, mut k.work, mut k.pcm0, mut k.pcm1, n*d.downsample/d.scale)
     d.range = 0
     if n != 0 { d.last_duration = n }
@@ -246,6 +263,7 @@ pub fn OpusDecoder.conceal_float(mut d: OpusDecoder, mut k: OpusScratch, samples
     let n = samples / unit * unit
     if n > OPUS_MAX_SAMPLES*d.scale/d.downsample || n * d.channels > pcm.len() { return 0 }
     opus_neural_clear(mut d)
+    opus_pcm_prepare(mut k,n)
     opus_conceal(mut d, mut k.work, mut k.pcm0, mut k.pcm1, n*d.downsample/d.scale)
     d.range = 0
     if n != 0 { d.last_duration = n }
@@ -279,6 +297,7 @@ pub fn OpusDecoder.decode_fec_float(mut d: OpusDecoder, mut k: OpusScratch, pack
 priv fn opus_run_fec(mut d: OpusDecoder, mut k: OpusScratch, packet: [u8], samples: u64) -> bool {
     if samples == 0 || samples > OPUS_MAX_SAMPLES*d.scale/d.downsample || samples % (120*d.scale/d.downsample) != 0 { return false }
     opus_neural_clear(mut d)
+    opus_pcm_prepare(mut k,samples)
     let n = samples*d.downsample/d.scale
     if packet.len() == 0 {
         opus_conceal(mut d, mut k.work, mut k.pcm0[..samples], mut k.pcm1[..samples], n)
@@ -292,6 +311,7 @@ priv fn opus_run_fec(mut d: OpusDecoder, mut k: OpusScratch, packet: [u8], sampl
 
 @overflow(wrap)
 priv fn opus_run_fec_packet(mut d: OpusDecoder, mut k: OpusScratch, packet: [u8], p: OpusPacket, samples: u64) -> bool {
+    opus_pcm_prepare(mut k,samples)
     let n = samples*d.downsample/d.scale
     if n < p.frame || p.mode == .Celt || d.packet_mode == .Celt {
         opus_conceal(mut d, mut k.work, mut k.pcm0[..samples], mut k.pcm1[..samples], n)
@@ -324,6 +344,7 @@ pub fn OpusDecoder.final_range(d: OpusDecoder) -> u32 { d.range }
 /// Decodes the packet into the two planar scratch buffers.
 @overflow(wrap)
 priv fn opus_run_packet(mut d: OpusDecoder, mut k: OpusScratch, packet: [u8], p: OpusPacket, clip: bool) -> bool {
+    opus_pcm_prepare(mut k,p.count*p.frame*d.scale/d.downsample)
     opus_neural_clear(mut d)
     d.stream_channels = p.channels
     d.packet_mode = p.mode
@@ -373,8 +394,11 @@ priv fn opus_celt96_frame(mut s:OpusCelt96,mut k:CeltDynamicScratch,mut r:OpusRa
 
 @overflow(wrap)
 priv fn opus_celt_frame(mut d:OpusDecoder,mut w:OpusWork,mut r:OpusRange,bytes:u64,mut out0:[f32],mut out1:[f32],n:u64,chans:u64,start:u64,end:u64,payload:[u8]) -> bool {
-    if d.scale==1 {return d.celt.frame_ext(mut w.celt,mut r,bytes,mut out0,mut out1,n,chans,start,end,payload)}
-    if w.celt96.is_empty() {w.celt96.push(CeltDynamicScratch {})}
+    if d.scale==1 {
+        if w.celt.is_empty() {w.celt=Vec.with_capacity<CeltScratch>(1);w.celt.push(CeltScratch {})}
+        return d.celt.frame_ext(mut w.celt[0],mut r,bytes,mut out0,mut out1,n,chans,start,end,payload)
+    }
+    if w.celt96.is_empty() {w.celt96=Vec.with_capacity<CeltDynamicScratch>(1);w.celt96.push(CeltDynamicScratch {})}
     opus_celt96_frame(mut d.celt96[0],mut w.celt96[0],mut r,bytes,mut out0,mut out1,n,chans,start,end,payload)
 }
 
@@ -482,6 +506,7 @@ priv fn opus_continue(mut d: OpusDecoder, mut w: OpusWork, mut out0: [f32], mut 
 priv fn opus_silk(mut d: OpusDecoder, mut w: OpusWork, mut r: OpusRange, p: OpusPacket, n: u64, fec: bool) {
     if d.prev_mode == .Celt { d.silk.reset() }
     d.silk.bwe_silk=p.mode==.Silk
+    opus_silk_prepare(mut w,std.num.max(n*d.scale/d.downsample,d.rate/50))
     let done: u64 = 0
     while done < n*d.scale/d.downsample {
         done += d.silk.frame(
@@ -541,6 +566,7 @@ priv fn opus_conceal_step(mut d: OpusDecoder, mut w: OpusWork, mode: OpusMode, m
         let none: [u8] = []
         let r = OpusRange.new(none)
         let ms: u64 = if n > 480 { 20 } else { 10 }
+        opus_silk_prepare(mut w,d.rate/50)
         d.silk.frame(mut r, mut w.silk0, mut w.silk1, .Lost, d.silk.channels, d.silk.ch[0].fs_khz, ms)
         opus_add_silk(w.silk0, mut out0)
         if d.channels == 2 { opus_add_silk(w.silk1, mut out1) }

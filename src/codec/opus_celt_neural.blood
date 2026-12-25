@@ -157,6 +157,7 @@ priv fn opus_run_dred(mut d:OpusDecoder,mut k:OpusScratch,f:DredFeatures,offset:
     if d.scale==2 {return false}
     if n==0||n>OPUS_MAX_SAMPLES/d.downsample||n%(120/d.downsample)!=0||offset<0||offset>d.rate.to_i32()*10 {return false}
     if !opus_dred_queue(mut d,f,offset,n) {return false}
+    opus_pcm_prepare(mut k,n)
     opus_conceal(mut d,mut k.work,mut k.pcm0[..n],mut k.pcm1[..n],n*d.downsample)
     d.range=0
     d.last_duration=n

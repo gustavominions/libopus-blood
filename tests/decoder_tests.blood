@@ -342,6 +342,7 @@ test "stereo pcm conversion matches scalar rounding" {
     let d=match OpusDecoder.new_rate(48000,2) {.Some(v)=>v,_=>{assert false;return}}
     let k=OpusScratch.new()
     let out=[0i16;42]
+    opus_pcm_prepare(mut k,21)
     for i in 0..21u64 {
         k.pcm0[i]=((i.to_i32()-12)*7919).to_f32()/32768.0
         k.pcm1[i]=((i.to_i32()-9)*-317).to_f32()/32768.0
@@ -372,4 +373,35 @@ test "stereo deemphasis preserves independent channel state" {
         assert s.preemph[0].to_bits()==m0.to_bits()&&s.preemph[1].to_bits()==m1.to_bits()
         for i in 0..n {assert a[i].to_bits()==ra[i].to_bits()&&b[i].to_bits()==rb[i].to_bits()}
     }
+}
+
+test "decoder scratch grows with decoded duration and reuses storage" {
+    let a=OpusDecoder.new(2)
+    let b=OpusDecoder.new(2)
+    let k=OpusScratch.new()
+    let e=match OpusEncoder.new(48000,2,.CeltOnly) {.Some(v)=>v,_=>{assert false;return}}
+    let ek=OpusEncScratch.new()
+    let pcm=Vec.filled(11520,0i16)
+    let p=[0u8;7664]
+    let x=Vec.filled(11520,0i16)
+    let y=Vec.filled(11520,0i16)
+    let seed:u32=0x393afc17
+    for i in 0..pcm.len() {seed=celt_rand(seed);pcm[i]=seed.to_i16()>>3}
+    assert k.pcm0.is_empty()&&k.pcm1.is_empty()&&k.work.silk0.is_empty()&&k.work.celt.is_empty()
+    for n in [120u64,960,2880,5760,240,960] {
+        let other=OpusScratch.new()
+        let m=match e.encode(mut ek,pcm[..2*n],mut p) {.Some(v)=>v,_=>{assert false;return}}
+        assert a.decode(mut k,p[..m],mut x[..2*n])==.Some(n)
+        assert b.decode(mut other,p[..m],mut y[..2*n])==.Some(n)
+        assert a.final_range()==b.final_range()
+        for i in 0..2*n {assert x[i]==y[i]}
+    }
+    assert k.pcm0.len()==5760&&k.pcm1.len()==5760&&k.work.silk0.is_empty()&&k.work.celt.len()==1&&k.work.celt.cap()==1
+    for n in [120u64,960] {
+        let other=OpusScratch.new()
+        assert a.conceal(mut k,n,mut x[..2*n])==n
+        assert b.conceal(mut other,n,mut y[..2*n])==n
+        for i in 0..2*n {assert x[i]==y[i]}
+    }
+    assert k.pcm0.len()==5760&&k.pcm1.len()==5760
 }
