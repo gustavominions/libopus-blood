@@ -230,20 +230,15 @@ priv fn enc_comb_mode(mut y: [f32],x: [f32],a0: CeltComb,b0: CeltComb,window: [f
     if a.gain==0.0 && b.gain==0.0 { opus_copy(mut y,x[history..history+y.len()]); return }
     for i in 0..offset {
         let p=history+i
-        y[i]=if cancel { x[p] } else { x[p]+enc_comb_tap(x,p,a,scale) }
+        y[i]=if cancel { x[p] } else { celt_comb_add(x,p,x[p],a,1.0,scale) }
     }
     let fade=if a.gain==b.gain && a.period==b.period && a.tapset==b.tapset { 0 } else { window.len() }
     for i in 0..fade {
         let p=history+offset+i
         let w=window[i]*window[i]
-        y[offset+i]=x[p]+(1.0-w)*enc_comb_tap(x,p,a,scale)+w*enc_comb_tap(x,p,b,scale)
+        y[offset+i]=celt_comb_add(x,p,celt_comb_add(x,p,x[p],a,1.0-w,scale),b,w,scale)
     }
-    for i in offset+fade..y.len() { let p=history+i; y[i]=x[p]+enc_comb_tap(x,p,b,scale) }
-}
-
-@inline
-priv fn enc_comb_tap(x:[f32],at:u64,p:CeltComb,scale:u64) -> f32 {
-    if scale==2 {celt_comb_qext_tap(x,at,p)} else {celt_tap_mode(x,at,p)}
+    for i in offset+fade..y.len() { let p=history+i; y[i]=celt_comb_add(x,p,x[p],b,1.0,scale) }
 }
 
 /// The comb filter with the sign turned: `x` starts [[opus.ENC_PAST]] samples before `y`, the first 120 samples fade from `a` to `b`.
@@ -269,7 +264,9 @@ priv fn enc_comb(mut y: [f32], x: [f32], a: CeltComb, b: CeltComb) {
             let w = std.simd.f32x8.load_slice(CELT_WINDOW120, i)
             let f = w * w
             let from = ENC_PAST + i
-            let v = std.simd.f32x8.load_slice(x, from) + (one - f) * celt_taps(x, from - ta, h0, h1, h2) + f * celt_taps(x, from - tb, g0, g1, g2)
+            let base=std.simd.f32x8.load_slice(x,from)
+            let old=celt_add_taps(x,from-ta,base,(one-f)*std.simd.f32x8.splat(h0),(one-f)*std.simd.f32x8.splat(h1),(one-f)*std.simd.f32x8.splat(h2))
+            let v=celt_add_taps(x,from-tb,old,f*std.simd.f32x8.splat(g0),f*std.simd.f32x8.splat(g1),f*std.simd.f32x8.splat(g2))
             std.simd.f32x8.store_slice(v, mut y, i)
             i += 8
         }
@@ -280,7 +277,7 @@ priv fn enc_comb(mut y: [f32], x: [f32], a: CeltComb, b: CeltComb) {
     }
     while i < n {
         let from = ENC_PAST + i
-        std.simd.f32x8.store_slice(std.simd.f32x8.load_slice(x, from) + celt_taps(x, from - tb, g0, g1, g2), mut y, i)
+        std.simd.f32x8.store_slice(celt_add_taps(x,from-tb,std.simd.f32x8.load_slice(x,from),std.simd.f32x8.splat(g0),std.simd.f32x8.splat(g1),std.simd.f32x8.splat(g2)), mut y, i)
         i += 8
     }
 }

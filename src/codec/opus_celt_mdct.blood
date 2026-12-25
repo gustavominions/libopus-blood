@@ -69,15 +69,16 @@ priv fn celt_comb(mut x: [f32], at: u64, n: u64, a: CeltComb, b: CeltComb) {
         while i < at + 120 {
             let w = std.simd.f32x8.load_slice(CELT_WINDOW120, i - at)
             let f = w * w
-            let old = celt_taps(x, i - ta, h0, h1, h2)
-            let new = celt_taps(x, i - tb, g0, g1, g2)
-            std.simd.f32x8.store_slice(std.simd.f32x8.load_slice(x, i) + (one - f) * old + f * new, mut x, i)
+            let base=std.simd.f32x8.load_slice(x,i)
+            let old=celt_add_taps(x,i-ta,base,(one-f)*std.simd.f32x8.splat(h0),(one-f)*std.simd.f32x8.splat(h1),(one-f)*std.simd.f32x8.splat(h2))
+            let v=celt_add_taps(x,i-tb,old,f*std.simd.f32x8.splat(g0),f*std.simd.f32x8.splat(g1),f*std.simd.f32x8.splat(g2))
+            std.simd.f32x8.store_slice(v,mut x,i)
             i += 8
         }
     }
     if b.gain == 0.0 { return }
     while i + 8 <= at + n {
-        std.simd.f32x8.store_slice(std.simd.f32x8.load_slice(x, i) + celt_taps(x, i - tb, g0, g1, g2), mut x, i)
+        std.simd.f32x8.store_slice(celt_add_taps(x,i-tb,std.simd.f32x8.load_slice(x,i),std.simd.f32x8.splat(g0),std.simd.f32x8.splat(g1),std.simd.f32x8.splat(g2)), mut x, i)
         i += 8
     }
 }
@@ -85,10 +86,10 @@ priv fn celt_comb(mut x: [f32], at: u64, n: u64, a: CeltComb, b: CeltComb) {
 /// Weighted sum of five taps around `at` for eight samples at once. The period is at least 15, so the output is never read back.
 @inline(always)
 @overflow(wrap)
-priv fn celt_taps(x: [f32], at: u64, g0: f32, g1: f32, g2: f32) -> simd<f32, 8> {
+priv fn celt_add_taps(x:[f32],at:u64,base:simd<f32,8>,g0:simd<f32,8>,g1:simd<f32,8>,g2:simd<f32,8>) -> simd<f32,8> {
     let near = std.simd.f32x8.load_slice(x, at - 1) + std.simd.f32x8.load_slice(x, at + 1)
     let far = std.simd.f32x8.load_slice(x, at - 2) + std.simd.f32x8.load_slice(x, at + 2)
-    std.simd.f32x8.load_slice(x, at) * std.simd.f32x8.splat(g0) + near * std.simd.f32x8.splat(g1) + far * std.simd.f32x8.splat(g2)
+    base+g0*std.simd.f32x8.load_slice(x,at)+g1*near+g2*far
 }
 
 @overflow(wrap)

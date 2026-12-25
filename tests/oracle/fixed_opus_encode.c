@@ -85,6 +85,10 @@ int main(void)
         count++;
     }
     if(st)opus_encoder_destroy(st);
+#ifdef FIXED_POINT
     printf("%d fixed Opus encoder packets, %d mismatch\n",count,fail);
+#else
+    printf("%d float Opus encoder packets, %d mismatch\n",count,fail);
+#endif
     return fail!=0||count==0;
 }

@@ -25,10 +25,5 @@ blood run --release opus.main > "$tmp/values"
 awk 'NR % 2 == 1' "$tmp/values" > "$tmp/fixed_blood"
 awk 'NR % 2 == 0' "$tmp/values" > "$tmp/float_blood"
 cmp "$tmp/fixed_blood" "$tmp/fixed_values"
-awk '
-    NR == FNR {count[FNR]=NF; for(i=1;i<=NF;i++) v[FNR,i]=$i; rows=FNR; next}
-    NF != count[FNR] {exit 1}
-    {for(i=1;i<=NF;i++) {d=$i-v[FNR,i]; if(d<0)d=-d; if(d>0.000002)exit 1}}
-    END {if(FNR!=rows || rows!=128)exit 1}
-' "$tmp/float_values" "$tmp/float_blood"
-printf '%s\n' '128 fixed and 128 float 96k comb configurations match'
+cmp "$tmp/float_blood" "$tmp/float_values"
+printf '%s\n' '128 fixed and 128 float 96k comb configurations match bit exactly'

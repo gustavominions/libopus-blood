@@ -1,5 +1,6 @@
 #include <stdint.h>
 #include <stdio.h>
+#include <string.h>
 #include "opus_custom.h"
 #include "modes.h"
 #include "celt.h"
@@ -24,9 +25,9 @@ int main(void){
   printf("%d %llu\n",t,(unsigned long long)h);
 #else
   comb_filter(x+2048,x+2048,p0,p1,n,g0/32768.f,g1/32768.f,tap0,tap1,m->window,240,0,2);
-  printf("%d",t);
-  for(int i=0;i<n;i++)printf(" %.9g",x[2048+i]);
-  putchar('\n');
+  uint64_t h=UINT64_C(14695981039346656037);
+  for(int i=0;i<n;i++){uint32_t v;memcpy(&v,x+2048+i,4);h=(h^v)*UINT64_C(1099511628211);}
+  printf("%d %llu\n",t,(unsigned long long)h);
 #endif
  }
 }

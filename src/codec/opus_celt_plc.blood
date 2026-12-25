@@ -231,8 +231,9 @@ priv fn plc_repeat(mut s: CeltDecoder, mut w: [f32], c: u64, n: u64, fade: f32,f
         let tmp = [0.0f32; 120]
         let i: u64 = 0
         while i < 120 {
-            let v = celt_taps(s.mem, to + i - t, g * CELT_COMB_GAINS[b], g * CELT_COMB_GAINS[b + 1], g * CELT_COMB_GAINS[b + 2])
-            std.simd.f32x8.store_slice(std.simd.f32x8.load_slice(s.mem, to + i) + v, mut tmp, i)
+            let base=std.simd.f32x8.load_slice(s.mem,to+i)
+            let v=celt_add_taps(s.mem,to+i-t,base,std.simd.f32x8.splat(g*CELT_COMB_GAINS[b]),std.simd.f32x8.splat(g*CELT_COMB_GAINS[b+1]),std.simd.f32x8.splat(g*CELT_COMB_GAINS[b+2]))
+            std.simd.f32x8.store_slice(v,mut tmp,i)
             i += 8
         }
         for i in 0..60u64 {
@@ -258,8 +259,9 @@ priv fn celt_fold(mut s: CeltDecoder, n: u64) {
         let tmp = [0.0f32; 120]
         let i: u64 = 0
         while i < 120 {
-            let v = celt_taps(s.mem, at + i - t, g * CELT_COMB_GAINS[b], g * CELT_COMB_GAINS[b + 1], g * CELT_COMB_GAINS[b + 2])
-            std.simd.f32x8.store_slice(std.simd.f32x8.load_slice(s.mem, at + i) + v, mut tmp, i)
+            let base=std.simd.f32x8.load_slice(s.mem,at+i)
+            let v=celt_add_taps(s.mem,at+i-t,base,std.simd.f32x8.splat(g*CELT_COMB_GAINS[b]),std.simd.f32x8.splat(g*CELT_COMB_GAINS[b+1]),std.simd.f32x8.splat(g*CELT_COMB_GAINS[b+2]))
+            std.simd.f32x8.store_slice(v,mut tmp,i)
             i += 8
         }
         for i in 0..60u64 { s.mem[at + i] = CELT_WINDOW120[i] * tmp[119 - i] + CELT_WINDOW120[119 - i] * tmp[i] }
