@@ -72,6 +72,8 @@ priv fn celt_conceal(mut s: CeltDecoder, mut k: CeltScratch, n: u64, lm: u64, st
         }
         s.rng = seed
         celt_synthesis(mut s, mut k, n, lm, s.chans, start, end, false, false)
+        if s.comb.period < 15 { s.comb.period = 15 }
+        if s.comb_old.period < 15 { s.comb_old.period = 15 }
         for c in 0..s.chans {
             let at = c * CELT_MEM + CELT_HISTORY - n
             celt_comb(mut s.mem, at, 120, s.comb_old, s.comb)

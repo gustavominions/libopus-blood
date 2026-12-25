@@ -200,3 +200,30 @@ test "opus multistream recovery preserves mapping and reset" {
     assert decoder.decode_float(packet, mut fp) is .Some(160)
     assert decoder.final_range() == range
 }
+
+test "opus 24 bit conversion rounds and preserves headroom" {
+    assert opus_to_i24(1.0) == 8388608
+    assert opus_to_i24(-1.0) == -8388608
+    assert opus_to_i24(2.0) == 16777216
+    assert opus_to_i24(-3.0) == -16777216
+    assert opus_to_i24(0.5 / 8388608.0) == 0
+    assert opus_to_i24(1.5 / 8388608.0) == 2
+    assert opus_to_i24(-1.5 / 8388608.0) == -2
+}
+
+test "opus 24 bit concealment and controls survive reset" {
+    let decoder = OpusDecoder.new(2)
+    let scratch = OpusScratch.new()
+    let pcm = [0i32; 1920]
+    assert decoder.set_gain(1536)
+    assert decoder.set_complexity(8)
+    decoder.set_phase_inversion_disabled(true)
+    assert decoder.conceal24(mut scratch, 960, mut pcm) == 960
+    assert decoder.last_packet_duration() == 960
+    for sample in pcm { assert sample == 0 }
+    decoder.reset()
+    assert decoder.gain() == 1536
+    assert decoder.complexity() == 8
+    assert decoder.phase_inversion_disabled()
+    assert decoder.last_packet_duration() == 0
+}

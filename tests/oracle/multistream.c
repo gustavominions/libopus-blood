@@ -39,9 +39,9 @@ static void emit_case(int rate, int ms, int fec)
     check(opus_multistream_encoder_ctl(enc, OPUS_SET_VBR(0)));
     check(opus_multistream_encoder_ctl(enc, OPUS_SET_BITRATE(112000)));
 
-    unsigned char packets[7][4096];
-    int lengths[7];
-    for (int f = 0; f < 7; f++) {
+    unsigned char packets[8][4096];
+    int lengths[8];
+    for (int f = 0; f < 8; f++) {
         opus_int16 input[2880];
         for (int i = 0; i < frame*3; i++) {
             int x = (int)(next(&seed)&65535)-32768;
@@ -66,15 +66,21 @@ static void emit_case(int rate, int ms, int fec)
     printf("test \"upstream multistream %dHz %dms fec%d\" {\n", rate, ms, fec);
     printf("    let decoder = match OpusMultiDecoder.new_rate(%d, 5, 2, 1, [2u8,0,1,0,255]) { .Some(d) => d, .None => { assert false; return } }\n", rate);
     printf("    let pcm = [0i16; %d]\n    let fp = [0.0f32; %d]\n", samples*10, samples*10);
-    const int order[] = {0, 3, 3, -1, -1, 6};
-    for (int i = 0; i < 6; i++) {
+    printf("    let pcm24 = [0i32; %d]\n", samples*5);
+    const int order[] = {0, 3, 3, -1, -1, 6, 7};
+    for (int i = 0; i < 7; i++) {
         int size = i == 1 ? 2*samples : samples;
         int at = order[i];
         opus_int16 output[5760*5];
         float float_output[5760*5];
+        opus_int32 output24[5760*5];
         int n;
         opus_uint32 range;
-        if (i == 5)
+        if (i == 6) {
+            check(opus_multistream_decoder_ctl(dec, OPUS_SET_GAIN(-1536)));
+            puts("    assert decoder.set_gain(-1536)");
+            n = opus_multistream_decode24(dec, packets[at], lengths[at], output24, size, 0);
+        } else if (i == 5)
             n = opus_multistream_decode_float(dec, packets[at], lengths[at], float_output, size, 0);
         else
             n = opus_multistream_decode(dec, at < 0 ? NULL : packets[at], at < 0 ? 0 : lengths[at], output, size, i == 1);
@@ -89,12 +95,22 @@ static void emit_case(int rate, int ms, int fec)
             printf("    assert decoder.decode_fec(packet%d, %d, mut pcm) is .Some(%d)\n", i, size, size);
         else if (at < 0)
             printf("    assert decoder.conceal(%d, mut pcm) == %d\n", size, size);
+        else if (i == 6)
+            printf("    assert decoder.decode24(packet%d, mut pcm24) is .Some(%d)\n", i, size);
         else if (i == 5)
             printf("    assert decoder.decode_float(packet%d, mut fp) is .Some(%d)\n", i, size);
         else
             printf("    assert decoder.decode(packet%d, mut pcm) is .Some(%d)\n", i, size);
         printf("    assert decoder.final_range() == %u\n", range);
-        if (i == 5) {
+        printf("    assert decoder.last_packet_duration() == %d\n", size);
+        if (i == 6) {
+            puts("    assert decoder.gain() == -1536");
+            printf("    let expected%d = [%di32", i, output24[0]);
+            for (int j = 1; j < size*5; j++) printf(",%d", output24[j]);
+            printf("]\n    let worst%d: i32 = 0\n", i);
+            printf("    for j in 0..%d { let diff = (pcm24[j] - expected%d[j]).abs(); if diff > worst%d { worst%d = diff } }\n", size*5, i, i, i);
+            printf("    assert worst%d <= 512\n", i);
+        } else if (i == 5) {
             printf("    let expected%d = [%.9ff32", i, float_output[0]);
             for (int j = 1; j < size*5; j++) printf(",%.9f", float_output[j]);
             printf("]\n    let worst%d: f32 = 0.0\n", i);

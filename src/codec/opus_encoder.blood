@@ -214,6 +214,12 @@ pub fn OpusEncoder.encode_float(mut e: OpusEncoder, mut k: OpusEncScratch, pcm: 
     enc_packet(mut e, mut k, n, mut out)
 }
 
+pub fn OpusEncoder.encode24(mut e: OpusEncoder, mut k: OpusEncScratch, pcm: [i32], mut out: [u8]) -> Option<u64> {
+    let n = enc_frame_size(e, pcm.len(), out.len())?
+    for i in 0..pcm.len() { k.input[i] = pcm[i].to_f32() * (1.0 / 8388608.0) }
+    enc_packet(mut e, mut k, n, mut out)
+}
+
 priv fn enc_frame_size(e: OpusEncoder, samples: u64, capacity: u64) -> Option<u64> {
     if samples > 11520 || samples % e.channels != 0 || capacity == 0 { return .None }
     let n = samples / e.channels

@@ -8,6 +8,7 @@ priv const CELT_HISTORY: u64 = 2048
 struct CeltDecoder {
     chans: u64
     downsample: u64 = 1
+    no_inversion: bool = false
     mem: Vec<f32>
     rng: u32 = 0
     /// Consecutive loss, in 2.5 ms blocks.
@@ -38,7 +39,7 @@ priv struct CeltScratch {
     pitch: [f32; 1024] = [0.0; 1024]
 }
 
-pub fn CeltDecoder.new(chans: u64) -> CeltDecoder { CeltDecoder { chans, mem: Vec.filled(chans * CELT_MEM, 0.0f32) } }
+pub fn CeltDecoder.new(chans: u64) -> CeltDecoder { CeltDecoder { chans, no_inversion: chans == 1, mem: Vec.filled(chans * CELT_MEM, 0.0f32) } }
 
 pub fn CeltDecoder.reset(mut s: CeltDecoder) {
     s.mem.items.fill(0.0)
@@ -130,7 +131,7 @@ pub fn CeltDecoder.frame(
     let a = celt_allocate(mut r, start, end, offsets, cap, trim, bits, chans, lm)
     celt_fine_energy(mut r, mut s.energy, start, end, a.fine, chans)
 
-    let band = CeltBand { intensity: a.intensity, spread, seed: s.rng, no_inversion: s.chans == 1 }
+    let band = CeltBand { intensity: a.intensity, spread, seed: s.rng, no_inversion: s.no_inversion }
     let masks = celt_all_bands(mut band, mut r, mut k.w, start, end, chans, a, tf, transient, (total << 3) - anti, lm)
     let refill = anti > 0 && r.bits(1) != 0
     celt_final_energy(mut r, mut s.energy, start, end, a, total - r.tell(), chans)

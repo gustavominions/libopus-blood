@@ -101,6 +101,29 @@ pub fn OpusMultiDecoder.reset(mut d: OpusMultiDecoder) {
     for stream in 0..d.streams { d.decoders[stream].reset() }
 }
 
+pub fn OpusMultiDecoder.sample_rate(d: OpusMultiDecoder) -> u64 { d.decoders[0].sample_rate() }
+pub fn OpusMultiDecoder.bandwidth(d: OpusMultiDecoder) -> OpusBandwidth { d.decoders[0].bandwidth() }
+pub fn OpusMultiDecoder.last_packet_duration(d: OpusMultiDecoder) -> u64 { d.decoders[0].last_packet_duration() }
+pub fn OpusMultiDecoder.gain(d: OpusMultiDecoder) -> i32 { d.decoders[0].gain() }
+pub fn OpusMultiDecoder.complexity(d: OpusMultiDecoder) -> i32 { d.decoders[0].complexity() }
+pub fn OpusMultiDecoder.phase_inversion_disabled(d: OpusMultiDecoder) -> bool { d.decoders[0].phase_inversion_disabled() }
+
+pub fn OpusMultiDecoder.set_gain(mut d: OpusMultiDecoder, gain: i32) -> bool {
+    if gain < -32768 || gain > 32767 { return false }
+    for stream in 0..d.streams { d.decoders[stream].set_gain(gain) }
+    true
+}
+
+pub fn OpusMultiDecoder.set_complexity(mut d: OpusMultiDecoder, complexity: i32) -> bool {
+    if complexity < 0 || complexity > 10 { return false }
+    for stream in 0..d.streams { d.decoders[stream].set_complexity(complexity) }
+    true
+}
+
+pub fn OpusMultiDecoder.set_phase_inversion_disabled(mut d: OpusMultiDecoder, disabled: bool) {
+    for stream in 0..d.streams { d.decoders[stream].set_phase_inversion_disabled(disabled) }
+}
+
 pub fn OpusMultiDecoder.final_range(d: OpusMultiDecoder) -> u32 {
     let range: u32 = 0
     for dec in d.decoders { range ^= dec.final_range() }
@@ -131,6 +154,25 @@ pub fn OpusMultiDecoder.decode_fec_float(mut d: OpusMultiDecoder, packet: [u8], 
     let n = opus_multi_run(mut d, packet, samples, samples, false)?
     opus_multi_write_float(d, n, mut pcm)
     .Some(n)
+}
+
+pub fn OpusMultiDecoder.decode24(mut d: OpusMultiDecoder, packet: [u8], mut pcm: [i32]) -> Option<u64> {
+    let samples = opus_multi_run(mut d, packet, pcm.len() / d.channels, 0, false)?
+    opus_multi_write24(d, samples, mut pcm)
+    .Some(samples)
+}
+
+pub fn OpusMultiDecoder.decode_fec24(mut d: OpusMultiDecoder, packet: [u8], samples: u64, mut pcm: [i32]) -> Option<u64> {
+    if samples == 0 || samples > pcm.len() / d.channels { return .None }
+    let n = opus_multi_run(mut d, packet, samples, samples, false)?
+    opus_multi_write24(d, n, mut pcm)
+    .Some(n)
+}
+
+pub fn OpusMultiDecoder.conceal24(mut d: OpusMultiDecoder, samples: u64, mut pcm: [i32]) -> u64 {
+    let unit = 120 / d.downsample
+    let n = samples / unit * unit
+    match d.decode_fec24([], n, mut pcm) { .Some(n) => n, .None => 0 }
 }
 
 pub fn OpusMultiDecoder.conceal(mut d: OpusMultiDecoder, samples: u64, mut pcm: [i16]) -> u64 {
@@ -207,6 +249,14 @@ priv fn opus_multi_write_float(d: OpusMultiDecoder, samples: u64, mut pcm: [f32]
     for channel in 0..d.channels {
         let map = d.mapping[channel].to_u64()
         for i in 0..samples { pcm[i * d.channels + channel] = opus_multi_sample(d, map, i) }
+    }
+}
+
+@overflow(wrap)
+priv fn opus_multi_write24(d: OpusMultiDecoder, samples: u64, mut pcm: [i32]) {
+    for channel in 0..d.channels {
+        let map = d.mapping[channel].to_u64()
+        for i in 0..samples { pcm[i * d.channels + channel] = opus_to_i24(opus_multi_sample(d, map, i)) }
     }
 }
 

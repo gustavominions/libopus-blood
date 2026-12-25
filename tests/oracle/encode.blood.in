@@ -15,10 +15,16 @@ pub fn main() -> u8 needs { std.sys.Stdio } fails { std.sys.IoError } {
                         enc.config.complexity = 5
                         enc.config.bitrate = if app == .Voip { 20000 * channels.to_i32() } else { 96000 * channels.to_i32() }
                         let pcm = Vec.filled(n * channels, 0i16)
+                        let pcm24 = Vec.filled(n * channels, 0i32)
                         let packet = Vec.filled(OPUS_MAX_PACKET, 0u8)
                         for frame in 0..2 {
                             for i in 0..pcm.len() { pcm[i] = (((i + frame * pcm.len()) * 26729 % 65536).to_i32() - 32768).to_i16() / 4 }
-                            let result = enc.encode(mut k, pcm, mut packet)
+                            let result = if frame == 0 {
+                                enc.encode(mut k, pcm, mut packet)
+                            } else {
+                                for i in 0..pcm24.len() { pcm24[i] = pcm[i].to_i32() * 256 + ((i * 37) % 256).to_i32() }
+                                enc.encode24(mut k, pcm24, mut packet)
+                            }
                             if result is .Some(size) {
                                 let b = std.bytes.Bytes.with_capacity(size * 2)
                                 for byte in packet[..size] { b.push_hex(byte.to_u64(), 2, .Lower) }

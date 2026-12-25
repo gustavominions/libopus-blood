@@ -12,6 +12,12 @@ pub struct OpusDecoder {
     downsample: u64
     silk: SilkDecoder
     celt: CeltDecoder
+    decode_gain: i32 = 0
+    gain_scale: f32 = 1.0
+    complexity: i32 = 0
+    silk_pitch: i32 = 0
+    last_duration: u64 = 0
+    bandwidth: OpusBandwidth = .Auto
     frame_size: u64 = 120
     packet_mode: OpusMode = .None
     prev_mode: OpusMode = .None
@@ -64,7 +70,44 @@ priv fn opus_decoder_new(rate: u64, channels: u64) -> OpusDecoder {
 }
 
 pub fn OpusDecoder.reset(mut d: OpusDecoder) {
+    let gain = d.decode_gain
+    let scale = d.gain_scale
+    let complexity = d.complexity
+    let inversion = d.celt.no_inversion
+    let pitch = d.silk_pitch
     d = opus_decoder_new(d.rate, d.channels)
+    d.decode_gain = gain
+    d.gain_scale = scale
+    d.complexity = complexity
+    d.celt.no_inversion = inversion
+    d.silk_pitch = pitch
+}
+
+pub fn OpusDecoder.sample_rate(d: OpusDecoder) -> u64 { d.rate }
+pub fn OpusDecoder.bandwidth(d: OpusDecoder) -> OpusBandwidth { d.bandwidth }
+pub fn OpusDecoder.last_packet_duration(d: OpusDecoder) -> u64 { d.last_duration }
+pub fn OpusDecoder.gain(d: OpusDecoder) -> i32 { d.decode_gain }
+pub fn OpusDecoder.complexity(d: OpusDecoder) -> i32 { d.complexity }
+pub fn OpusDecoder.phase_inversion_disabled(d: OpusDecoder) -> bool { d.celt.no_inversion }
+pub fn OpusDecoder.pitch(d: OpusDecoder) -> i32 {
+    if d.prev_mode == .Celt { d.celt.comb.period.to_i32() } else { d.silk_pitch }
+}
+
+pub fn OpusDecoder.set_gain(mut d: OpusDecoder, gain: i32) -> bool {
+    if gain < -32768 || gain > 32767 { return false }
+    d.decode_gain = gain
+    d.gain_scale = (gain.to_f32() * 0.000648814081).exp2()
+    true
+}
+
+pub fn OpusDecoder.set_complexity(mut d: OpusDecoder, complexity: i32) -> bool {
+    if complexity < 0 || complexity > 10 { return false }
+    d.complexity = complexity
+    true
+}
+
+pub fn OpusDecoder.set_phase_inversion_disabled(mut d: OpusDecoder, disabled: bool) {
+    d.celt.no_inversion = disabled
 }
 
 /// Scratch memory for any number of decoders on one thread of execution.
@@ -97,6 +140,26 @@ pub fn OpusDecoder.decode_float(mut d: OpusDecoder, mut k: OpusScratch, packet: 
     .Some(n)
 }
 
+pub fn OpusDecoder.decode24(mut d: OpusDecoder, mut k: OpusScratch, packet: [u8], mut pcm: [i32]) -> Option<u64> {
+    let p = opus_parse_packet(packet)?
+    let n = p.count * p.frame / d.downsample
+    if n > pcm.len() / d.channels || !opus_run_packet(mut d, mut k, packet, p, false) { return .None }
+    opus_write_pcm24(d, k, n, mut pcm)
+    .Some(n)
+}
+
+pub fn OpusDecoder.decode_fec24(mut d: OpusDecoder, mut k: OpusScratch, packet: [u8], samples: u64, mut pcm: [i32]) -> Option<u64> {
+    if samples > pcm.len() / d.channels || !opus_run_fec(mut d, mut k, packet, samples) { return .None }
+    opus_write_pcm24(d, k, samples, mut pcm)
+    .Some(samples)
+}
+
+pub fn OpusDecoder.conceal24(mut d: OpusDecoder, mut k: OpusScratch, samples: u64, mut pcm: [i32]) -> u64 {
+    let unit = 120 / d.downsample
+    let n = samples / unit * unit
+    match d.decode_fec24(mut k, [], n, mut pcm) { .Some(n) => n, .None => 0 }
+}
+
 /// Conceals a loss: continues the audio for `samples` samples, a multiple of 2.5 ms, at most 120 ms. Returns the count written.
 @overflow(wrap)
 pub fn OpusDecoder.conceal(mut d: OpusDecoder, mut k: OpusScratch, samples: u64, mut pcm: [i16]) -> u64 {
@@ -105,6 +168,7 @@ pub fn OpusDecoder.conceal(mut d: OpusDecoder, mut k: OpusScratch, samples: u64,
     if n > OPUS_MAX_SAMPLES / d.downsample || n * d.channels > pcm.len() { return 0 }
     opus_conceal(mut d, mut k.work, mut k.pcm0, mut k.pcm1, n * d.downsample)
     d.range = 0
+    if n != 0 { d.last_duration = n }
     opus_write_pcm(d, k, n, mut pcm)
     n
 }
@@ -116,6 +180,7 @@ pub fn OpusDecoder.conceal_float(mut d: OpusDecoder, mut k: OpusScratch, samples
     if n > OPUS_MAX_SAMPLES / d.downsample || n * d.channels > pcm.len() { return 0 }
     opus_conceal(mut d, mut k.work, mut k.pcm0, mut k.pcm1, n * d.downsample)
     d.range = 0
+    if n != 0 { d.last_duration = n }
     for i in 0..n {
         if d.channels == 1 {
             pcm[i] = k.pcm0[i]
@@ -149,6 +214,7 @@ priv fn opus_run_fec(mut d: OpusDecoder, mut k: OpusScratch, packet: [u8], sampl
     if packet.len() == 0 {
         opus_conceal(mut d, mut k.work, mut k.pcm0[..samples], mut k.pcm1[..samples], n)
         d.range = 0
+        d.last_duration = samples
         return true
     }
     let p = match opus_parse_packet(packet) { .Some(p) => p, .None => return false }
@@ -161,21 +227,26 @@ priv fn opus_run_fec_packet(mut d: OpusDecoder, mut k: OpusScratch, packet: [u8]
     if n < p.frame || p.mode == .Celt || d.packet_mode == .Celt {
         opus_conceal(mut d, mut k.work, mut k.pcm0[..samples], mut k.pcm1[..samples], n)
         d.range = 0
+        d.last_duration = samples
         return true
     }
     let prefix = n - p.frame
     let at = prefix / d.downsample
     if prefix > 0 { opus_conceal(mut d, mut k.work, mut k.pcm0[..at], mut k.pcm1[..at], prefix) }
     d.packet_mode = p.mode
+    d.bandwidth = opus_decoder_bandwidth(packet[0])
     d.frame_size = p.frame
     d.stream_channels = p.channels
     let end = p.offset + p.size[0].to_u64()
     if end - p.offset <= 1 {
         opus_conceal(mut d, mut k.work, mut k.pcm0[at..samples], mut k.pcm1[at..samples], p.frame)
         d.range = 0
+        d.last_duration = samples
         return true
     }
-    opus_frame(mut d, mut k.work, packet[p.offset..end], p, mut k.pcm0[at..samples], mut k.pcm1[at..samples], true)
+    let good = opus_frame(mut d, mut k.work, packet[p.offset..end], p, mut k.pcm0[at..samples], mut k.pcm1[at..samples], true)
+    if good { d.last_duration = samples }
+    good
 }
 
 /// Range decoder state after the last packet, for checking against opus_demo `.bit` files.
@@ -186,6 +257,7 @@ pub fn OpusDecoder.final_range(d: OpusDecoder) -> u32 { d.range }
 priv fn opus_run_packet(mut d: OpusDecoder, mut k: OpusScratch, packet: [u8], p: OpusPacket, clip: bool) -> bool {
     d.stream_channels = p.channels
     d.packet_mode = p.mode
+    d.bandwidth = opus_decoder_bandwidth(packet[0])
     d.frame_size = p.frame
     let at = p.offset
     for i in 0..p.count {
@@ -201,7 +273,8 @@ priv fn opus_run_packet(mut d: OpusDecoder, mut k: OpusScratch, packet: [u8], p:
         }
         at = end
     }
-    if clip { opus_clip(mut d, mut k, p.count * p.frame / d.downsample) } else { d.clip = [0.0; 2] }
+    d.last_duration = p.count * p.frame / d.downsample
+    if clip { opus_clip(mut d, mut k, d.last_duration) } else { d.clip = [0.0; 2] }
     true
 }
 
@@ -280,6 +353,7 @@ priv fn opus_frame(mut d: OpusDecoder, mut w: OpusWork, data: [u8], p: OpusPacke
             opus_fade(w.old1, mut out1, d.downsample)
         }
     }
+    opus_apply_gain(d, mut out0, mut out1)
     d.range = if end <= 1 { 0 } else if fec && p.mode == .Hybrid { d.celt.rng } else { r.rng ^ extra }
     d.prev_mode = p.mode
     d.prev_redundancy = redundancy && !celt_to_silk
@@ -304,6 +378,7 @@ priv fn opus_silk(mut d: OpusDecoder, mut w: OpusWork, mut r: OpusRange, p: Opus
             mut r, mut w.silk0[done..], mut w.silk1[done..], if fec { if done == 0 { .FecFirst } else { .FecNext } } else if done == 0 { .First } else { .Next }, d.stream_channels, p.silk_khz, n / 48,
         )
     }
+    d.silk_pitch = opus_silk_pitch(d.silk)
 }
 
 /// A 5 ms CELT frame into `w.red0` and `w.red1`; returns its range decoder state.
@@ -350,6 +425,8 @@ priv fn opus_conceal_step(mut d: OpusDecoder, mut w: OpusWork, mode: OpusMode, m
         opus_add_silk(w.silk0, mut out0)
         if d.channels == 2 { opus_add_silk(w.silk1, mut out1) }
     }
+    if mode != .Celt { d.silk_pitch = opus_silk_pitch(d.silk) }
+    opus_apply_gain(d, mut out0, mut out1)
     d.prev_mode = mode
     d.prev_redundancy = false
 }
@@ -468,5 +545,44 @@ priv fn opus_write_pcm(d: OpusDecoder, k: OpusScratch, n: u64, mut pcm: [i16]) {
     for i in 0..n {
         pcm[2 * i] = opus_to_i16(k.pcm0[i]).to_i16()
         pcm[2 * i + 1] = opus_to_i16(k.pcm1[i]).to_i16()
+    }
+}
+
+priv fn opus_decoder_bandwidth(toc: u8) -> OpusBandwidth {
+    match opus.packet.bandwidth(toc) {
+        .Narrowband => .Narrow
+        .Mediumband => .Medium
+        .Wideband => .Wide
+        .SuperWideband => .SuperWide
+        .Fullband => .Full
+    }
+}
+
+priv fn opus_silk_pitch(s: SilkDecoder) -> i32 {
+    let c = s.ch[0]
+    if c.prev_signal == SILK_VOICED && c.fs_khz != 0 { c.lag_prev * (48 / c.fs_khz) } else { 0 }
+}
+
+priv fn opus_apply_gain(d: OpusDecoder, mut out0: [f32], mut out1: [f32]) {
+    if d.decode_gain == 0 { return }
+    celt_scale(mut out0, d.gain_scale)
+    if d.channels == 2 { celt_scale(mut out1, d.gain_scale) }
+}
+
+@inline(always)
+@overflow(wrap)
+priv fn opus_to_i24(x: f32) -> i32 {
+    let v = std.f32.max(-16777216.0, std.f32.min(16777216.0, x * 8388608.0))
+    let floor = v.floor()
+    let i = floor.to_i32()
+    let frac = v - floor
+    i + if frac > 0.5 || (frac == 0.5 && (i & 1) != 0) { 1 } else { 0 }
+}
+
+@overflow(wrap)
+priv fn opus_write_pcm24(d: OpusDecoder, k: OpusScratch, n: u64, mut pcm: [i32]) {
+    for i in 0..n {
+        pcm[i * d.channels] = opus_to_i24(k.pcm0[i])
+        if d.channels == 2 { pcm[2 * i + 1] = opus_to_i24(k.pcm1[i]) }
     }
 }
