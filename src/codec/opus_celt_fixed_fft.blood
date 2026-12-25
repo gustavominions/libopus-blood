@@ -15,7 +15,7 @@ priv struct CeltFixedFft {
     levels: u64 = 0
     radix: [u64;10] = [0;10]
     remaining: [u64;10] = [0;10]
-    reverse: [u64;1024] = [0;1024]
+    reverse: [u16;1024] = [0;1024]
     twiddle: Vec<CeltFixedComplex>
     scale: i32
     scale_shift: i32
@@ -103,7 +103,7 @@ priv fn celt_fixed_fft_new_mode(n: u64,base: u64,standard: bool,qext:bool) -> Op
             index+=(v%f.radix[j])*f.remaining[j]
             v/=f.radix[j]
         }
-        f.reverse[i]=index
+        f.reverse[i]=index.to_u16()
     }
     for i in 0..base {
         if qext {
@@ -253,7 +253,7 @@ priv fn celt_fixed_fft_impl(f: CeltFixedFft,mut x: [CeltFixedComplex],downshift:
 priv fn celt_fixed_fft(f: CeltFixedFft,input: [CeltFixedComplex],mut out: [CeltFixedComplex],inverse: bool) {
     for i in 0..f.n {
         let v=input[i]
-        out[f.reverse[i]]=if inverse { CeltFixedComplex { r:v.r,i:-v.i } } else if f.qext {celt_ff_scale(v,f.scale,true)} else { celt_ff_scale16(v,f.scale) }
+        out[f.reverse[i].to_u64()]=if inverse { CeltFixedComplex { r:v.r,i:-v.i } } else if f.qext {celt_ff_scale(v,f.scale,true)} else { celt_ff_scale16(v,f.scale) }
     }
     celt_fixed_fft_impl(f,mut out[..f.n],if inverse { 0 } else { f.scale_shift-1 })
     if inverse { for i in 0..f.n { out[i].i = -out[i].i } }

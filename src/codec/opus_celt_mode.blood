@@ -154,6 +154,20 @@ priv fn celt_mode_cache(mut mode: CeltMode) {
 priv fn celt_mode_new(rate: u64, frame: u64) -> Option<CeltMode> {
     let size=frame
     if rate==48000 && (frame==120 || frame==240 || frame==480 || frame==960) { size=960 }
+    if rate==48000&&size==960 {
+        return .Some(CeltMode {
+            rate, max_lm:3, short:120, overlap:120, effective:21,
+            bands:CELT_EBAND5MS.to_vec(), allocation:CELT_BAND_ALLOCATION.to_vec(),
+            logn:CELT_LOGN400.to_vec(), window:CELT_WINDOW120.to_vec(),
+            preemph:[0.8500061035,0.0,1.0,1.0],
+            cache_index:CELT_CACHE_INDEX50.to_vec(),cache_bits:CELT_CACHE_BITS50.to_vec(),cache_caps:CELT_CACHE_CAPS50.to_vec()
+        })
+    }
+    celt_mode_new_dynamic(rate,size)
+}
+
+@overflow(wrap)
+priv fn celt_mode_new_dynamic(rate:u64,size:u64)->Option<CeltMode> {
     if rate<8000 || rate>96000 || size<40 || size>1024 || size%2!=0 || size*1000<rate { return .None }
     let lm:u64=if size*75>=rate && size%16==0 { 3 } else if size*150>=rate && size%8==0 { 2 } else if size*300>=rate && size%4==0 { 1 } else { 0 }
     let short=size>>lm

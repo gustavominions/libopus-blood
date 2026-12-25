@@ -1,10 +1,25 @@
 namespace opus
 
 test "dynamic celt mode standard tables" {
-    if celt_mode_new(48000,120) is .Some(m) {
+    if celt_mode_new_dynamic(48000,960) is .Some(m) {
         assert m.short==120
         assert m.max_lm==3
         assert m.effective==21
+        for frame in [120u64,240,480,960] {
+            if celt_mode_new(48000,frame) is .Some(s) {
+                assert s.rate==m.rate && s.max_lm==m.max_lm && s.short==m.short && s.overlap==m.overlap && s.effective==m.effective && s.qext==m.qext
+                assert s.bands.len()==m.bands.len() && s.allocation.len()==m.allocation.len() && s.logn.len()==m.logn.len() && s.window.len()==m.window.len()
+                for i in 0..m.bands.len() { assert s.bands[i]==m.bands[i] }
+                for i in 0..m.allocation.len() { assert s.allocation[i]==m.allocation[i] }
+                for i in 0..m.logn.len() { assert s.logn[i]==m.logn[i] }
+                for i in 0..m.window.len() { assert s.window[i].to_bits()==m.window[i].to_bits() }
+                for i in 0..4u64 { assert s.preemph[i].to_bits()==m.preemph[i].to_bits() }
+                assert s.cache_index.len()==m.cache_index.len() && s.cache_caps.len()==m.cache_caps.len() && s.cache_bits.len()==m.cache_bits.len()
+                for i in 0..m.cache_index.len() { assert s.cache_index[i]==m.cache_index[i] }
+                for i in 0..m.cache_caps.len() { assert s.cache_caps[i]==m.cache_caps[i] }
+                for i in 0..m.cache_bits.len() { assert s.cache_bits[i]==m.cache_bits[i] }
+            } else { assert false }
+        }
         assert m.cache_index.len()==CELT_CACHE_INDEX50.len()
         for i in 0..m.cache_index.len() { assert m.cache_index[i]==CELT_CACHE_INDEX50[i] }
         assert m.cache_caps.len()==CELT_CACHE_CAPS50.len()
