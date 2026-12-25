@@ -8,6 +8,7 @@ namespace opus.packet
     BadPadding,
     BadLayout,
     TooLong,
+    BufferTooSmall,
 }
 
 @derive(Copy, Eq) pub enum Bandwidth {

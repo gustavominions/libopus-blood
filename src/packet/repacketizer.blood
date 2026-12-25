@@ -54,14 +54,28 @@ pub fn Repacketizer.cat(mut r: Repacketizer, packet: Packet) fails { PacketError
 }
 
 pub fn Repacketizer.out_range(r: Repacketizer, begin: u64, end: u64) -> Vec<u8> fails { PacketError } {
-    if begin >= end || end > r.frames.len() { fail .BadLayout }
-    let count = end - begin
-    if count * r.frame_samples > 5760 { fail .TooLong }
-    let cbr = true
-    let first_size = r.frames[begin].len()
-    for i in (begin + 1)..end {
-        if r.frames[i].len() != first_size { cbr = false }
+    r.out_range_framed(begin,end,0x7fffffff,false,false)?
+}
+
+pub fn Repacketizer.out_range_framed(r:Repacketizer,begin:u64,end:u64,capacity:u64,self_delimited:bool,pad:bool) -> Vec<u8> fails {PacketError} {
+    if begin>=end||end>r.frames.len() {fail .BadLayout}
+    let count=end-begin
+    if count*r.frame_samples>5760 {fail .TooLong}
+    let cbr=true
+    let first=r.frames[begin].len()
+    let last=r.frames[end-1].len()
+    let body:u64=0
+    let lengths:u64=0
+    for i in begin..end {
+        let size=r.frames[i].len()
+        body+=size
+        if size!=first {cbr=false}
+        if i+1<end {lengths+=if size<252 {1} else {2}}
     }
+    let sd:u64=if self_delimited {if last<252 {1} else {2}} else {0}
+    let compact=body+sd+if count<=2 {if count==1||cbr {1} else {1+lengths}} else {2+if cbr {0} else {lengths}}
+    if compact>capacity {fail .BufferTooSmall}
+    let base=body+sd+2+if cbr {0} else {lengths}
     let payload=Vec.new<u8>()
     let exts=Vec.new<PacketExtension>()
     for i in 0..end {
@@ -77,30 +91,95 @@ pub fn Repacketizer.out_range(r: Repacketizer, begin: u64, end: u64) -> Vec<u8> 
         }
         if !it.valid() {fail .BadPadding}
     }
-    let padding=match generate_extensions(payload,exts,count,payload.len()+payload.len()/255+3*exts.len()+96,false) {
+    let padding=match generate_extensions(payload,exts,count,if capacity>base {capacity-base} else {0},false) {
         .Some(v)=>v
-        _=>{fail .BadPadding}
+        _=>{fail .BufferTooSmall}
     }
-    let has_padding = !padding.is_empty()
-    let code = if count == 1 && !has_padding { 0 } else if count == 2 && cbr && !has_padding { 1 } else if count == 2 && !has_padding { 2 } else { 3 }
-    let output = Vec.new<u8>()
-    output.push(r.toc | code)
-    if code == 2 {
-        write_size(mut output, first_size)?
-    } else if code == 3 {
-        output.push((count | (if cbr { 0 } else { 128 }) | (if has_padding { 64 } else { 0 })).to_u8())
-        if has_padding { write_padding(mut output, padding.len()) }
-        if !cbr {
-            for i in begin..(end - 1) { write_size(mut output, r.frames[i].len())? }
+    let code:u8=if count>2||!padding.is_empty()||(pad&&compact<capacity) {3} else if count==1 {0} else if cbr {1} else {2}
+    let amount:u64=0
+    if code==3 {
+        if base>capacity {fail .BufferTooSmall}
+        amount=if pad {capacity-base} else if padding.is_empty() {0} else {padding.len()+1+(padding.len()-1)/254}
+        if amount>capacity-base {fail .BufferTooSmall}
+        if amount!=0&&padding.len()+1+(amount-1)/255>amount {fail .BufferTooSmall}
+    }
+    let out=Vec.new<u8>()
+    out.push(r.toc|code)
+    if code==2 {write_size(mut out,first)?}
+    else if code==3 {
+        out.push(count.to_u8()|if cbr {0u8} else {128u8}|if amount!=0 {64u8} else {0u8})
+        if amount!=0 {
+            let hdr=1+(amount-1)/255
+            for _ in 1..hdr {out.push(255)}
+            out.push(((amount-1)%255).to_u8())
         }
+        if !cbr {for i in begin..end-1 {write_size(mut out,r.frames[i].len())?}}
     }
-    for i in begin..end { output.append_move(move r.frames[i].slice(0, r.frames[i].len())) }
-    for byte in padding { output.push(byte) }
-    output
+    if self_delimited {write_size(mut out,last)?}
+    for i in begin..end {for v in r.frames[i] {out.push(v)}}
+    if amount!=0 {
+        let fill=amount-(1+(amount-1)/255)-padding.len()
+        for _ in 0..fill {out.push(if padding.is_empty() {0u8} else {1u8})}
+        for v in padding {out.push(v)}
+    }
+    out
 }
 
 pub fn Repacketizer.out(r: Repacketizer) -> Vec<u8> fails { PacketError } {
     r.out_range(0, r.frames.len())?
+}
+
+pub fn Repacketizer.discard_extensions(mut r:Repacketizer) {
+    for i in 0..r.frame_padding.len() {r.frame_padding[i].clear()}
+}
+
+pub fn pad_packet(data:[u8],size:u64) -> Vec<u8> fails {PacketError} {
+    if data.is_empty() {fail .Empty}
+    if size<data.len() {fail .BufferTooSmall}
+    if size==data.len() {return data.to_vec()}
+    let r=Repacketizer.new()
+    r.cat(parse(data.to_vec())?)?
+    r.out_range_framed(0,r.frame_count(),size,false,true)?
+}
+
+pub fn unpad_packet(data:[u8]) -> Vec<u8> fails {PacketError} {
+    let r=Repacketizer.new()
+    r.cat(parse(data.to_vec())?)?
+    r.discard_extensions()
+    r.out()?
+}
+
+pub fn pad_multistream(data:[u8],streams:u64,size:u64) -> Vec<u8> fails {PacketError} {
+    if data.is_empty()||streams==0||streams>255 {fail .BadLayout}
+    if size<data.len() {fail .BufferTooSmall}
+    if size==data.len() {return data.to_vec()}
+    let at:u64=0
+    for _ in 1..streams {
+        let p=parse_layout(data[at..],true)?
+        at+=p.consumed
+    }
+    let tail=pad_packet(data[at..],size-at)?
+    let out=data[..at].to_vec()
+    for v in tail {out.push(v)}
+    out
+}
+
+pub fn unpad_multistream(data:[u8],streams:u64) -> Vec<u8> fails {PacketError} {
+    if data.is_empty()||streams==0||streams>255 {fail .BadLayout}
+    let at:u64=0
+    let out=Vec.new<u8>()
+    let r=Repacketizer.new()
+    for i in 0..streams {
+        let self_delimited=i+1<streams
+        let p=parse_with_framing(data[at..].to_vec(),self_delimited)?
+        at+=p.consumed()
+        r.reset()
+        r.cat(p)?
+        r.discard_extensions()
+        let packet=r.out_range_framed(0,r.frame_count(),data.len()-out.len(),self_delimited,false)?
+        for v in packet {out.push(v)}
+    }
+    out
 }
 
 fn write_size(mut output: Vec<u8>, size: u64) fails { PacketError } {
@@ -113,11 +192,3 @@ fn write_size(mut output: Vec<u8>, size: u64) fails { PacketError } {
     }
 }
 
-fn write_padding(mut output: Vec<u8>, size: u64) {
-    let remaining = size
-    while remaining >= 254 {
-        output.push(255)
-        remaining -= 254
-    }
-    output.push(remaining.to_u8())
-}

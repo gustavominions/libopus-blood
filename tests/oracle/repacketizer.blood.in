@@ -1,0 +1,91 @@
+namespace opus
+
+@overflow(wrap)
+priv fn rp_hash(data:[u8]) -> u64 {
+    let h:u64=14695981039346656037
+    for v in data {h=(h^v.to_u64())*1099511628211}
+    (h^data.len())*1099511628211
+}
+
+priv fn rp_write(kind:u64,a:u64,b:u64,c:u64,d:u64,e:u64,data:[u8],h:u64) needs {std.sys.Stdio} fails {std.sys.IoError} {
+    let hex=std.bytes.Bytes.with_capacity(data.len()*2)
+    for v in data {hex.push_hex(v.to_u64(),2,.Lower)}
+    let text=std.text.from_utf8_lossy(hex.view_of())
+    std.sys.Stdio.write_out(std.bytes.of_str("$kind $a $b $c $d $e $h $text\n"))?
+}
+
+@overflow(wrap)
+pub fn main() -> u8 needs {std.sys.Stdio} fails {std.sys.IoError} {
+    let seed:u32=0x17ae32c1
+    for trial in 0..256u64 {
+        let count=1+trial%8
+        let rp=opus.packet.Repacketizer.new()
+        for i in 0..count {
+            let n=if trial%4==0 {trial%32} else if trial%4==1 {252+i%3} else {1+((trial*37+i*19)%1275)}
+            let source=Vec.new<u8>()
+            source.push(0x80)
+            for _ in 0..n {seed=celt_rand(seed);source.push((seed>>24).to_u8())}
+            try {rp.cat(opus.packet.parse(move source)?)?} catch {_=>return 1}
+        }
+        let raw=try {rp.out()?} catch {_=>return 2}
+        let info=try {opus.packet.parse(raw.clone())?} catch {_=>return 3}
+        let padding=Vec.new<u8>()
+        let exts=Vec.new<opus.packet.PacketExtension>()
+        if trial%3!=0 {
+            for f in 0..count {
+                if (trial+f)%4==0 {continue}
+                let len=if f%2==0 {1u64} else {1+(trial*13+f*17)%400}
+                exts.push(opus.packet.PacketExtension {id:if f%2==0 {3} else {124},frame:f,offset:padding.len(),len})
+                for _ in 0..len {seed=celt_rand(seed);padding.push((seed>>24).to_u8())}
+            }
+        }
+        let ext=match opus.packet.generate_extensions(padding,exts,count,4096,false) {.Some(v)=>v,_=>return 4}
+        let packet=Vec.new<u8>()
+        packet.push(0x83)
+        let is_cbr=true
+        for i in 1..count {if info.frame_size(i)!=info.frame_size(0) {is_cbr=false}}
+        packet.push(count.to_u8()|(if is_cbr {0u8} else {128u8})|(if ext.is_empty() {0u8} else {64u8}))
+        if !ext.is_empty() {
+            let len=ext.len()
+            while len>=254 {packet.push(255);len-=254}
+            packet.push(len.to_u8())
+        }
+        if !is_cbr {
+            for i in 0..count-1 {
+                let n=info.frame_size(i)
+                if n<252 {packet.push(n.to_u8())}
+                else {packet.push((252+(n&3)).to_u8());packet.push(((n-252)>>2).to_u8())}
+            }
+        }
+        for i in 0..count {for v in info.frame_data(i) {packet.push(v)}}
+        for v in ext {packet.push(v)}
+        let r=opus.packet.Repacketizer.new()
+        try {r.cat(opus.packet.parse(packet.clone())?)?} catch {_=>return 5}
+        let begin=trial%count
+        let end=begin+1+(trial/5)%(count-begin)
+        let base=try {r.out_range(begin,end)?} catch {_=>return 6}
+        for self_delimited in [false,true] {
+            for pad in [false,true] {
+                for cap in [base.len()-1,base.len(),base.len()+1,base.len()+255,base.len()+600] {
+                    let h=try {rp_hash(r.out_range_framed(begin,end,cap,self_delimited,pad)?)} catch {_=>0u64}
+                    rp_write(0,begin,end,cap,if self_delimited {1} else {0},if pad {1} else {0},packet,h)?
+                }
+            }
+        }
+        let cap=packet.len()+trial%8*127
+        let padded=try {opus.packet.pad_packet(packet,cap)?} catch {_=>Vec.new<u8>()}
+        rp_write(1,cap,0,0,0,0,packet,if padded.is_empty() {0} else {rp_hash(padded)})?
+        let unpad=try {opus.packet.unpad_packet(packet)?} catch {_=>Vec.new<u8>()}
+        rp_write(2,0,0,0,0,0,packet,if unpad.is_empty() {0} else {rp_hash(unpad)})?
+        let multi=Vec.new<u8>()
+        let a=try {r.out_range_framed(0,count,packet.len()+1000,true,true)?} catch {_=>return 7}
+        for v in a {multi.push(v)}
+        for v in packet {multi.push(v)}
+        let target=multi.len()+trial%5*303
+        let mp=try {opus.packet.pad_multistream(multi,2,target)?} catch {_=>Vec.new<u8>()}
+        rp_write(3,target,2,0,0,0,multi,if mp.is_empty() {0} else {rp_hash(mp)})?
+        let mu=try {opus.packet.unpad_multistream(multi,2)?} catch {_=>Vec.new<u8>()}
+        rp_write(4,0,2,0,0,0,multi,if mu.is_empty() {0} else {rp_hash(mu)})?
+    }
+    0
+}

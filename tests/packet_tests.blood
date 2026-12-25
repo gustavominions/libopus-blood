@@ -9,6 +9,7 @@ fn rejects(move bytes: Vec<u8>) -> bool {
         PacketError.BadPadding => true,
         PacketError.BadLayout => true,
         PacketError.TooLong => true,
+        PacketError.BufferTooSmall => true,
     }
 }
 
@@ -21,6 +22,7 @@ fn safe_parse(move bytes: Vec<u8>) -> bool {
         PacketError.BadPadding => true,
         PacketError.BadLayout => true,
         PacketError.TooLong => true,
+        PacketError.BufferTooSmall => true,
     }
 }
 
@@ -241,4 +243,22 @@ test "extension repeat with long and short payloads" {
             }
         } else {assert false}
     } else {assert false}
+}
+
+test "padding and unpadding self delimited streams" {
+    let packet=[0x80u8,17,23,42]
+    try {
+        let padded=opus.packet.pad_packet(packet,512)?
+        assert padded.len()==512
+        assert opus.packet.unpad_packet(padded)?==packet.to_vec()
+        let r=opus.packet.Repacketizer.new()
+        r.cat(opus.packet.parse(packet.to_vec())?)?
+        let first=r.out_range_framed(0,1,300,true,true)?
+        let multi=first
+        for v in padded {multi.push(v)}
+        let larger=opus.packet.pad_multistream(multi,2,1000)?
+        assert larger.len()==1000
+        let out=opus.packet.unpad_multistream(larger,2)?
+        assert out==[0x80u8,3,17,23,42,0x80,17,23,42].to_vec()
+    } catch {_=>assert false}
 }
