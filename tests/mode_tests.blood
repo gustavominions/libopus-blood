@@ -524,3 +524,26 @@ test "fixed multistream and projection loss" {
         for v in pcm {assert v==0}
     } else {assert false}
 }
+
+test "fixed multistream and projection encoding" {
+    if OpusFixedMultiEncoder.new_surround(16000,4,2,.Audio) is .Some(e) {
+        if OpusFixedMultiDecoder.new_surround(16000,4,2) is .Some(d) {
+            assert e.configure_checked(OpusConfig {bitrate:96000,vbr:false})
+            let pcm=[0i16;1280]
+            if e.encode(pcm) is .Some(packet) {
+                assert packet.len()==240
+                assert d.decode(packet,mut pcm)==.Some(320)
+                assert d.final_range()==e.final_range()
+            } else {assert false}
+        } else {assert false}
+    } else {assert false}
+    if OpusFixedProjectionEncoder.new(16000,4,.Audio) is .Some(e) {
+        if OpusFixedProjectionDecoder.new_extended(16000,4) is .Some(d) {
+            let pcm=[0i16;1280]
+            if e.encode(pcm) is .Some(packet) {
+                assert d.decode(packet,mut pcm)==.Some(320)
+                assert d.final_range()==e.final_range()
+            } else {assert false}
+        } else {assert false}
+    } else {assert false}
+}

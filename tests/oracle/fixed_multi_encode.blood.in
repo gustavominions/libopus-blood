@@ -1,0 +1,47 @@
+namespace opus
+@overflow(wrap)
+priv fn fixed_multi_enc_digest(x:[u8]) -> u64 {
+    let h:u64=14695981039346656037
+    for v in x {h=(h^v.to_u64())*1099511628211}
+    (h^x.len())*1099511628211
+}
+@overflow(wrap)
+pub fn main() -> u8 needs {std.sys.Stdio} fails {std.sys.IoError} {
+    for rate in [8000u64,12000,16000,24000,48000] {
+        for pair in [[1u64,0],[2,0],[5,99],[4,2],[6,2],[5,255],[4,3],[6,3],[9,3],[11,3]] {
+            let ch=pair[0]
+            let family=pair[1]
+            for ms in [2u64,5,10,20,40,60,80,100,120] {
+                for cbr in 0..2u64 {
+                    let c=OpusConfig {bitrate:ch.to_i32()*24000,vbr:cbr==0,complexity:9}
+                    let len=if ms==2 {rate/400} else {rate*ms/1000}
+                    let pcm=Vec.filled(len*ch,0i16)
+                    if family==3 {
+                        let e=match OpusFixedProjectionEncoder.new(rate,ch,.Audio) {.Some(v)=>v,_=>return 2}
+                        let _=e.configure_checked(c)
+                        for trial in 0..3u64 {
+                            let seed:u32=0x78a5b431+trial.to_u32()
+                            for i in 0..pcm.len() {seed=celt_rand(seed);pcm[i]=(((seed&65535).to_i32()-32768)>>(trial%7).to_i32()).to_i16()}
+                            let out=match e.encode(pcm) {.Some(v)=>v,_=>return 3}
+                            let range=e.final_range()
+                            let h=fixed_multi_enc_digest(out)
+                            std.sys.Stdio.write_out(std.bytes.of_str("$rate $ch $family $ms $cbr $trial $range $h\n"))?
+                        }
+                    } else {
+                        let e=match if family==99 {OpusFixedMultiEncoder.new(rate,ch,2,1,[2u8,1,0,0,255],.Audio)} else {OpusFixedMultiEncoder.new_surround(rate,ch,family,.Audio)} {.Some(v)=>v,_=>return 4}
+                        let _=e.configure_checked(c)
+                        for trial in 0..3u64 {
+                            let seed:u32=0x78a5b431+trial.to_u32()
+                            for i in 0..pcm.len() {seed=celt_rand(seed);pcm[i]=(((seed&65535).to_i32()-32768)>>(trial%7).to_i32()).to_i16()}
+                            let out=match e.encode(pcm) {.Some(v)=>v,_=>return 5}
+                            let range=e.final_range()
+                            let h=fixed_multi_enc_digest(out)
+                            std.sys.Stdio.write_out(std.bytes.of_str("$rate $ch $family $ms $cbr $trial $range $h\n"))?
+                        }
+                    }
+                }
+            }
+        }
+    }
+    0
+}

@@ -78,3 +78,50 @@ priv fn fixed_project_write(d: OpusFixedProjectionDecoder, n: u64, mut pcm: [i16
     }
 }
 
+
+pub struct OpusFixedProjectionEncoder {
+    channels: u64
+    dimension: u64
+    matrix: Vec<i16>
+    multistream: OpusFixedMultiEncoder
+}
+
+pub fn OpusFixedProjectionEncoder.new(rate: u64, channels: u64, application: OpusApplication) -> Option<OpusFixedProjectionEncoder> {
+    if projection_dimension(channels) > 38 { return .None }
+    OpusFixedProjectionEncoder.new_extended(rate,channels,application)
+}
+
+pub fn OpusFixedProjectionEncoder.new_extended(rate: u64, channels: u64, application: OpusApplication) -> Option<OpusFixedProjectionEncoder> {
+    let matrix = projection_matrix(channels)?
+    let mapping = Vec.new<u8>()
+    for i in 0..channels { mapping.push(i.to_u8()) }
+    let multi = OpusFixedMultiEncoder.new(rate, channels, (channels + 1) / 2, channels / 2, mapping, application)?
+    .Some(OpusFixedProjectionEncoder { channels, dimension: projection_dimension(channels), matrix, multistream: multi })
+}
+
+pub fn OpusFixedProjectionEncoder.streams(e: OpusFixedProjectionEncoder) -> u64 { e.multistream.streams }
+pub fn OpusFixedProjectionEncoder.coupled_streams(e: OpusFixedProjectionEncoder) -> u64 { e.multistream.coupled }
+pub fn OpusFixedProjectionEncoder.sample_rate(e: OpusFixedProjectionEncoder) -> u64 { e.multistream.sample_rate() }
+pub fn OpusFixedProjectionEncoder.final_range(e: OpusFixedProjectionEncoder) -> u32 { e.multistream.final_range() }
+pub fn OpusFixedProjectionEncoder.bitrate(e: OpusFixedProjectionEncoder) -> i32 { e.multistream.bitrate() }
+pub fn OpusFixedProjectionEncoder.set_bitrate(mut e: OpusFixedProjectionEncoder, rate: i32) -> bool { e.multistream.set_bitrate(rate) }
+pub fn OpusFixedProjectionEncoder.configure_checked(mut e: OpusFixedProjectionEncoder, config: OpusConfig) -> bool { e.multistream.configure_checked(config) }
+pub fn OpusFixedProjectionEncoder.reset(mut e: OpusFixedProjectionEncoder) { e.multistream.reset() }
+
+@overflow(wrap)
+pub fn OpusFixedProjectionEncoder.demixing_matrix(e: OpusFixedProjectionEncoder) -> Vec<u8> {
+    let out = Vec.with_capacity<u8>(2*e.channels*e.channels)
+    for col in 0..e.channels {
+        for row in 0..e.channels {
+            let v = e.matrix[row*e.dimension+col].to_u16()
+            out.push((v & 255).to_u8())
+            out.push((v >> 8).to_u8())
+        }
+    }
+    out
+}
+
+pub fn OpusFixedProjectionEncoder.encode(mut e: OpusFixedProjectionEncoder, pcm: [i16]) -> Option<Vec<u8>> {
+    fixed_multi_encode(mut e.multistream,pcm,e.matrix,e.dimension)
+}
+
