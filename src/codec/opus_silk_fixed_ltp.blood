@@ -1,0 +1,116 @@
+// Copyright (c) 2006-2011, Skype Limited.
+// See LICENSE.
+namespace opus
+
+@overflow(wrap)
+priv fn silk_fixed_ltp_correlate(mut xx:[i32;25],mut xy:[i32;5],r:[i16],at:u64,lag:u64,len:u64) {
+    let base=at-lag-2
+    let (nrg,shift)=fix_energy(r[base..base+len+4])
+    let (own,own_shift)=fix_energy(r[at..at+len+5])
+    let x=base+4
+    let energy=nrg
+    for i in 0..4u64 {
+        let v=r[base+i].to_i32()
+        energy-=(v*v)>>shift
+    }
+    xx[0]=energy
+    for j in 1..5u64 {
+        let a=r[x+len-j].to_i32()
+        let b=r[x-j].to_i32()
+        energy-=a*a>>shift
+        energy+=b*b>>shift
+        xx[j*5+j]=energy
+    }
+    for d in 1..5u64 {
+        energy=0
+        for i in 0..len {energy+=(r[x+i].to_i32()*r[x+i-d].to_i32())>>shift}
+        xx[d]=energy
+        xx[d*5]=energy
+        for j in 1..5-d {
+            energy-=(r[x+len-j].to_i32()*r[x+len-j-d].to_i32())>>shift
+            energy+=(r[x-j].to_i32()*r[x-j-d].to_i32())>>shift
+            xx[j*5+j+d]=energy
+            xx[(j+d)*5+j]=energy
+        }
+    }
+    let common=fix_max(shift,own_shift)
+    let adjust=common-shift
+    let scale=fix_max(1+fix_mulwb(nrg>>adjust,1966),own>>(common-own_shift))
+    for i in 0..25u64 {xx[i]=(((xx[i]>>adjust).to_i64()<<17)/scale.to_i64()).to_i32()}
+    for d in 0..5u64 {
+        let v:i32=0
+        for i in 0..len {v+=(r[x+i-d].to_i32()*r[at+i].to_i32())>>common}
+        xy[d]=((v.to_i64()<<17)/scale.to_i64()).to_i32()
+    }
+}
+
+priv struct SilkFixedLtp {
+    taps:[i16;20]=[0;20]
+    indices:[i32;4]=[0;4]
+    period:i32=0
+    sum_log:i32=0
+    gain:i32=0
+}
+
+@overflow(wrap)
+priv fn silk_fixed_ltp_quantize(xx:[[i32;25];4],xy:[[i32;5];4],len:u64,parts:u64,initial:i32) -> SilkFixedLtp {
+    let out=SilkFixedLtp {}
+    let least:i32=2147483647
+    let residual:i32=0
+    for k in 0..3i32 {
+        let ix=[0i32;4]
+        residual=0
+        let cost:i32=0
+        let log=initial
+        for j in 0..parts {
+            let max_gain=fix_log2lin(5333-log+896)-51
+            let pick=match k {
+                0 => ltp_search(xx[j],xy[j],SILK_LTP_GAIN_VQ_0,SILK_LTP_GAIN_VQ_0_GAIN,SILK_LTP_GAIN_BITS_Q5_0,len.to_i32(),max_gain)
+                1 => ltp_search(xx[j],xy[j],SILK_LTP_GAIN_VQ_1,SILK_LTP_GAIN_VQ_1_GAIN,SILK_LTP_GAIN_BITS_Q5_1,len.to_i32(),max_gain)
+                _ => ltp_search(xx[j],xy[j],SILK_LTP_GAIN_VQ_2,SILK_LTP_GAIN_VQ_2_GAIN,SILK_LTP_GAIN_BITS_Q5_2,len.to_i32(),max_gain)
+            }
+            ix[j]=pick.index
+            residual=fix_add_pos_sat(residual,pick.residual)
+            cost=fix_add_pos_sat(cost,pick.cost)
+            log=fix_max(0,log+fix_lin2log(51+pick.gain)-896)
+        }
+        if cost<=least {
+            least=cost
+            out.period=k
+            out.indices=ix
+            out.sum_log=log
+        }
+    }
+    for j in 0..parts {
+        for i in 0..5u64 {
+            let at=out.indices[j].to_u64()*5+i
+            let v=match out.period {0=>SILK_LTP_GAIN_VQ_0[at],1=>SILK_LTP_GAIN_VQ_1[at],_=>SILK_LTP_GAIN_VQ_2[at]}
+            out.taps[j*5+i]=v.to_i16()<<7
+        }
+    }
+    out.gain=fix_mulbb(-3,fix_lin2log(residual>>(if parts==2 {1} else {2}))-1920)
+    out
+}
+
+@overflow(wrap)
+priv fn silk_fixed_ltp_scale(gain:i32,loss:i32,frames:i32,lbrr:bool,snr:i32,independent:bool) -> i32 {
+    if !independent {return 0}
+    let risk=loss*frames
+    if lbrr {risk=2+fix_mulbb(risk,risk)/100}
+    let v=fix_mulbb(gain,risk)
+    (if v>fix_log2lin(3796-snr) {1} else {0})+(if v>fix_log2lin(4796-snr) {1} else {0})
+}
+
+@overflow(wrap)
+priv fn silk_fixed_ltp_filter(mut out:[i16],x:[i16],at:u64,taps:[i16;20],lags:[i32;4],inv:[i32;4],len:u64,parts:u64,pre:u64) {
+    let row=len+pre
+    for j in 0..parts {
+        let p=at+j*len
+        let lag=p-lags[j].to_u64()+2
+        for i in 0..row {
+            let est:i32=0
+            for t in 0..5u64 {est+=x[lag+i-t].to_i32()*taps[j*5+t].to_i32()}
+            out[j*row+i]=fix_mulwb(inv[j],fix_sat16(x[p+i].to_i32()-fix_round(est,14)).to_i32()).to_i16()
+        }
+    }
+}

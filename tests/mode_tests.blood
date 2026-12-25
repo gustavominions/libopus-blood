@@ -409,3 +409,19 @@ test "fixed silk residual energy and gains" {
     assert prev>=0 && prev<64
     for i in 0..4u64 {assert g[i]>0}
 }
+
+test "fixed silk ltp prediction" {
+    let x=[0i16;645]
+    for i in 0..645u64 {x[i]=(((i%43)*137%1009).to_i32()-504).to_i16()}
+    let xx=[[0i32;25];4]
+    let xy=[[0i32;5];4]
+    for j in 0..4u64 {silk_fixed_ltp_correlate(mut xx[j],mut xy[j],x,320+j*80,43,80)}
+    let p=silk_fixed_ltp_quantize(xx,xy,80,4,0)
+    assert p.period>=0 && p.period<3
+    assert p.gain>0
+    let res=[0i16;384]
+    silk_fixed_ltp_filter(mut res,x,304,p.taps,[43;4],[16384;4],80,4,16)
+    let (e,_)=fix_energy(res)
+    assert e>0
+    assert silk_fixed_ltp_scale(p.gain,10,2,false,3000,false)==0
+}

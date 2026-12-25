@@ -1,0 +1,51 @@
+namespace opus
+
+@overflow(wrap)
+priv fn silk_fixed_ltp_digest(x:[i32],h0:u64) -> u64 {
+    let h=h0
+    for v in x {h=(h^v.to_u32().to_u64())*1099511628211}
+    h
+}
+
+@overflow(wrap)
+pub fn main() -> u8 needs {std.sys.Stdio} fails {std.sys.IoError} {
+    for sub in [40u64,60,80] {
+        for parts in [2u64,4] {
+            for trial in 0..128u64 {
+                let seed:u32=0x7ad35431+trial.to_u32()
+                let x=[0i16;768]
+                let pre=if trial%2!=0 {10u64} else {16u64}
+                let period=23+trial%101
+                for i in 0..320+parts*sub+5 {
+                    seed=celt_rand(seed)
+                    let v=((seed&65535).to_i32()-32768)>>(trial%9).to_i32()
+                    if i>=period && trial%4!=0 {let p=x[i-period].to_i32();v=(v>>3)+p-(p>>3)}
+                    x[i]=v.to_i16()
+                }
+                let lags=[0i32;4]
+                let inv=[0i32;4]
+                let xx=[[0i32;25];4]
+                let xy=[[0i32;5];4]
+                for i in 0..parts {
+                    lags[i]=(period+if trial%3==0 {i} else {0}).to_i32()
+                    seed=celt_rand(seed)
+                    inv[i]=1024+(seed&32767).to_i32()
+                    silk_fixed_ltp_correlate(mut xx[i],mut xy[i],x,320+i*sub,lags[i].to_u64(),sub)
+                }
+                let q=silk_fixed_ltp_quantize(xx,xy,sub,parts,(trial%19).to_i32()*128)
+                let scale=silk_fixed_ltp_scale(q.gain,(trial%31).to_i32(),1+(trial%3).to_i32(),trial%2!=0,1600+(trial%20).to_i32()*128,trial%3!=0)
+                let res=[0i16;384]
+                silk_fixed_ltp_filter(mut res,x,320-pre,q.taps,lags,inv,sub,parts,pre)
+                let h:u64=14695981039346656037
+                for a in xx {h=silk_fixed_ltp_digest(a,h)}
+                for a in xy {h=silk_fixed_ltp_digest(a,h)}
+                for v in q.taps {h=silk_fixed_ltp_digest([v.to_i32()],h)}
+                h=silk_fixed_ltp_digest(q.indices,h)
+                h=silk_fixed_ltp_digest([q.period,q.sum_log,q.gain,scale,SILK_LTPSCALES_TABLE_Q14[scale.to_u64()].to_i32()],h)
+                for v in res[..parts*(sub+pre)] {h=silk_fixed_ltp_digest([v.to_i32()],h)}
+                std.sys.Stdio.write_out(std.bytes.of_str("$sub $parts $trial $h\n"))?
+            }
+        }
+    }
+    0
+}
