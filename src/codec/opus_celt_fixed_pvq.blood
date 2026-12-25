@@ -1,0 +1,226 @@
+// Copyright (c) 2007-2008 CSIRO; 2007-2009 Xiph.Org Foundation.
+// See LICENSE.CELT.
+namespace opus
+
+@overflow(wrap)
+priv fn celt_fixed_haar(mut x: [i32],n0: u64,stride: u64) {
+    for i in 0..stride {
+        for j in 0..n0/2 {
+            let a=stride*2*j+i
+            let b=a+stride
+            let p=celt_fix_q31(1518500224,x[a])
+            let q=celt_fix_q31(1518500224,x[b])
+            x[a]=p+q
+            x[b]=p-q
+        }
+    }
+}
+
+@overflow(wrap)
+priv fn celt_fixed_rotate_pair(mut x: [i32],at: u64,stride: u64,c: i32,s: i32) {
+    let a=x[at]
+    let b=x[at+stride]
+    x[at+stride]=celt_fix_pshr(fix_mulbb(c,b)+fix_mulbb(s,a),15).to_i16().to_i32()
+    x[at]=celt_fix_pshr(fix_mulbb(c,a)-fix_mulbb(s,b),15).to_i16().to_i32()
+}
+
+@overflow(wrap)
+priv fn celt_fixed_rotate_pass(mut x: [i32],stride: u64,c: i32,s: i32) {
+    let n=x.len()
+    for i in 0..n { x[i]=celt_fix_pshr(x[i],CELT_NORM_SHIFT-14) }
+    for i in 0..n-stride { celt_fixed_rotate_pair(mut x,i,stride,c,s) }
+    if n>2*stride {
+        let i=n-2*stride
+        while i>0 { i-=1; celt_fixed_rotate_pair(mut x,i,stride,c,s) }
+    }
+    for i in 0..n { x[i]<<=CELT_NORM_SHIFT-14 }
+}
+
+@overflow(wrap)
+priv fn celt_fixed_rotate(mut x: [i32],blocks: u64,pulses: u64,spread: i32,undo: bool) {
+    let n=x.len()
+    if 2*pulses>=n || spread==0 { return }
+    let factor=match spread { 1=>15,2=>10,_=>5 }
+    let gain=celt_fix_q31(32767*n.to_i32(),celt_fix_rcp(n.to_i32()+factor*pulses.to_i32())).to_i16().to_i32()
+    let theta=celt_fix_q15(gain,gain)>>1
+    let c=celt_fix_cos(theta)
+    let s=celt_fix_cos(32767-theta)
+    let stride:u64=0
+    if n>=8*blocks {
+        stride=1
+        while (stride*stride+stride)*blocks+(blocks>>2)<n { stride+=1 }
+    }
+    let len=n/blocks
+    for i in 0..blocks {
+        let at=i*len
+        if undo {
+            if stride!=0 { celt_fixed_rotate_pass(mut x[at..at+len],stride,s,c) }
+            celt_fixed_rotate_pass(mut x[at..at+len],1,c,s)
+        } else {
+            celt_fixed_rotate_pass(mut x[at..at+len],1,c,-s)
+            if stride!=0 { celt_fixed_rotate_pass(mut x[at..at+len],stride,s,-c) }
+        }
+    }
+}
+
+@overflow(wrap)
+priv fn celt_fixed_residual(iy: [i32],mut x: [i32],yy: i32,gain: i32) {
+    let k=celt_fix_logi(yy)>>1
+    let t=celt_fix_shift(yy,2*(k-7)-15)
+    let g=celt_fix_q31(celt_fix_rsqrt32(t),gain)
+    for i in 0..x.len() { x[i]=celt_fix_shift(celt_fix_mul16(iy[i],g),k+15-CELT_NORM_SHIFT) }
+}
+
+@overflow(wrap)
+priv fn celt_fixed_renormalise(mut x: [i32],gain: i32) {
+    let energy:i32=1
+    for i in 0..x.len() {
+        x[i]=celt_fix_pshr(x[i],CELT_NORM_SHIFT-14)
+        energy+=x[i]*x[i]
+    }
+    let k=celt_fix_logi(energy)>>1
+    let t=celt_fix_shift(energy,2*(k-7))
+    let g=celt_fix_q31(celt_fix_rsqrt16(t),gain).to_i16().to_i32()
+    for i in 0..x.len() {
+        x[i]=celt_fix_pshr(fix_mulbb(g,x[i]),k+1).to_i16().to_i32()<<(CELT_NORM_SHIFT-14)
+    }
+}
+
+@overflow(wrap)
+priv fn celt_fixed_pvq_search(mut x: [i32],mut iy: [i32],k: u64) -> i32 {
+    let n=x.len()
+    let power:i64=0
+    for v in x { power+=v.to_i64()*v.to_i64() }
+    let shift=fix_max(0,(celt_fix_logi(1+(power>>(2*(CELT_NORM_SHIFT-14)).to_i64()).to_i32())+1)/2+CELT_NORM_SHIFT-28)
+    let neg=[false;208]
+    let y=[0i32;208]
+    for j in 0..n {
+        x[j]=celt_fix_pshr(x[j],shift)
+        neg[j]=x[j]<0
+        x[j]=x[j].abs()
+        iy[j]=0
+    }
+    let left=k.to_i32()
+    let xy:i32=0
+    let yy:i32=0
+    if k>n/2 {
+        let sum:i32=0
+        for j in 0..n { sum+=x[j] }
+        if sum<=k.to_i32() {
+            x[0]=16384
+            for j in 1..n { x[j]=0 }
+            sum=16384
+        }
+        let rcp=((k.to_i64()*celt_fix_rcp(sum).to_i64())>>16).to_i16().to_i32()
+        for j in 0..n {
+            let q=celt_fix_q15(x[j],rcp)
+            iy[j]=q
+            yy+=q*q
+            xy+=x[j]*q
+            y[j]=2*q
+            left-=q
+        }
+    }
+    if left>n.to_i32()+3 {
+        yy+=left*left+left*y[0]
+        iy[0]+=left
+        left=0
+    }
+    for i in 0..left {
+        let shift0=1+celt_fix_logi(k.to_i32()-left+i+1)
+        yy+=1
+        let best:u64=0
+        let best_den=yy+y[0]
+        let r=((xy+x[0])>>shift0).to_i16().to_i32()
+        let best_num=celt_fix_q15(r,r)
+        for j in 1..n {
+            let cross=((xy+x[j])>>shift0).to_i16().to_i32()
+            let den=yy+y[j]
+            let num=celt_fix_q15(cross,cross)
+            if fix_mulbb(best_den,num)>fix_mulbb(den,best_num) {
+                best_den=den
+                best_num=num
+                best=j
+            }
+        }
+        xy+=x[best]
+        yy+=y[best]
+        iy[best]+=1
+        y[best]+=2
+    }
+    for j in 0..n { if neg[j] { iy[j] = -iy[j] } }
+    yy
+}
+
+@overflow(wrap)
+priv fn celt_fixed_collapse(iy: [i32],blocks: u64) -> u32 {
+    if blocks<=1 { return 1 }
+    let size=iy.len()/blocks
+    let mask:u32=0
+    for b in 0..blocks {
+        let any=false
+        for j in b*size..(b+1)*size { any=any||iy[j]!=0 }
+        if any { mask|=1u32<<b.to_u32() }
+    }
+    mask
+}
+
+@overflow(wrap)
+priv fn celt_fixed_quantise(mut r: OpusRangeEnc,mut x: [i32],pulses: u64,spread: i32,blocks: u64,gain: i32,resynth: bool) -> u32 {
+    let iy=[0i32;208]
+    let n=x.len()
+    celt_fixed_rotate(mut x,blocks,pulses,spread,false)
+    let yy=celt_fixed_pvq_search(mut x,mut iy[..n],pulses)
+    shape_write_pulses(mut r,iy[..n],pulses)
+    if resynth {
+        celt_fixed_residual(iy[..n],mut x,yy,gain)
+        celt_fixed_rotate(mut x,blocks,pulses,spread,true)
+    }
+    celt_fixed_collapse(iy[..n],blocks)
+}
+
+@overflow(wrap)
+priv fn celt_fixed_unquantise(mut r: OpusRange,mut x: [i32],pulses: u64,spread: i32,blocks: u64,gain: i32) -> u32 {
+    let iy=[0i32;208]
+    let n=x.len()
+    let yy=celt_read_pulses_int(mut r,mut iy[..n],pulses)
+    celt_fixed_residual(iy[..n],mut x,yy,gain)
+    celt_fixed_rotate(mut x,blocks,pulses,spread,true)
+    celt_fixed_collapse(iy[..n],blocks)
+}
+
+@overflow(wrap)
+priv fn celt_fixed_anti_collapse(mode: CeltMode,mut x: [i32],masks: [u8],lm: u64,chans: u64,n: u64,start: u64,end: u64,log: [i32],prev1: [i32],prev2: [i32],pulses: [i32],seed0: u32,encode: bool) {
+    let stride=mode.bands.len()-1
+    let seed=seed0
+    for i in start..end {
+        let n0=(mode.bands[i+1]-mode.bands[i]).to_i32()
+        let depth=celt_udiv(1+pulses[i],n0)>>lm.to_i32()
+        let thresh=celt_fix_mul16(16384,fix_min(32767,celt_fix_exp2(-(depth<<7))>>1))
+        let width=n0<<lm.to_i32()
+        let shift=celt_fix_logi(width)>>1
+        let root=celt_fix_rsqrt16(width<<((7-shift)<<1))
+        for c in 0..chans {
+            let at=c*stride+i
+            let p=prev1[at]
+            let q=prev2[at]
+            if !encode && chans==1 { p=fix_max(p,prev1[stride+i]); q=fix_max(q,prev2[stride+i]) }
+            let diff=fix_max(0,log[at]-fix_min(p,q))
+            let r=if diff<16*CELT_FIX_UNIT { 2*fix_min(16383,celt_fix_exp2_db(-diff)>>1) } else { 0 }
+            if lm==3 { r=fix_mulbb(23170,fix_min(23169,r))>>14 }
+            r=fix_min(thresh,r)>>1
+            r=celt_fix_shift(celt_fix_q15(root,r),shift+14-CELT_NORM_SHIFT)
+            let base=c*n+(mode.bands[i].to_u64()<<lm)
+            let touched=false
+            for b in 0..(1u64<<lm) {
+                if (masks[i*chans+c].to_u32()&(1u32<<b.to_u32()))!=0 { continue }
+                for j in 0..n0.to_u64() {
+                    seed=celt_rand(seed)
+                    x[base+(j<<lm)+b]=if seed&0x8000!=0 { r } else { -r }
+                }
+                touched=true
+            }
+            if touched { celt_fixed_renormalise(mut x[base..base+width.to_u64()],2147483647) }
+        }
+    }
+}

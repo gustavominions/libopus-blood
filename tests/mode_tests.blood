@@ -125,3 +125,18 @@ test "fixed celt coarse fine and final energy" {
     assert d.rng==rng
     for i in 0..21u64 { assert decoded[i]==e.old[i] }
 }
+
+test "fixed celt pvq round trip" {
+    let x=[0i32;32]
+    for i in 0..32u64 { x[i]=(((i*73)%31).to_i32()-15)<<16 }
+    celt_fixed_renormalise(mut x,2147483647)
+    let r=OpusRangeEnc.new(16)
+    let mask=celt_fixed_quantise(mut r,mut x,6,2,4,2147483647,true)
+    let range=r.s.rng
+    r.finish()
+    let d=OpusRange.new(r.output())
+    let y=[0i32;32]
+    assert celt_fixed_unquantise(mut d,mut y,6,2,4,2147483647)==mask
+    assert d.rng==range
+    for i in 0..32u64 { assert x[i]==y[i] }
+}

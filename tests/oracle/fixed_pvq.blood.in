@@ -1,0 +1,48 @@
+namespace opus
+
+@overflow(wrap)
+priv fn fixed_pvq_digest(x: [i32]) -> u64 {
+    let h:u64=14695981039346656037
+    for v in x { h=(h^v.to_u32().to_u64())*1099511628211 }
+    h
+}
+
+@overflow(wrap)
+pub fn main() -> u8 needs { std.sys.Stdio } fails { std.sys.IoError } {
+    let seed:u32=0x462bcf75
+    for n in 2..209u64 {
+        for k in 1..129u64 {
+            if !celt_mode_fits(n,k) { continue }
+            for trial in 0..4u64 {
+                let blocks:u64=if trial==3 && n%8==0 { 8 } else if trial>=2 && n%4==0 { 4 } else if trial>=1 && n%2==0 { 2 } else { 1 }
+                let gain:i32=if trial==0 { 2147483647 } else if trial==1 { 1610612736 } else { 1073741824 }
+                let x=[0i32;208]
+                for i in 0..n {
+                    seed^=seed<<13
+                    seed^=seed>>17
+                    seed^=seed<<5
+                    x[i]=(((seed&65535).to_i32()-32768)>>4)<<10
+                }
+                celt_fixed_renormalise(mut x[..n],2147483647)
+                let norm=fixed_pvq_digest(x[..n])
+                let r=OpusRangeEnc.new(16)
+                let mask=celt_fixed_quantise(mut r,mut x[..n],k,trial.to_i32(),blocks,gain,true)
+                let range=r.s.rng
+                r.finish()
+                if r.s.error { return 1 }
+                let packet=r.output()
+                let d=OpusRange.new(packet)
+                let y=[0i32;208]
+                let dm=celt_fixed_unquantise(mut d,mut y[..n],k,trial.to_i32(),blocks,gain)
+                if dm!=mask||d.rng!=range { return 2 }
+                for i in 0..n { if x[i]!=y[i] { return 3 } }
+                let shape=fixed_pvq_digest(x[..n])
+                let bytes=std.bytes.Bytes.with_capacity(32)
+                for v in packet { bytes.push_hex(v.to_u64(),2,.Lower) }
+                let hex=std.text.from_utf8_lossy(bytes.view_of())
+                std.sys.Stdio.write_out(std.bytes.of_str("$n $k $trial $norm $mask $range $shape $hex\n"))?
+            }
+        }
+    }
+    0
+}

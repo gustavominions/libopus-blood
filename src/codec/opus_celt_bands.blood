@@ -232,11 +232,11 @@ priv fn celt_pvq_u(n: u64, k: u64) -> u32 {
 
 /// Converts the index of a `pulses`-pulse combination into vector `x` and returns the sum of squares.
 @overflow(wrap)
-priv fn celt_read_pulses(mut r: OpusRange, mut x: [f32], pulses: u64) -> f32 {
+priv fn celt_read_pulses_int(mut r: OpusRange, mut x: [i32], pulses: u64) -> i32 {
     let n = x.len()
     let k = pulses
     let i = r.uint(celt_pvq_u(n, k) + celt_pvq_u(n, k + 1))
-    let yy: f32 = 0.0
+    let yy:i32=0
     let at: u64 = 0
     while n > 2 {
         let before = k
@@ -266,7 +266,7 @@ priv fn celt_read_pulses(mut r: OpusRange, mut x: [f32], pulses: u64) -> f32 {
             let q = CELT_PVQ_U_DATA[CELT_PVQ_U_ROW[k + 1].to_u64() + n]
             if p <= i && i < q {
                 i -= p
-                x[at] = 0.0
+                x[at] = 0
                 at += 1
                 n -= 1
                 continue
@@ -280,7 +280,7 @@ priv fn celt_read_pulses(mut r: OpusRange, mut x: [f32], pulses: u64) -> f32 {
             }
             i -= p
         }
-        let v = (before - k).to_i32().to_f32()
+        let v = (before - k).to_i32()
         yy += v * v
         x[at] = if negative { -v } else { v }
         at += 1
@@ -292,11 +292,19 @@ priv fn celt_read_pulses(mut r: OpusRange, mut x: [f32], pulses: u64) -> f32 {
     let before = k
     k = ((i + 1) >> 1).to_u64()
     if k != 0 { i -= (2 * k - 1).to_u32() }
-    let v = (before - k).to_i32().to_f32()
+    let v = (before - k).to_i32()
     x[at] = if negative { -v } else { v }
-    let u = k.to_i32().to_f32()
+    let u = k.to_i32()
     x[at + 1] = if i != 0 { -u } else { u }
     yy + v * v + u * u
+}
+
+@overflow(wrap)
+priv fn celt_read_pulses(mut r: OpusRange,mut x: [f32],pulses: u64) -> f32 {
+    let iy=[0i32;208]
+    let yy=celt_read_pulses_int(mut r,mut iy[..x.len()],pulses)
+    for i in 0..x.len() { x[i]=iy[i].to_f32() }
+    yy.to_f32()
 }
 
 /// Reads a PVQ vector, normalizes it and returns the mask of blocks that received pulses.

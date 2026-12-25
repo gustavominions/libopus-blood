@@ -1,0 +1,68 @@
+namespace opus
+
+@overflow(wrap)
+pub fn main() -> u8 needs { std.sys.Stdio } fails { std.sys.IoError } {
+    for rate in [8000u64,16000,22050,32000,44100,48000,64000,96000] {
+        for frame in [120u64,160,240,320,480,512,720,960,1024] {
+            if celt_mode_new(rate,frame) is .Some(m) {
+                let stride=m.bands.len()-1
+                let end=m.effective
+                for lm in 0..m.max_lm+1 {
+                    if lm<2 { continue }
+                    let n=m.short<<lm
+                    for ch in [1u64,2] {
+                        for trial in 0..4u64 {
+                            let start:u64=if trial==1 { 2 } else { 0 }
+                            let enc=trial%2==1
+                            let x=[0i32;2048]
+                            let masks=[0u8;50]
+                            let log=[0i32;50]
+                            let prev1=[0i32;50]
+                            let prev2=[0i32;50]
+                            let pulses=[0i32;25]
+                            let seed:u32=0x783defad
+                            for c in 0..ch {
+                                for b in start..end {
+                                    let first=c*n+(m.bands[b].to_u64()<<lm)
+                                    let last=c*n+(m.bands[b+1].to_u64()<<lm)
+                                    masks[b*ch+c]=((b*11+c*7+trial*5)&((1u64<<(1u64<<lm))-1)).to_u8()
+                                    for j in first..last {
+                                        seed=celt_rand(seed)
+                                        x[j]=(((seed&65535).to_i32()-32768)>>4)<<10
+                                    }
+                                    celt_fixed_renormalise(mut x[first..last],2147483647)
+                                    log[c*stride+b]=(((b*37+trial*13+c*17)%89).to_i32()-48)<<22
+                                    prev1[c*stride+b]=(((b*19+trial*7+c*5)%41).to_i32()-32)<<22
+                                    prev2[c*stride+b]=(((b*17+trial*3+c*11)%41).to_i32()-32)<<22
+                                    pulses[b]=(16+b*3+trial*7).to_i32()
+                                }
+                            }
+                            // In mono the decoder also considers the other channel's history.
+                            for b in start..end {
+                                if ch==1 {
+                                    prev1[stride+b]=(((b*19+trial*7+5)%41).to_i32()-32)<<22
+                                    prev2[stride+b]=(((b*17+trial*3+11)%41).to_i32()-32)<<22
+                                }
+                            }
+                            celt_fixed_anti_collapse(m,mut x,masks,lm,ch,n,start,end,log,prev1,prev2,pulses,seed,enc)
+                            let digest:u64=14695981039346656037
+                            for v in x[..n*ch] { digest=(digest^v.to_u32().to_u64())*1099511628211 }
+                            // Check both Haar orientations on the resulting vectors.
+                            for c in 0..ch {
+                                for b in start..end {
+                                    let first=c*n+(m.bands[b].to_u64()<<lm)
+                                    let last=c*n+(m.bands[b+1].to_u64()<<lm)
+                                    celt_fixed_haar(mut x[first..last],(last-first)/2,2)
+                                }
+                            }
+                            let haar:u64=14695981039346656037
+                            for v in x[..n*ch] { haar=(haar^v.to_u32().to_u64())*1099511628211 }
+                            std.sys.Stdio.write_out(std.bytes.of_str("$rate $frame $lm $ch $trial $digest $haar\n"))?
+                        }
+                    }
+                }
+            }
+        }
+    }
+    0
+}
