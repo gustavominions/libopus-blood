@@ -589,62 +589,72 @@ priv fn opus_clip(mut d: OpusDecoder, mut k: OpusScratch, n: u64) {
     if d.channels == 2 { d.clip[1] = opus_clip_channel(mut k.pcm1[..n], d.clip[1]) }
 }
 
-@overflow(wrap)
-priv fn opus_clip_channel(mut x: [f32], prev: f32) -> f32 {
-    let n = x.len()
-    let one = std.simd.f32x8.splat(1.0)
-    let top = std.simd.f32x8.splat(0.0)
-    let i: u64 = 0
-    while i + 8 <= n {
-        let v = std.simd.f32x8.load_slice(x, i)
-        top = std.simd.f32x8.max(top, std.simd.f32x8.max(v, std.simd.f32x8.splat(0.0) - v))
-        i += 8
-    }
-    let peaks = std.simd.f32x8.to_array(std.simd.f32x8.max(top, one))
-    let loud = false
-    for p in peaks { if p > 1.0 { loud = true } }
-    for j in i..n { if x[j].abs() > 1.0 { loud = true } }
-    if !loud && prev == 0.0 { return 0.0 }
+/// Soft clip interleaved float pcm, retaining one coefficient per channel.
+pub fn opus_pcm_soft_clip(mut pcm:[f32],channels:u64,mut memory:[f32]) -> bool {
+    if channels==0||pcm.len()%channels!=0||memory.len()<channels {return false}
+    let n=pcm.len()/channels
+    if n==0 {return true}
+    for c in 0..channels {memory[c]=opus_clip_strided(mut pcm[c..],n,channels,memory[c])}
+    true
+}
 
-    for i in 0..n { x[i] = std.f32.max(-2.0, std.f32.min(2.0, x[i])) }
-    for i in 0..n {
-        if x[i] * prev >= 0.0 { break }
-        x[i] += prev * x[i] * x[i]
+priv fn opus_clip_channel(mut x:[f32],prev:f32) -> f32 {
+    opus_clip_strided(mut x,x.len(),1,prev)
+}
+
+@overflow(wrap)
+priv fn opus_clip_strided(mut x:[f32],n:u64,stride:u64,prev:f32) -> f32 {
+    if n==0 {return prev}
+    let i:u64=0
+    let loud=false
+    if stride==1 {
+        let top=std.simd.f32x8.splat(0.0)
+        while i+8<=n {
+            let v=std.simd.f32x8.load_slice(x,i)
+            top=std.simd.f32x8.max(top,std.simd.f32x8.max(v,std.simd.f32x8.splat(0.0)-v))
+            i+=8
+        }
+        for p in std.simd.f32x8.to_array(top) {if p>1.0 {loud=true}}
     }
-    let first = x[0]
-    let at: u64 = 0
+    for j in i..n {if x[j*stride].abs()>1.0 {loud=true}}
+    if !loud&&prev==0.0 {return 0.0}
+    for i in 0..n {x[i*stride]=std.f32.max(-2.0,std.f32.min(2.0,x[i*stride]))}
+    for i in 0..n {
+        let at=i*stride
+        if x[at]*prev>=0.0 {break}
+        x[at]+=prev*x[at]*x[at]
+    }
+    let first=x[0]
+    let at:u64=0
     loop {
-        let peak = at
-        while peak < n && x[peak] <= 1.0 && x[peak] >= -1.0 { peak += 1 }
-        if peak == n { return 0.0 }
-        let sign = x[peak]
-        let start = peak
-        let end = peak
-        let max = sign.abs()
-        while start > 0 && sign * x[start - 1] >= 0.0 { start -= 1 }
-        while end < n && sign * x[end] >= 0.0 {
-            if x[end].abs() > max {
-                max = x[end].abs()
-                peak = end
-            }
-            end += 1
+        let peak=at
+        while peak<n&&!(x[peak*stride]>1.0||x[peak*stride]< -1.0) {peak+=1}
+        if peak==n {return 0.0}
+        let sign=x[peak*stride]
+        let start=peak
+        let end=peak
+        let max=sign.abs()
+        while start>0&&sign*x[(start-1)*stride]>=0.0 {start-=1}
+        while end<n&&sign*x[end*stride]>=0.0 {
+            if x[end*stride].abs()>max {max=x[end*stride].abs();peak=end}
+            end+=1
         }
-        let whole = start == 0 && sign * x[0] >= 0.0
-        let a = (max - 1.0) / (max * max)
-        a += a * 2.4e-7
-        if sign > 0.0 { a = -a }
-        for i in start..end { x[i] += a * x[i] * x[i] }
-        if whole && peak >= 2 {
-            // The peak started before the packet: a slope removes the discontinuity at the boundary.
-            let offset = first - x[0]
-            let delta = offset / peak.to_f32()
+        let whole=start==0&&sign*x[0]>=0.0
+        let a=(max-1.0)/(max*max)
+        a+=a*2.4e-7
+        if sign>0.0 {a=-a}
+        for i in start..end {let j=i*stride;x[j]+=a*x[j]*x[j]}
+        if whole&&peak>=2 {
+            let offset=first-x[0]
+            let delta=offset/peak.to_f32()
             for i in at..peak {
-                offset -= delta
-                x[i] = std.f32.max(-1.0, std.f32.min(1.0, x[i] + offset))
+                offset-=delta
+                let j=i*stride
+                x[j]=std.f32.max(-1.0,std.f32.min(1.0,x[j]+offset))
             }
         }
-        at = end
-        if at == n { return a }
+        at=end
+        if at==n {return a}
     }
 }
 

@@ -1,0 +1,28 @@
+namespace opus
+
+@overflow(wrap)
+pub fn main() -> u8 needs {std.sys.Stdio} fails {std.sys.IoError} {
+    for ch in [1u64,2,3,6,16,255] {
+        for n in [1u64,7,17,120] {
+            for mode in 0..3u64 {
+                let pcm=[0.0f32;30600]
+                let mem=[0.0f32;255]
+                let seed:u32=0x56a9dc31
+                for t in 0..8u64 {
+                    for i in 0..ch*n {
+                        seed=celt_rand(seed)
+                        let v=(seed>>16).to_i32()-32768
+                        if mode==2 {v=v.abs()*if (i/ch+t*n)%23<17 {1} else {-1}}
+                        pcm[i]=v.to_f32()*(if mode==0 {1.0} else if mode==1 {3.0} else {2.0})/32768.0
+                    }
+                    if !opus_pcm_soft_clip(mut pcm[..ch*n],ch,mut mem[..ch]) { return 1 }
+                    let h:u64=14695981039346656037
+                    for v in pcm[..ch*n] {h=(h^v.to_bits().to_u64())*1099511628211}
+                    for v in mem[..ch] {h=(h^v.to_bits().to_u64())*1099511628211}
+                    std.sys.Stdio.write_out(std.bytes.of_str("$ch $n $mode $t $h\n"))?
+                }
+            }
+        }
+    }
+    0
+}
