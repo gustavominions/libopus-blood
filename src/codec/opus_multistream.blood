@@ -72,7 +72,7 @@ pub fn OpusMultiEncoder.encode(mut e: OpusMultiEncoder, pcm: [i16]) -> Option<Ve
             let target_channel = if map < 2 * e.coupled { map & 1 } else { 0 }
             for i in 0..samples { input[i * coded + target_channel] = pcm[i * e.channels + channel] }
         }
-        let packet = [0u8; 1275]
+        let packet = [0u8; 7664]
         let size = match e.encoders[stream].encode(mut e.scratch[stream], input, mut packet) {
             .None => return .None
             .Some(value) => value

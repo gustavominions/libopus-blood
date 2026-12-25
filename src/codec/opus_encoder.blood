@@ -198,31 +198,31 @@ pub fn OpusEncoder.lookahead(e: OpusEncoder) -> u64 { e.rate / 400 + if e.applic
 /// Encodes one packet. `pcm` is interleaved and its length sets the packet duration: 2.5, 5, 10, 20, 40, 60, 80, 100 or 120 ms.
 /// Returns the size of the packet written to `out`; one byte is a silent frame that need not be sent. `None`: the duration is wrong or `out` is too short.
 /// 1276 bytes are enough for a packet of up to 20 ms, `OPUS_MAX_PACKET` for any.
-@overflow(wrap)
 pub fn OpusEncoder.encode(mut e: OpusEncoder, mut k: OpusEncScratch, pcm: [i16], mut out: [u8]) -> Option<u64> {
-    let n = pcm.len() / e.channels
-    if n * e.channels != pcm.len() || out.len() == 0 { return .None }
-    let units = n * 400 / e.rate
-    if units * e.rate != n * 400 { return .None }
-    match units {
-        1 | 2 | 4 | 8 | 16 | 24 | 32 | 40 | 48 => {}
-        _ => return .None
-    }
+    let n = enc_frame_size(e, pcm.len(), out.len())?
     for i in 0..pcm.len() { k.input[i] = pcm[i].to_f32() * (1.0 / 32768.0) }
     enc_packet(mut e, mut k, n, mut out)
 }
 
-/// encodes interleaved float pcm after clipping to the i16 range.
-@overflow(wrap)
 pub fn OpusEncoder.encode_float(mut e: OpusEncoder, mut k: OpusEncScratch, pcm: [f32], mut out: [u8]) -> Option<u64> {
-    if pcm.len() > k.pcm16.len() { return .None }
+    let n = enc_frame_size(e, pcm.len(), out.len())?
     for i in 0..pcm.len() {
-        let scaled = (pcm[i] * 32768.0).floor()
-        k.pcm16[i] = if scaled < -32768.0 { -32768 } else if scaled > 32767.0 { 32767 } else { scaled.to_i16() }
+        let sample = pcm[i]
+        if !sample.is_finite() { return .None }
+        k.input[i] = std.f32.max(-1.0, std.f32.min(1.0, sample))
     }
-    let input = [0i16; 5760]
-    for i in 0..pcm.len() { input[i] = k.pcm16[i] }
-    e.encode(mut k, input[..pcm.len()], mut out)
+    enc_packet(mut e, mut k, n, mut out)
+}
+
+priv fn enc_frame_size(e: OpusEncoder, samples: u64, capacity: u64) -> Option<u64> {
+    if samples > 11520 || samples % e.channels != 0 || capacity == 0 { return .None }
+    let n = samples / e.channels
+    let units = n * 400 / e.rate
+    if units * e.rate != n * 400 { return .None }
+    match units {
+        1 | 2 | 4 | 8 | 16 | 24 | 32 | 40 | 48 => .Some(n),
+        _ => .None,
+    }
 }
 
 /// The largest packet the encoder writes.
@@ -533,7 +533,7 @@ priv fn enc_packet(mut e: OpusEncoder, mut k: OpusEncScratch, n: u64, mut out: [
     let chans = e.channels
     let rate = e.rate.to_i32()
     let size = n.to_i32()
-    let limit: i32 = if out.len() < 1276 { out.len().to_i32() } else { 1276 }
+    let limit: i32 = if out.len() < 7656 { out.len().to_i32() } else { 7656 }
     e.s.range = 0
     if limit == 1 && rate == size * 10 { return .None }
     let frames = rate / size
@@ -636,7 +636,7 @@ priv fn enc_packet(mut e: OpusEncoder, mut k: OpusEncScratch, n: u64, mut out: [
     if e.s.mode == .Silk && e.s.bandwidth > 2 { e.s.mode = .Hybrid }
     if e.s.mode == .Hybrid && e.s.bandwidth <= 2 { e.s.mode = .Silk }
 
-    let job = OpusEncJob { limit, redundancy, celt_to_silk, prefill, equiv, to_celt, silent }
+    let job = OpusEncJob { limit: fix_min(limit, 1276), redundancy, celt_to_silk, prefill, equiv, to_celt, silent }
     let fiftieth = rate / 50
     if !((size > fiftieth && e.s.mode != .Silk) || size > 3 * fiftieth) {
         let toc: u8 = 0
@@ -660,8 +660,7 @@ priv fn enc_packet(mut e: OpusEncoder, mut k: OpusEncScratch, n: u64, mut out: [
         e.analysis.read_part = read_part
     }
     let header: i32 = if count == 2 { 3 } else { 2 + (count - 1) * 2 }
-    let room = if out.len() < 7664 { out.len().to_i32() } else { 7664 }
-    if !c.vbr && c.bitrate != OPUS_BITRATE_MAX { room = fix_min(cbr, room) }
+    let room = limit
     let sum = count + room - header
     let to_mono = e.control.to_mono
     let forced = e.config.channels
@@ -676,7 +675,7 @@ priv fn enc_packet(mut e: OpusEncoder, mut k: OpusEncScratch, n: u64, mut out: [
         j.to_celt = to_celt && i == count - 1
         j.redundancy = redundancy && (j.to_celt || (!to_celt && i == 0))
         j.limit = fix_min(3 * e.s.bitrate / (24 * rate / part), sum / count)
-        j.limit = fix_min(sum - at.to_i32() - i, j.limit)
+        j.limit = fix_min(1276, fix_min(sum - at.to_i32() - i, j.limit))
         if analysed { info = info_get(mut e.analysis, part.to_u64(), e.rate) }
         let used = enc_frame(mut e, mut k, i.to_u64() * part.to_u64() * chans, part.to_u64(), j, info, mut toc, at)
         k.sizes[i.to_u64()] = used

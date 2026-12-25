@@ -14,3 +14,10 @@ out/
 
 # local planning and generated inventories
 *.md
+
+# local test data and profiles
+*.pcm
+*.wav
+*.bit
+*.profraw
+*.profdata

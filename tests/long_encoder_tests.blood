@@ -1,0 +1,41 @@
+namespace opus
+
+test "encoder keeps long stereo cbr budget" {
+    if OpusEncoder.new(48000, 2, .LowDelay) is .Some(enc) {
+        enc.config.bitrate = 192000
+        enc.config.vbr = false
+        enc.config.complexity = 0
+        let scratch = OpusEncScratch.new()
+        let pcm = [0i16; 11520]
+        for i in 0..pcm.len() { pcm[i] = ((i * 26729 % 65536).to_i32() - 32768).to_i16() }
+        let output = Vec.filled(OPUS_MAX_PACKET, 0u8)
+        assert enc.encode(mut scratch, pcm, mut output) is .Some(2880)
+        let p = opus_parse_packet(output[..2880])
+        if p is .Some(layout) {
+            assert layout.count * layout.frame == 5760
+        } else { assert false }
+        let decoder = OpusDecoder.new(2)
+        let dec_scratch = OpusScratch.new()
+        let decoded = [0i16; 11520]
+        assert decoder.decode(mut dec_scratch, output[..2880], mut decoded) is .Some(5760)
+        assert decoder.final_range() == enc.final_range()
+    } else { assert false }
+}
+
+test "float encoder accepts long stereo frames" {
+    if OpusEncoder.new(48000, 2, .LowDelay) is .Some(enc) {
+        enc.config.bitrate = 192000
+        enc.config.vbr = false
+        enc.config.complexity = 0
+        let scratch = OpusEncScratch.new()
+        let pcm = [0.0f32; 11520]
+        for i in 0..pcm.len() { pcm[i] = ((i * 26729 % 65536).to_i32() - 32768).to_f32() / 32768.0 }
+        let output = Vec.filled(OPUS_MAX_PACKET, 0u8)
+        assert enc.encode_float(mut scratch, pcm, mut output) is .Some(2880)
+        let decoder = OpusDecoder.new(2)
+        let dec_scratch = OpusScratch.new()
+        let decoded = [0i16; 11520]
+        assert decoder.decode(mut dec_scratch, output[..2880], mut decoded) is .Some(5760)
+        assert decoder.final_range() == enc.final_range()
+    } else { assert false }
+}
