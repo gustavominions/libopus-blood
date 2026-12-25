@@ -1,0 +1,43 @@
+namespace opus
+
+@overflow(wrap)
+pub fn main() -> u8 needs { std.sys.Stdio } fails { std.sys.IoError } {
+    let digest: u64 = 14695981039346656037
+    let count: u64 = 0
+    let seed: u32 = 0x462bcf75
+    for n in 2..209u64 {
+        for k in 1..129u64 {
+            if !celt_mode_fits(n,k) { continue }
+            for trial in 0..4u64 {
+                let y = [0i32; 208]
+                for pulse in 0..k {
+                    seed ^= seed<<13
+                    seed ^= seed>>17
+                    seed ^= seed<<5
+                    let j = seed.to_u64()%n
+                    y[j] += if (j+trial)%2==0 { 1 } else { -1 }
+                }
+                let enc = OpusRangeEnc.new(16)
+                shape_write_pulses(mut enc,y[..n],k)
+                enc.finish()
+                if enc.s.error { return 1 }
+                let out = enc.output()
+                let dec = OpusRange.new(out)
+                let x = [0.0f32; 208]
+                let yy = celt_read_pulses(mut dec,mut x[..n],k)
+                let expected: i32 = 0
+                for j in 0..n {
+                    if x[j].to_i32()!=y[j] { return 2 }
+                    expected+=y[j]*y[j]
+                }
+                if yy.to_i32()!=expected||dec.rng!=enc.s.rng { return 3 }
+                for b in out { digest=(digest^b.to_u64())*1099511628211 }
+                digest=(digest^enc.s.rng.to_u64())*1099511628211
+                digest=(digest^yy.to_u64())*1099511628211
+                count+=1
+            }
+        }
+    }
+    std.sys.Stdio.write_out(std.bytes.of_str("$count $digest\n"))?
+    0
+}

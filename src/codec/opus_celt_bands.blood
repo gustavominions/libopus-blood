@@ -1,17 +1,23 @@
 /// CELT spectrum shape: PVQ pulses, band splitting, stereo and folding, RFC 6716 §4.3.4. Port of libopus 1.5.2.
 ///
-/// All scratch arrays live in one slice `w` and functions take offsets: left channel spectrum at 0, right at 960,
-/// folding history at 1920 and 2544, temporary copy at 3168, permutation at 3344.
+/// work layout: channels, folding history, band copy and permutation.
 namespace opus
 
-priv const CELT_RIGHT: u64 = 960
-priv const CELT_NORM: u64 = 1920
-priv const CELT_NORM2: u64 = 2544
-priv const CELT_COPY: u64 = 3168
-priv const CELT_SHUFFLE: u64 = 3344
-priv const CELT_WORK: u64 = 3520
+priv const CELT_RIGHT: u64 = 1024
+priv const CELT_NORM: u64 = 2048
+priv const CELT_NORM2: u64 = 3072
+priv const CELT_COPY: u64 = 4096
+priv const CELT_SHUFFLE: u64 = 4304
+priv const CELT_WORK: u64 = 4512
 /// No such offset: there is nothing to fold the band from, or nowhere to save it.
 priv const CELT_NONE: u64 = 0xffff_ffff
+
+priv struct CeltBandView {
+    bands: [i16]
+    logn: [i16]
+    cache_index: [i16]
+    cache_bits: [u8]
+}
 
 /// Shared by all parts of one band.
 @derive(Copy)
@@ -317,8 +323,8 @@ priv fn celt_read_shape(mut r: OpusRange, mut x: [f32], pulses: u64, spread: i32
 
 /// Number of steps of the split angle; 1 means that it is not coded.
 @overflow(wrap)
-priv fn celt_theta_steps(c: CeltBand, n: u64, bits: i32, lm: i32, stereo: bool) -> i32 {
-    let cap = CELT_LOGN400[c.band].to_i32() + lm * 8
+priv fn celt_theta_steps(mode: CeltBandView, c: CeltBand, n: u64, bits: i32, lm: i32, stereo: bool) -> i32 {
+    let cap = mode.logn[c.band].to_i32() + lm * 8
     let ni = n.to_i32()
     let offset = (cap >> 1) - if stereo && n == 2 { 16 } else { 4 }
     let n2 = 2 * ni - 1 - if stereo && n == 2 { 1 } else { 0 }
@@ -333,7 +339,7 @@ priv fn celt_theta_steps(c: CeltBand, n: u64, bits: i32, lm: i32, stereo: bool) 
 
 /// Reads the angle that splits a band of `n` samples into halves (`stereo == false`) or channels.
 @overflow(wrap)
-priv fn celt_read_theta(
+priv fn celt_read_theta(mode: CeltBandView,
     mut c: CeltBand,
     mut r: OpusRange,
     n: u64,
@@ -345,7 +351,7 @@ priv fn celt_read_theta(
     fill: u32,
 ) -> CeltSplit {
     let ni = n.to_i32()
-    let qn = celt_theta_steps(c, n, bits, lm, stereo)
+    let qn = celt_theta_steps(mode, c, n, bits, lm, stereo)
     let before = r.tell_frac()
     let theta: i32 = 0
     let inverted = false
@@ -425,22 +431,22 @@ priv fn celt_band_one(mut c: CeltBand, mut r: OpusRange, mut w: [f32], x: u64) {
 /// The largest table entry the bits can pay for; its cost is taken from the frame.
 @inline
 @overflow(wrap)
-priv fn celt_affordable(mut c: CeltBand, cache: u64, bits: i32) -> u64 {
+priv fn celt_affordable(mode: CeltBandView, mut c: CeltBand, cache: u64, bits: i32) -> u64 {
     let lo: u64 = 0
-    let hi = CELT_CACHE_BITS50[cache].to_u64()
+    let hi = mode.cache_bits[cache].to_u64()
     let want = bits - 1
     for _ in 0..6u64 {
         let mid = (lo + hi + 1) >> 1
-        if CELT_CACHE_BITS50[cache + mid].to_i32() >= want { hi = mid } else { lo = mid }
+        if mode.cache_bits[cache + mid].to_i32() >= want { hi = mid } else { lo = mid }
     }
-    let below = if lo == 0 { -1 } else { CELT_CACHE_BITS50[cache + lo].to_i32() }
-    let q = if want - below <= CELT_CACHE_BITS50[cache + hi].to_i32() - want { lo } else { hi }
-    let cost = if q == 0 { 0 } else { CELT_CACHE_BITS50[cache + q].to_i32() + 1 }
+    let below = if lo == 0 { -1 } else { mode.cache_bits[cache + lo].to_i32() }
+    let q = if want - below <= mode.cache_bits[cache + hi].to_i32() - want { lo } else { hi }
+    let cost = if q == 0 { 0 } else { mode.cache_bits[cache + q].to_i32() + 1 }
     c.left -= cost
     while c.left < 0 && q > 0 {
         c.left += cost
         q -= 1
-        cost = if q == 0 { 0 } else { CELT_CACHE_BITS50[cache + q].to_i32() + 1 }
+        cost = if q == 0 { 0 } else { mode.cache_bits[cache + q].to_i32() + 1 }
         c.left -= cost
     }
     q
@@ -448,7 +454,7 @@ priv fn celt_affordable(mut c: CeltBand, cache: u64, bits: i32) -> u64 {
 
 /// Halves the band while it has more bits than one PVQ vector can hold. Returns the mask of non-empty blocks.
 @overflow(wrap)
-priv fn celt_partition(
+priv fn celt_partition(mode: CeltBandView,
     mut c: CeltBand,
     mut r: OpusRange,
     mut w: [f32],
@@ -461,14 +467,14 @@ priv fn celt_partition(
     gain: f32,
     fill0: u32,
 ) -> u32 {
-    let cache = CELT_CACHE_INDEX50[((lm0 + 1) * 21).to_u64() + c.band].to_u64()
-    let top = CELT_CACHE_BITS50[cache].to_u64()
-    if lm0 != -1 && bits > CELT_CACHE_BITS50[cache + top].to_i32() + 12 && n0 > 2 {
+    let cache = mode.cache_index[(lm0+1).to_u64()*mode.logn.len()+c.band].to_u64()
+    let top = mode.cache_bits[cache].to_u64()
+    if lm0 != -1 && bits > mode.cache_bits[cache + top].to_i32() + 12 && n0 > 2 {
         let n = n0 / 2
         let lm = lm0 - 1
         let fill = if blocks0 == 1 { (fill0 & 1) | (fill0 << 1) } else { fill0 }
         let blocks = (blocks0 + 1) >> 1
-        let s = celt_read_theta(mut c, mut r, n, bits, blocks, blocks0, lm, false, fill)
+        let s = celt_read_theta(mode, mut c, mut r, n, bits, blocks, blocks0, lm, false, fill)
         let delta = s.delta
         if blocks0 > 1 && (s.theta & 0x3fff) != 0 {
             if s.theta > 8192 {
@@ -485,17 +491,17 @@ priv fn celt_partition(
         let up = (blocks0 >> 1).to_u32()
         let side_fill = s.fill >> blocks.to_u32()
         if mbits >= sbits {
-            let cm = celt_partition(mut c, mut r, mut w, x, n, mbits, blocks, low, lm, gain * s.mid, s.fill)
+            let cm = celt_partition(mode, mut c, mut r, mut w, x, n, mbits, blocks, low, lm, gain * s.mid, s.fill)
             let spare = mbits - (before - c.left)
             if spare > 24 && s.theta != 0 { sbits += spare - 24 }
-            return cm | (celt_partition(mut c, mut r, mut w, x + n, n, sbits, blocks, low2, lm, gain * s.side, side_fill) << up)
+            return cm | (celt_partition(mode, mut c, mut r, mut w, x + n, n, sbits, blocks, low2, lm, gain * s.side, side_fill) << up)
         }
-        let cm = celt_partition(mut c, mut r, mut w, x + n, n, sbits, blocks, low2, lm, gain * s.side, side_fill) << up
+        let cm = celt_partition(mode, mut c, mut r, mut w, x + n, n, sbits, blocks, low2, lm, gain * s.side, side_fill) << up
         let spare = sbits - (before - c.left)
         if spare > 24 && s.theta != 16384 { mbits += spare - 24 }
-        return cm | celt_partition(mut c, mut r, mut w, x, n, mbits, blocks, low, lm, gain * s.mid, s.fill)
+        return cm | celt_partition(mode, mut c, mut r, mut w, x, n, mbits, blocks, low, lm, gain * s.mid, s.fill)
     }
-    let q = celt_affordable(mut c, cache, bits)
+    let q = celt_affordable(mode, mut c, cache, bits)
     if q != 0 {
         let k = if q < 8 { q } else { (8 + (q & 7)) << ((q >> 3) - 1) }
         return celt_read_shape(mut r, mut w[x..x + n0], k, c.spread, blocks0, gain)
@@ -532,7 +538,7 @@ priv fn celt_fill(mut seed0: u32, mut w: [f32], x: u64, n0: u64, blocks: u64, lo
 
 /// A single-channel band with a resolution change. `keep` is where to save the shape for folding into later bands.
 @overflow(wrap)
-priv fn celt_band(
+priv fn celt_band(mode: CeltBandView,
     mut c: CeltBand,
     mut r: OpusRange,
     mut w: [f32],
@@ -581,7 +587,7 @@ priv fn celt_band(
     let stride = blocks << join
     let n0 = per >> join
     if blocks > 1 && low != CELT_NONE { celt_deinterleave(mut w, low, n0, stride, long) }
-    let cm = celt_partition(mut c, mut r, mut w, x, n, bits, blocks, low, lm, gain, fill)
+    let cm = celt_partition(mode, mut c, mut r, mut w, x, n, bits, blocks, low, lm, gain, fill)
     if blocks > 1 { celt_interleave(mut w, x, n0, stride, long) }
     for _ in 0..divide {
         blocks = blocks >> 1
@@ -603,7 +609,7 @@ priv fn celt_band(
 
 /// A two-channel band: a common shape and the angle between the channels.
 @overflow(wrap)
-priv fn celt_band_stereo(
+priv fn celt_band_stereo(mode: CeltBandView,
     mut c: CeltBand,
     mut r: OpusRange,
     mut w: [f32],
@@ -623,14 +629,14 @@ priv fn celt_band_stereo(
         if keep != CELT_NONE { w[keep] = w[x] }
         return 1
     }
-    let s = celt_read_theta(mut c, mut r, n, bits, blocks, blocks, lm, true, fill)
+    let s = celt_read_theta(mode, mut c, mut r, n, bits, blocks, blocks, lm, true, fill)
     let cm: u32 = 0
     if n == 2 {
         let sbits: i32 = if s.theta != 0 && s.theta != 16384 { 8 } else { 0 }
         c.left -= s.cost + sbits
         let (a, b) = if s.theta > 8192 { (y, x) } else { (x, y) }
         let sign: f32 = if sbits != 0 && r.bits(1) != 0 { -1.0 } else { 1.0 }
-        cm = celt_band(mut c, mut r, mut w, a, n, s.bits - sbits, blocks, low, lm, keep, 1.0, fill)
+        cm = celt_band(mode, mut c, mut r, mut w, a, n, s.bits - sbits, blocks, low, lm, keep, 1.0, fill)
         w[b] = -sign * w[a + 1]
         w[b + 1] = sign * w[a]
         for j in 0..2u64 {
@@ -646,15 +652,15 @@ priv fn celt_band_stereo(
         let before = c.left
         let side_fill = s.fill >> blocks.to_u32()
         if mbits >= sbits {
-            cm = celt_band(mut c, mut r, mut w, x, n, mbits, blocks, low, lm, keep, 1.0, s.fill)
+            cm = celt_band(mode, mut c, mut r, mut w, x, n, mbits, blocks, low, lm, keep, 1.0, s.fill)
             let spare = mbits - (before - c.left)
             if spare > 24 && s.theta != 0 { sbits += spare - 24 }
-            cm |= celt_band(mut c, mut r, mut w, y, n, sbits, blocks, CELT_NONE, lm, CELT_NONE, s.side, side_fill)
+            cm |= celt_band(mode, mut c, mut r, mut w, y, n, sbits, blocks, CELT_NONE, lm, CELT_NONE, s.side, side_fill)
         } else {
-            cm = celt_band(mut c, mut r, mut w, y, n, sbits, blocks, CELT_NONE, lm, CELT_NONE, s.side, side_fill)
+            cm = celt_band(mode, mut c, mut r, mut w, y, n, sbits, blocks, CELT_NONE, lm, CELT_NONE, s.side, side_fill)
             let spare = sbits - (before - c.left)
             if spare > 24 && s.theta != 16384 { mbits += spare - 24 }
-            cm |= celt_band(mut c, mut r, mut w, x, n, mbits, blocks, low, lm, keep, 1.0, s.fill)
+            cm |= celt_band(mode, mut c, mut r, mut w, x, n, mbits, blocks, low, lm, keep, 1.0, s.fill)
         }
         celt_merge(mut w, x, y, s.mid, n)
     }
@@ -691,22 +697,26 @@ priv fn celt_merge(mut w: [f32], x: u64, y: u64, mid: f32, n: u64) {
 /// All bands of the frame. `total` is the frame's bits in eighths; returns masks of non-empty blocks per band and channel.
 @overflow(wrap)
 priv fn celt_all_bands(
-    mut c: CeltBand,
-    mut r: OpusRange,
-    mut w: [f32],
-    start: u64,
-    end: u64,
-    chans: u64,
-    a: CeltAlloc,
-    tf: [i32; 21],
-    transient: bool,
-    total: i32,
-    lm: u64,
-) -> [u8; 42] {
-    let masks = [0u8; 42]
+    mut c: CeltBand, mut r: OpusRange, mut w: [f32], start: u64, end: u64,
+    chans: u64, a: CeltAlloc, tf: [i32;21], transient: bool, total: i32, lm: u64,
+) -> [u8;42] {
+    let mode = CeltBandView { bands: CELT_EBAND5MS, logn: CELT_LOGN400, cache_index: CELT_CACHE_INDEX50, cache_bits: CELT_CACHE_BITS50 }
+    let masks = celt_all_bands_mode(mode,mut c,mut r,mut w,start,end,chans,a,tf,transient,total,lm)
+    let out=[0u8;42]
+    for i in 0..42u64 { out[i]=masks[i] }
+    out
+}
+
+@overflow(wrap)
+priv fn celt_all_bands_mode(
+    mode: CeltBandView, mut c: CeltBand, mut r: OpusRange, mut w: [f32],
+    start: u64, end: u64, chans: u64, a: CeltAlloc, tf: [i32],
+    transient: bool, total: i32, lm: u64,
+) -> [u8;50] {
+    let masks=[0u8;50]
     let m = 1u64 << lm
     let blocks = if transient { m } else { 1 }
-    let base = m * CELT_EBAND5MS[start].to_u64()
+    let base = m * mode.bands[start].to_u64()
     let dual = a.dual
     let balance = a.balance
     let refresh = true
@@ -714,8 +724,8 @@ priv fn celt_all_bands(
     let slm = lm.to_i32()
     for i in start..end {
         let last = i == end - 1
-        let at = m * CELT_EBAND5MS[i].to_u64()
-        let n = m * CELT_EBAND5MS[i + 1].to_u64() - at
+        let at = m * mode.bands[i].to_u64()
+        let n = m * mode.bands[i + 1].to_u64() - at
         let tell = r.tell_frac()
         if i != start { balance -= tell }
         let left = total - tell - 1
@@ -730,8 +740,8 @@ priv fn celt_all_bands(
         if (at - base >= n || i == start + 1) && (refresh || source == 0) { source = i }
         if i == start + 1 {
             // Hybrid: the second band is wider than the first, so the end of the history is repeated.
-            let n1 = m * celt_width(start).to_u64()
-            let n2 = m * celt_width(start + 1).to_u64()
+            let n1 = m * (mode.bands[start+1]-mode.bands[start]).to_u64()
+            let n2 = m * (mode.bands[start+2]-mode.bands[start+1]).to_u64()
             if n2 > n1 {
                 w.copy_within(CELT_NORM + n1, CELT_NORM + 2 * n1 - n2, n2 - n1)
                 if dual { w.copy_within(CELT_NORM2 + n1, CELT_NORM2 + 2 * n1 - n2, n2 - n1) }
@@ -741,15 +751,15 @@ priv fn celt_all_bands(
         let xm = (1u32 << blocks.to_u32()) - 1
         let ym = xm
         if source != 0 && (c.spread != 3 || blocks > 1 || c.tf < 0) {
-            let from = m * CELT_EBAND5MS[source].to_u64() - base
+            let from = m * mode.bands[source].to_u64() - base
             low = if from > n { from - n } else { 0 }
             let first = source
             loop {
                 first -= 1
-                if m * CELT_EBAND5MS[first].to_u64() <= low + base { break }
+                if m * mode.bands[first].to_u64() <= low + base { break }
             }
             let stop = source
-            while stop < i && m * CELT_EBAND5MS[stop].to_u64() < low + base + n { stop += 1 }
+            while stop < i && m * mode.bands[stop].to_u64() < low + base + n { stop += 1 }
             xm = 0
             ym = 0
             for f in first..stop {
@@ -766,13 +776,13 @@ priv fn celt_all_bands(
         if dual {
             let keep2 = if last { CELT_NONE } else { CELT_NORM2 + at - base }
             let low2 = if low == CELT_NONE { CELT_NONE } else { CELT_NORM2 + low }
-            xm = celt_band(mut c, mut r, mut w, at, n, bits / 2, blocks, low1, slm, keep, 1.0, xm)
-            ym = celt_band(mut c, mut r, mut w, CELT_RIGHT + at, n, bits / 2, blocks, low2, slm, keep2, 1.0, ym)
+            xm = celt_band(mode, mut c, mut r, mut w, at, n, bits / 2, blocks, low1, slm, keep, 1.0, xm)
+            ym = celt_band(mode, mut c, mut r, mut w, CELT_RIGHT + at, n, bits / 2, blocks, low2, slm, keep2, 1.0, ym)
         } else {
             xm = if chans == 2 {
-                celt_band_stereo(mut c, mut r, mut w, at, CELT_RIGHT + at, n, bits, blocks, low1, slm, keep, xm | ym)
+                celt_band_stereo(mode, mut c, mut r, mut w, at, CELT_RIGHT + at, n, bits, blocks, low1, slm, keep, xm | ym)
             } else {
-                celt_band(mut c, mut r, mut w, at, n, bits, blocks, low1, slm, keep, 1.0, xm | ym)
+                celt_band(mode, mut c, mut r, mut w, at, n, bits, blocks, low1, slm, keep, 1.0, xm | ym)
             }
             ym = xm
         }

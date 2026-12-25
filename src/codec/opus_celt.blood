@@ -32,7 +32,7 @@ struct CeltDecoder {
 
 /// Large scratch arrays; their contents are not needed between calls.
 priv struct CeltScratch {
-    w: [f32; 3520] = [0.0; 3520]
+    w: [f32; 4512] = [0.0; 4512]
     freq: [f32; 960] = [0.0; 960]
     freq2: [f32; 960] = [0.0; 960]
     fft: CeltFft = CeltFft {}
@@ -281,7 +281,7 @@ priv fn celt_synthesis(
     let half = n / blocks
     celt_denormalise(k.w[..960], mut k.freq, s.energy[..21], start, end, lm, n, silence)
     if chans == 2 {
-        celt_denormalise(k.w[960..1920], mut k.freq2, s.energy[21..42], start, end, lm, n, silence)
+        celt_denormalise(k.w[CELT_RIGHT..CELT_RIGHT+960], mut k.freq2, s.energy[21..42], start, end, lm, n, silence)
         if s.chans == 1 { for i in 0..n { k.freq[i] = 0.5 * k.freq[i] + 0.5 * k.freq2[i] } }
     }
     if s.downsample > 1 {

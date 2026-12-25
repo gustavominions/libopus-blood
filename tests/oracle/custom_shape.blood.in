@@ -1,0 +1,66 @@
+namespace opus
+
+@overflow(wrap)
+pub fn main() -> u8 needs { std.sys.Stdio } fails { std.sys.IoError } {
+    let id:u64=0
+    for rate in [8000u64,16000,22050,32000,44100,48000,64000,96000] {
+        for frame in [120u64,160,240,320,480,512,720,960,1024] {
+            if celt_mode_new(rate,frame) is .Some(m) {
+                let view=CeltRateView { bands:m.bands, allocation:m.allocation, logn:m.logn }
+                let mode=CeltBandView { bands:m.bands, logn:m.logn, cache_index:m.cache_index, cache_bits:m.cache_bits }
+                for lm in 0..m.max_lm+1 {
+                    for ch in [1u64,2] {
+                        let end=m.effective
+                        let cap=celt_mode_caps(m,lm,ch)
+                        let start:u64=0
+                        let offsets=[0i32;25]
+                        let tf=[0i32;25]
+                        let transient=lm!=0 && frame%3==0
+                        let short:u64=if transient { 1 } else { 0 }
+                        let spread:i32=2
+                        let storage:u64=96
+                        let total=storage.to_i32()*64-1
+                        let budget=total-8
+                        let r=OpusRangeEnc.new(storage)
+                        let a=enc_allocate_mode(view,mut r,start,end,offsets,cap,5,budget,ch,lm,end-2,false,end-1,end-1)
+                        let s=CeltShape {}
+                        let seed:u32=0x456731cf
+                        s.band=CeltBand { intensity:a.intensity,spread,seed,no_inversion:false }
+                        for c in 0..ch {
+                            for b in 0..end {
+                                let at=c*CELT_RIGHT+(m.bands[b].to_u64()<<lm)
+                                let n=(m.bands[b+1]-m.bands[b]).to_u64()<<lm
+                                for i in at..at+n {
+                                    seed^=seed<<13
+                                    seed^=seed>>17
+                                    seed^=seed<<5
+                                    s.w[i]=((seed&65535).to_i32()-32768).to_f32()/32768.0
+                                }
+                                celt_renormalise(mut s.w[at..at+n],1.0)
+                                s.energy[c*m.logn.len()+b]=1.0
+                            }
+                        }
+                        shape_all_bands_mode(mode,mut s,mut r,start,end,ch,a,tf,transient,total,lm,4)
+                        let rng=r.s.rng
+                        r.finish()
+                        if r.s.error { return 1 }
+                        let buf=r.output()
+                        let d=OpusRange.new(buf)
+                        let b=celt_allocate_mode(view,mut d,start,end,offsets,cap,5,budget,ch,lm)
+                        let band=CeltBand { intensity:b.intensity,spread,seed:0x456731cf,no_inversion:false }
+                        let w=[0.0f32;4512]
+                        let masks=celt_all_bands_mode(mode,mut band,mut d,mut w,start,end,ch,b,tf,transient,total,lm)
+                        id+=1
+                        std.sys.Stdio.write_out(std.bytes.of_str("$id $rate $frame $lm $ch $short $storage $rng\n"))?
+                        if d.rng!=rng { return 2 }
+                        let bytes=std.bytes.Bytes.with_capacity(storage*2)
+                        for v in buf { bytes.push_hex(v.to_u64(),2,.Lower) }
+                        let hex=std.text.from_utf8_lossy(bytes.view_of())
+                        std.sys.Stdio.write_out(std.bytes.of_str("$hex\n"))?
+                    }
+                }
+            }
+        }
+    }
+    0
+}
