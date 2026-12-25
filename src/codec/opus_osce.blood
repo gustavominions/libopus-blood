@@ -6,8 +6,8 @@ priv struct OsceDecodeState {
     method:u64=0
     fade:u64=2
     features:OsceFeatures=OsceFeatures {}
-    lace:LaceState=LaceState {}
-    nolace:NoLaceState=NoLaceState {}
+    lace:Vec<LaceState>=Vec.new<LaceState>()
+    nolace:Vec<NoLaceState>=Vec.new<NoLaceState>()
     tail:[i16;16]=[0;16]
     enhanced:bool=false
 }
@@ -15,7 +15,19 @@ priv struct OsceDecodeState {
 priv fn osce_reset(mut s:OsceDecodeState,method:u64) {
     let tail=s.tail
     let enhanced=s.enhanced
-    s=OsceDecodeState {method,tail,enhanced}
+    let lace=move s.lace
+    let nolace=move s.nolace
+    s=OsceDecodeState {method,tail,enhanced,lace,nolace}
+    if method==1 {
+        if !s.lace.is_empty() {s.lace[0]=LaceState {}}
+        s.nolace=Vec.new<NoLaceState>()
+    } else if method==2 {
+        s.lace=Vec.new<LaceState>()
+        if !s.nolace.is_empty() {s.nolace[0]=NoLaceState {}}
+    } else {
+        s.lace=Vec.new<LaceState>()
+        s.nolace=Vec.new<NoLaceState>()
+    }
 }
 
 priv fn osce_method(lace:Vec<LaceModel>,nolace:Vec<NoLaceModel>,complexity:i32) -> u64 {
@@ -46,7 +58,13 @@ priv fn osce_enhance(mut s:OsceDecodeState,lace:Vec<LaceModel>,nolace:Vec<NoLace
     let x=[0.0f32;320]
     let y=[0.0f32;320]
     for i in 0..320u64 {x[i]=out[i].to_f32()/32768.0}
-    let ok=if s.method==1 {s.lace.process(lace[0],mut y,x,features,count,periods)} else {s.nolace.process(nolace[0],mut y,x,features,count,periods)}
+    let ok=if s.method==1 {
+        if s.lace.is_empty() {s.lace.push(LaceState {})}
+        s.lace[0].process(lace[0],mut y,x,features,count,periods)
+    } else {
+        if s.nolace.is_empty() {s.nolace.push(NoLaceState {})}
+        s.nolace[0].process(nolace[0],mut y,x,features,count,periods)
+    }
     if ok {
         if s.fade>1 {s.fade-=1;opus_copy(mut y,x)}
         else {

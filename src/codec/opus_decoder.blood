@@ -160,7 +160,7 @@ pub fn OpusDecoder.load_osce_model(mut d:OpusDecoder,w:NeuralWeights) -> bool {
     d.silk.lace=lace
     d.silk.nolace=nolace
     d.silk.bwe=bwe
-    for c in mut d.silk.ch {c.osce=OsceDecodeState {};c.bwe=Vec.new<BweState>()}
+    for c in mut d.silk.ch {c.osce=Vec.new<OsceDecodeState>();c.bwe=Vec.new<BweState>()}
     true
 }
 

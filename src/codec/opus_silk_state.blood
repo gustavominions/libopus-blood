@@ -85,7 +85,7 @@ struct SilkChannel {
     cng_synth: [i32; 16] = [0; 16]
     cng_gain_q16: i32 = 0
     cng_seed: i32 = 3176576
-    osce:OsceDecodeState=OsceDecodeState {}
+    osce:Vec<OsceDecodeState>=Vec.new<OsceDecodeState>()
     bwe:Vec<BweState>=Vec.new<BweState>()
     rs: SencResampler = SencResampler {}
 }

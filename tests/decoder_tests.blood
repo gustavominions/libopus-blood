@@ -51,8 +51,12 @@ test "opus decoder matches libopus silk and hybrid vectors" {
     let pcm = [0i16; 960]
     assert decoder.decode(mut scratch, silk, mut pcm) is .Some(960)
     assert decoder.final_range() == 46677384
+    assert decoder.silk.ch[0].osce.is_empty()
     assert decoder.decode(mut scratch, hybrid, mut pcm) is .Some(960)
     assert decoder.final_range() == 1121831424
+    assert decoder.silk.ch[0].osce.is_empty()
+    assert decoder.conceal(mut scratch,960,mut pcm)==960
+    assert decoder.silk.ch[0].osce.is_empty()
 }
 
 test "opus decoder rejects empty packet and short output" {
