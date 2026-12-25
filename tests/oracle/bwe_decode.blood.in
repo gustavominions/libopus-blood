@@ -1,0 +1,53 @@
+namespace opus
+@overflow(wrap)
+pub fn main() -> u8 needs {std.sys.Stdio,std.sys.Fs} fails {std.sys.IoError} {
+    let w=match NeuralWeights.new(std.sys.Fs.read("weights.bin")?) {.Some(v)=>v,_=>return 1}
+    let records=std.sys.Fs.read("records.bin")?
+    let last:u64=0
+    let d=OpusDecoder.new(1)
+    let k=OpusScratch.new()
+    let pcm=[0i16;1920]
+    let at:u64=0
+    let count:u64=0
+    let mismatch:u64=0
+    let max:i32=0
+    while at<records.len() {
+        let id=neural_u32(records,at).to_u64()
+        let rate=neural_u32(records,at+4).to_u64()
+        let ch=neural_u32(records,at+8).to_u64()
+        let complexity=neural_u32(records,at+12).to_i32()
+        let n=neural_u32(records,at+16).to_u64()
+        let len=neural_u32(records,at+20).to_u64()
+        let range=neural_u32(records,at+24)
+        let fec=neural_u32(records,at+28)!=0
+        let enabled=neural_u32(records,at+32)!=0
+        at+=36
+        let packet=records[at..at+len]
+        at+=len
+        if id!=last {
+            d=match OpusDecoder.new_rate(rate,ch) {.Some(v)=>v,_=>return 2}
+            if !d.load_osce_model(w)||!d.set_complexity(complexity) {return 3}
+            last=id
+        }
+        d.set_osce_bwe(enabled)
+        if count%48==32 {d.reset()}
+        if len==0 {
+            if d.conceal(mut k,n,mut pcm)!=n {return 4}
+        } else if fec {
+            if d.decode_fec(mut k,packet,n,mut pcm)!=.Some(n) {return 5}
+        } else if d.decode(mut k,packet,mut pcm)!=.Some(n) {return 6}
+        if d.final_range()!=range {return 7}
+        let diff:i32=0
+        for i in 0..n*ch {
+            let v=(records[at].to_u16()|(records[at+1].to_u16()<<8)).to_i16().to_i32()
+            at+=2
+            diff=fix_max(diff,(pcm[i].to_i32()-v).abs())
+        }
+        if diff>0 {mismatch+=1;if mismatch<20 {std.sys.Stdio.write_out(std.bytes.of_str("case $id frame $count diff $diff\n"))?}}
+        max=fix_max(max,diff)
+        count+=1
+    }
+    std.sys.Stdio.write_out(std.bytes.of_str("$count bwe decoded frames, $mismatch mismatches, max $max\n"))?
+    if count!=2880||mismatch!=0 {return 8}
+    0
+}

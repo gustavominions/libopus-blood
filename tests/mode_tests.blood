@@ -1428,3 +1428,16 @@ test "osce decoder rejects missing model weights" {
         assert osce_method(d.silk.lace,d.silk.nolace,d.silk.complexity)==0
     } else {assert false}
 }
+
+test "bwe decoder control survives reset without model" {
+    let d=OpusDecoder.new(1)
+    d.set_osce_bwe(true)
+    assert d.osce_bwe()
+    assert d.set_complexity(4)
+    d.reset()
+    assert d.osce_bwe()
+    assert d.complexity()==4
+    assert d.silk.bwe.is_empty()
+    let s=BweState.new()
+    assert s.features.spectrum[0].r==1.0e-9
+}

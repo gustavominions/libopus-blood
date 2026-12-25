@@ -97,12 +97,16 @@ pub fn OpusDecoder.reset(mut d: OpusDecoder) {
     let model=d.celt.neural_model.clone()
     let lace=move d.silk.lace
     let nolace=move d.silk.nolace
+    let bwe=move d.silk.bwe
+    let bwe_enabled=d.silk.bwe_enabled
     d = opus_decoder_new(d.rate, d.channels)
     d.decode_gain = gain
     d.gain_scale = scale
     d.complexity = complexity
     d.silk.lace=lace
     d.silk.nolace=nolace
+    d.silk.bwe=bwe
+    d.silk.bwe_enabled=bwe_enabled
     d.silk.complexity=complexity
     d.set_phase_inversion_disabled(inversion)
     d.silk_pitch = pitch
@@ -143,14 +147,21 @@ pub fn OpusDecoder.set_complexity(mut d: OpusDecoder, complexity: i32) -> bool {
 pub fn OpusDecoder.load_osce_model(mut d:OpusDecoder,w:NeuralWeights) -> bool {
     let lace=Vec.new<LaceModel>()
     let nolace=Vec.new<NoLaceModel>()
+    let bwe=Vec.new<BweModel>()
     if LaceModel.new(w) is .Some(m) {lace.push(m)}
     if NoLaceModel.new(w) is .Some(m) {nolace.push(m)}
-    if lace.is_empty()&&nolace.is_empty() {return false}
+    if BweModel.new(w) is .Some(m) {bwe.push(m)}
+    if lace.is_empty()&&nolace.is_empty()&&bwe.is_empty() {return false}
     d.silk.lace=lace
     d.silk.nolace=nolace
-    for c in mut d.silk.ch {c.osce=OsceDecodeState {}}
+    d.silk.bwe=bwe
+    for c in mut d.silk.ch {c.osce=OsceDecodeState {};c.bwe=Vec.new<BweState>()}
     true
 }
+
+pub fn OpusDecoder.set_osce_bwe(mut d:OpusDecoder,enabled:bool) {d.silk.bwe_enabled=enabled}
+
+pub fn OpusDecoder.osce_bwe(d:OpusDecoder) -> bool {d.silk.bwe_enabled}
 
 pub fn OpusDecoder.set_phase_inversion_disabled(mut d: OpusDecoder, disabled: bool) {
     d.celt.no_inversion = disabled
@@ -462,6 +473,7 @@ priv fn opus_continue(mut d: OpusDecoder, mut w: OpusWork, mut out0: [f32], mut 
 @overflow(wrap)
 priv fn opus_silk(mut d: OpusDecoder, mut w: OpusWork, mut r: OpusRange, p: OpusPacket, n: u64, fec: bool) {
     if d.prev_mode == .Celt { d.silk.reset() }
+    d.silk.bwe_silk=p.mode==.Silk
     let done: u64 = 0
     while done < n*d.scale/d.downsample {
         done += d.silk.frame(
@@ -502,9 +514,15 @@ priv fn opus_conceal(mut d: OpusDecoder, mut w: OpusWork, mut out0: [f32], mut o
 }
 
 priv fn opus_conceal_step(mut d: OpusDecoder, mut w: OpusWork, mode: OpusMode, mut out0: [f32], mut out1: [f32], n: u64) {
-    if mode == .Silk {
+    let bwe=mode!=.Celt&&d.silk.bwe_enabled&&!d.silk.bwe.is_empty()&&d.complexity>=4&&d.rate==48000&&d.silk.ch[0].fs_khz==16
+    if mode == .Silk||bwe {
         out0.fill(0.0)
         out1.fill(0.0)
+        if bwe&&mode==.Hybrid {
+            let quiet=[0xffu8,0xff]
+            let q=OpusRange.new(quiet)
+            opus_celt_frame(mut d,mut w,mut q,2,mut out0,mut out1,120,d.stream_channels,0,d.end_band,[])
+        }
     } else {
         let start: u64 = if mode == .Hybrid { 17 } else { 0 }
         let none: [u8] = []

@@ -19,6 +19,10 @@ struct SilkDecoder {
     complexity:i32=0
     lace:Vec<LaceModel>=Vec.new<LaceModel>()
     nolace:Vec<NoLaceModel>=Vec.new<NoLaceModel>()
+    bwe:Vec<BweModel>=Vec.new<BweModel>()
+    bwe_enabled:bool=false
+    bwe_silk:bool=false
+    bwe_prev:u64=0
     /// Internal channels in the previous packet.
     channels: u64 = 0
     prev_mid_only: bool = false
@@ -33,6 +37,7 @@ pub fn SilkDecoder.new(api_channels: u64, api_khz: u64) -> SilkDecoder { SilkDec
 pub fn SilkDecoder.reset(mut s: SilkDecoder) {
     for c in mut s.ch { c = SilkChannel {} }
     s.prev_mid_only = false
+    s.bwe_prev=0
     s.pred_prev_q13 = [0, 0]
     s.mid = [0, 0]
     s.side = [0, 0]
@@ -129,10 +134,11 @@ pub fn SilkDecoder.frame(
     }
 
     let n = len * s.api_khz / fs_khz.to_u64()
-    s.ch[0].rs.run(x0[1..1 + len], mut out0[..n])
+    let bwe=s.bwe_enabled&&!s.bwe.is_empty()&&s.complexity>=4&&s.api_khz==48&&fs_khz==16&&(s.bwe_silk||lost)&&(len==160||len==320)
+    bwe_resample(mut s.ch[0],s.bwe,bwe,s.bwe_prev,x0[1..1+len],mut out0[..n])
     if s.api_channels == 2 {
         if channels == 2 {
-            s.ch[1].rs.run(x1[1..1 + len], mut out1[..n])
+            bwe_resample(mut s.ch[1],s.bwe,bwe,s.bwe_prev,x1[1..1+len],mut out1[..n])
         } else if to_mono {
             // First frame after stereo: the right channel plays out its own filter.
             s.ch[1].rs.run(x0[1..1 + len], mut out1[..n])
@@ -141,6 +147,7 @@ pub fn SilkDecoder.frame(
         }
     }
 
+    s.bwe_prev=if bwe {2} else {1}
     if lost {
         for n in 0..channels { s.ch[n].last_gain = 10 }
     } else {
