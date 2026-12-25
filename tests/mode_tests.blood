@@ -716,3 +716,12 @@ test "dred packet extension framing" {
         assert e.dred_duration()==104
     } else {assert false}
 }
+
+test "dred sample extent and validation" {
+    let f=DredFeatures {offset:-8,count:16,features:Vec.filled(320,0.0f32)}
+    assert f.start(48000)==8640&&f.end(48000)==960
+    let d=OpusDecoder.new(1)
+    let k=OpusScratch.new()
+    let pcm=[0i16;960]
+    assert d.decode_dred(mut k,f,960,960,mut pcm) is .None
+}

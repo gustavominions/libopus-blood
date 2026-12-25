@@ -28,6 +28,10 @@ struct CeltDecoder {
     log1: [f32; 42] = [-28.0; 42]
     log2: [f32; 42] = [-28.0; 42]
     floor: [f32; 42] = [0.0; 42]
+    neural:Option<CeltNeuralPlc>=.None
+    neural_model:Option<LpcnetPlcModel>=.None
+    neural_complexity:i32=0
+    plc_duration:i32=0
 }
 
 /// Large scratch arrays; their contents are not needed between calls.
@@ -45,6 +49,8 @@ pub fn CeltDecoder.reset(mut s: CeltDecoder) {
     s.mem.items.fill(0.0)
     s.rng = 0
     s.lost = 0
+    s.plc_duration=0
+    if s.neural is .Some(original) {let v=original;v.last=false;v.fill=0;s.neural=.Some(v)}
     s.plc_noise = true
     s.plc_pitch = 0
     s.plc_decay = [0.0; 2]
@@ -172,6 +178,8 @@ pub fn CeltDecoder.frame(
     s.rng = r.rng
     celt_output(mut s, mut out0, mut out1, n)
     s.lost = 0
+    s.plc_duration=0
+    if s.neural is .Some(original) {let v=original;v.last=false;v.state.blend=false;s.neural=.Some(v)}
     s.fold = false
     r.tell() <= total
 }

@@ -75,12 +75,21 @@ pub fn OpusDecoder.reset(mut d: OpusDecoder) {
     let complexity = d.complexity
     let inversion = d.celt.no_inversion
     let pitch = d.silk_pitch
+    let neural=d.celt.neural
+    let model=d.celt.neural_model.clone()
     d = opus_decoder_new(d.rate, d.channels)
     d.decode_gain = gain
     d.gain_scale = scale
     d.complexity = complexity
     d.celt.no_inversion = inversion
     d.silk_pitch = pitch
+    d.celt.neural_complexity=complexity
+    d.celt.neural_model=model
+    if neural is .Some(original) {
+        let v=original
+        v.state.reset();v.fill=0;v.last=false;v.preemph=0.0
+        d.celt.neural=.Some(v)
+    }
 }
 
 pub fn OpusDecoder.sample_rate(d: OpusDecoder) -> u64 { d.rate }
@@ -103,6 +112,7 @@ pub fn OpusDecoder.set_gain(mut d: OpusDecoder, gain: i32) -> bool {
 pub fn OpusDecoder.set_complexity(mut d: OpusDecoder, complexity: i32) -> bool {
     if complexity < 0 || complexity > 10 { return false }
     d.complexity = complexity
+    d.celt.neural_complexity=complexity
     true
 }
 
@@ -166,6 +176,7 @@ pub fn OpusDecoder.conceal(mut d: OpusDecoder, mut k: OpusScratch, samples: u64,
     let unit = 120 / d.downsample
     let n = samples / unit * unit
     if n > OPUS_MAX_SAMPLES / d.downsample || n * d.channels > pcm.len() { return 0 }
+    opus_neural_clear(mut d)
     opus_conceal(mut d, mut k.work, mut k.pcm0, mut k.pcm1, n * d.downsample)
     d.range = 0
     if n != 0 { d.last_duration = n }
@@ -178,6 +189,7 @@ pub fn OpusDecoder.conceal_float(mut d: OpusDecoder, mut k: OpusScratch, samples
     let unit = 120 / d.downsample
     let n = samples / unit * unit
     if n > OPUS_MAX_SAMPLES / d.downsample || n * d.channels > pcm.len() { return 0 }
+    opus_neural_clear(mut d)
     opus_conceal(mut d, mut k.work, mut k.pcm0, mut k.pcm1, n * d.downsample)
     d.range = 0
     if n != 0 { d.last_duration = n }
@@ -210,6 +222,7 @@ pub fn OpusDecoder.decode_fec_float(mut d: OpusDecoder, mut k: OpusScratch, pack
 @overflow(wrap)
 priv fn opus_run_fec(mut d: OpusDecoder, mut k: OpusScratch, packet: [u8], samples: u64) -> bool {
     if samples == 0 || samples > OPUS_MAX_SAMPLES / d.downsample || samples % (120 / d.downsample) != 0 { return false }
+    opus_neural_clear(mut d)
     let n = samples * d.downsample
     if packet.len() == 0 {
         opus_conceal(mut d, mut k.work, mut k.pcm0[..samples], mut k.pcm1[..samples], n)
@@ -255,6 +268,7 @@ pub fn OpusDecoder.final_range(d: OpusDecoder) -> u32 { d.range }
 /// Decodes the packet into the two planar scratch buffers.
 @overflow(wrap)
 priv fn opus_run_packet(mut d: OpusDecoder, mut k: OpusScratch, packet: [u8], p: OpusPacket, clip: bool) -> bool {
+    opus_neural_clear(mut d)
     d.stream_channels = p.channels
     d.packet_mode = p.mode
     d.bandwidth = opus_decoder_bandwidth(packet[0])

@@ -1,0 +1,33 @@
+namespace opus
+@overflow(wrap)
+pub fn main() -> u8 needs {std.sys.Stdio,std.sys.Fs} fails {std.sys.IoError} {
+    let data=std.sys.Fs.read("weights_blob_dred_decode.bin")?
+    let w=match NeuralWeights.new(data) {.Some(v)=>v,_=>return 1}
+    let m=match LpcnetPlcModel.new(w) {.Some(v)=>v,_=>return 2}
+    for trial in 0..128u64 {
+        let ch=1+trial%2
+        let st=CeltDecoder.new(ch)
+        let s=CeltNeuralPlc {}
+        let seed:u32=0x44bcd89f+trial.to_u32()
+        for i in 0..CELT_MEM*ch {seed=celt_rand(seed);st.mem[i]=((seed>>16).to_i32()-32768).to_f32()/4.0}
+        let fec=[0.0f32;20]
+        if trial%3==1 {
+            for _ in 0..8u64 {
+                for i in 0..20u64 {seed=celt_rand(seed);fec[i]=((seed>>16).to_i32()-32768).to_f32()/16384.0}
+                if !s.state.fec_add(.Some(fec)) {return 3}
+            }
+        }
+        celt_neural_prepare(st,mut s)
+        let h:u64=14695981039346656037
+        for v in s.state.pcm {h=(h^v.to_bits().to_u64())*1099511628211}
+        h=(h^s.preemph.to_bits().to_u64())*1099511628211
+        for f in 0..1+trial%8 {
+            let n=120u64<<((trial+f)%4)
+            if !celt_neural_synth(mut st.mem,ch,mut s,m,n) {return 4}
+            s.last=true
+            for v in st.mem {h=(h^v.to_bits().to_u64())*1099511628211}
+        }
+        std.sys.Stdio.write_out(std.bytes.of_str("$trial $h\n"))?
+    }
+    0
+}
