@@ -173,19 +173,21 @@ priv fn project_mix_float(coeff:[i16],dim:u64,values:[f32],mut out:[f32],pre:f32
     }
 }
 
+@inline(always)
 @overflow(wrap)
-priv fn project_mix_float4(coeff:[i16],dim:u64,values:[f32],mut out:[f32],post:f32) {
+priv fn project_mix_float4(coeff:[i16],dim:u64,values:[f32],mut out:[f32],pre:f32,post:f32) {
     let cols=values.len()/4
     let rows=out.len()/4
     let row=0u64
     let scale=std.simd.f32x8.splat(post)
+    let coeff_scale=std.simd.f32x8.splat(pre)
     while row+8<=rows {
         let a=std.simd.f32x8.splat(0.0)
         let b=a
         let c=a
         let d=a
         for col in 0..cols {
-            let v=std.simd.i32x8.to_f32(project_coeff8(coeff,col*dim+row))
+            let v=std.simd.i32x8.to_f32(project_coeff8(coeff,col*dim+row))*coeff_scale
             a+=v*std.simd.f32x8.splat(values[col])
             b+=v*std.simd.f32x8.splat(values[cols+col])
             c+=v*std.simd.f32x8.splat(values[2*cols+col])
@@ -203,7 +205,7 @@ priv fn project_mix_float4(coeff:[i16],dim:u64,values:[f32],mut out:[f32],post:f
         let c=a
         let d=a
         for col in 0..cols {
-            let v=coeff[col*dim+row].to_f32()
+            let v=coeff[col*dim+row].to_f32()*pre
             a+=v*values[col]
             b+=v*values[cols+col]
             c+=v*values[2*cols+col]
@@ -237,6 +239,56 @@ priv fn project_mix16(coeff:[i16],values:[i32],mut out:[i16]) {
         let sum=0i32
         for col in 0..values.len() {sum+=(values[col]*coeff[col*rows+row].to_i32()+16384)>>15}
         out[row]=sum.to_i16()
+        row+=1
+    }
+}
+
+@overflow(wrap)
+priv fn project_mix16x4(coeff:[i16],values:[i32],mut out:[i16]) {
+    let rows=out.len()/4
+    let row=0u64
+    let round=std.simd.i32x8.splat(16384)
+    let shift=std.simd.i32x8.splat(15)
+    while row+8<=rows {
+        let a=std.simd.i32x8.splat(0)
+        let b=a
+        let c=a
+        let d=a
+        for col in 0..rows {
+            let v=project_coeff8(coeff,col*rows+row)
+            a+=(std.simd.i32x8.splat(values[col])*v+round)>>shift
+            b+=(std.simd.i32x8.splat(values[rows+col])*v+round)>>shift
+            c+=(std.simd.i32x8.splat(values[2*rows+col])*v+round)>>shift
+            d+=(std.simd.i32x8.splat(values[3*rows+col])*v+round)>>shift
+        }
+        let av=std.simd.i32x8.to_array(a)
+        let bv=std.simd.i32x8.to_array(b)
+        let cv=std.simd.i32x8.to_array(c)
+        let dv=std.simd.i32x8.to_array(d)
+        for j in 0..8u64 {
+            out[row+j]=av[j].to_i16()
+            out[rows+row+j]=bv[j].to_i16()
+            out[2*rows+row+j]=cv[j].to_i16()
+            out[3*rows+row+j]=dv[j].to_i16()
+        }
+        row+=8
+    }
+    while row<rows {
+        let a=0i32
+        let b=a
+        let c=a
+        let d=a
+        for col in 0..rows {
+            let v=coeff[col*rows+row].to_i32()
+            a+=(values[col]*v+16384)>>15
+            b+=(values[rows+col]*v+16384)>>15
+            c+=(values[2*rows+col]*v+16384)>>15
+            d+=(values[3*rows+col]*v+16384)>>15
+        }
+        out[row]=a.to_i16()
+        out[rows+row]=b.to_i16()
+        out[2*rows+row]=c.to_i16()
+        out[3*rows+row]=d.to_i16()
         row+=1
     }
 }
@@ -321,10 +373,21 @@ priv fn fixed_project_mix_encode24(coeff:[i16],dim:u64,values:[i32],mut out:[i32
 @overflow(wrap)
 priv fn project_write16(d: OpusProjectionDecoder,n:u64,mut pcm:[i16]) {
     let rows=d.matrix.rows
-    let samples=[0i32;255]
-    for i in 0..n {
+    let samples=[0i32;1020]
+    let i=0u64
+    if rows>=8 {
+        while i+4<=n {
+            for j in 0..4u64 {
+                for col in 0..rows {samples[j*rows+col]=opus_to_i16(opus_multi_sample(d.decoder,col,i+j))}
+            }
+            project_mix16x4(d.matrix.data,samples[..4*rows],mut pcm[i*rows..(i+4)*rows])
+            i+=4
+        }
+    }
+    while i<n {
         for col in 0..rows {samples[col]=opus_to_i16(opus_multi_sample(d.decoder,col,i))}
         project_mix16(d.matrix.data,samples[..rows],mut pcm[i*rows..(i+1)*rows])
+        i+=1
     }
 }
 
@@ -344,12 +407,23 @@ priv fn project_write24(d: OpusProjectionDecoder, n: u64, mut pcm: [i32]) {
 }
 
 @overflow(wrap)
-priv fn project_write_float(d: OpusProjectionDecoder,n:u64,mut pcm:[f32]) {
+priv fn project_write_float(d:OpusProjectionDecoder,n:u64,mut pcm:[f32]) {
     let rows=d.matrix.rows
-    let samples=[0f32;255]
-    for i in 0..n {
+    let samples=[0f32;1020]
+    let i=0u64
+    if rows>=8 {
+        while i+4<=n {
+            for j in 0..4u64 {
+                for col in 0..rows {samples[j*rows+col]=opus_multi_sample(d.decoder,col,i+j)}
+            }
+            project_mix_float4(d.matrix.data,rows,samples[..4*rows],mut pcm[i*rows..(i+4)*rows],1.0/32768.0,1.0)
+            i+=4
+        }
+    }
+    while i<n {
         for col in 0..rows {samples[col]=opus_multi_sample(d.decoder,col,i)}
         project_mix_float(d.matrix.data,rows,samples[..rows],mut pcm[i*rows..(i+1)*rows],1.0/32768.0,1.0)
+        i+=1
     }
 }
 

@@ -70,7 +70,7 @@ test "projection row blocks preserve scalar sums" {
             pcm24[j]=seed.to_i32()
             decoded[j]=pcm[j].to_i32()
         }
-        project_mix_float4(coeff,dim,fp,mut tile,1.0/32768.0)
+        project_mix_float4(coeff,dim,fp,mut tile,1.0,1.0/32768.0)
         for i in 0..4u64 {
             project_mix_float(coeff,dim,fp[i*rows..(i+1)*rows],mut output,1.0,1.0/32768.0)
             for j in 0..rows {
@@ -112,6 +112,36 @@ test "projection row blocks preserve scalar sums" {
                 let v=std.num.min(16777216i64,std.num.max(-16777216i64,(wide+16384)>>15)).to_i32()
                 assert fixed16[j]==(if res24 {sum<<1} else {fix_sat16((sum+64)>>7).to_i32()})
                 assert fixed24[j]==(if res24 {v} else {opus_fixed_res16(v,true).to_i32()})
+            }
+        }
+    }
+}
+
+
+test "projection decoder tiles preserve rounded sums" {
+    let seed:u32=0x29c3a717
+    for rows in [1u64,4,8,9,16,36,169,171,255] {
+        let matrix=Vec.filled(rows*rows,0i16)
+        let values=Vec.filled(rows*4,0i32)
+        let fp=Vec.filled(rows*4,0f32)
+        let out=Vec.filled(rows*4,0i16)
+        let floats=Vec.filled(rows*4,0f32)
+        let expected=Vec.filled(rows,0i16)
+        let expected_float=Vec.filled(rows,0f32)
+        for i in 0..matrix.len() {seed=celt_rand(seed);matrix[i]=seed.to_i16()}
+        for i in 0..values.len() {
+            seed=celt_rand(seed)
+            values[i]=seed.to_i16().to_i32()
+            fp[i]=values[i].to_f32()/32768.0
+        }
+        project_mix16x4(matrix,values,mut out)
+        project_mix_float4(matrix,rows,fp,mut floats,1.0/32768.0,1.0)
+        for j in 0..4u64 {
+            project_mix16(matrix,values[j*rows..(j+1)*rows],mut expected)
+            project_mix_float(matrix,rows,fp[j*rows..(j+1)*rows],mut expected_float,1.0/32768.0,1.0)
+            for i in 0..rows {
+                assert out[j*rows+i]==expected[i]
+                assert floats[j*rows+i].to_bits()==expected_float[i].to_bits()
             }
         }
     }

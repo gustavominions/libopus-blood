@@ -21,7 +21,7 @@ pub fn main()->u8 needs {std.sys.Stdio,std.sys.Env} fails {std.sys.IoError} {
         input[trial]=(trial.to_f32()-32.0)/32768.0
         if tile {
             for i in 0..samples/4 {
-                project_mix_float4(matrix,dim,input[i*4*rows..(i+1)*4*rows],mut output[i*4*rows..(i+1)*4*rows],1.0/32768.0)
+                project_mix_float4(matrix,dim,input[i*4*rows..(i+1)*4*rows],mut output[i*4*rows..(i+1)*4*rows],1.0,1.0/32768.0)
             }
         } else {
             for i in 0..samples {

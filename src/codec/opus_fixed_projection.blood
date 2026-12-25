@@ -67,10 +67,21 @@ pub fn OpusFixedProjectionDecoder.conceal(mut d: OpusFixedProjectionDecoder, sam
 @overflow(wrap)
 priv fn fixed_project_write(d:OpusFixedProjectionDecoder,n:u64,mut pcm:[i16]) {
     let rows=d.matrix.rows
-    let samples=[0i32;255]
-    for i in 0..n {
+    let samples=[0i32;1020]
+    let i=0u64
+    if rows>=8 {
+        while i+4<=n {
+            for j in 0..4u64 {
+                for col in 0..rows {samples[j*rows+col]=opus_fixed_multi_sample(d.decoder,col,i+j).to_i32()}
+            }
+            project_mix16x4(d.matrix.data,samples[..4*rows],mut pcm[i*rows..(i+4)*rows])
+            i+=4
+        }
+    }
+    while i<n {
         for col in 0..rows {samples[col]=opus_fixed_multi_sample(d.decoder,col,i).to_i32()}
         project_mix16(d.matrix.data,samples[..rows],mut pcm[i*rows..(i+1)*rows])
+        i+=1
     }
 }
 

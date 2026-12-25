@@ -197,10 +197,21 @@ pub fn OpusFixedProjectionDecoder.conceal24(mut d:OpusFixedProjectionDecoder,sam
 
 priv fn fixed_project_write_float(d:OpusFixedProjectionDecoder,n:u64,mut pcm:[f32]) {
     let rows=d.matrix.rows
-    let values=[0f32;255]
-    for i in 0..n {
+    let values=[0f32;1020]
+    let i=0u64
+    if rows>=8 {
+        while i+4<=n {
+            for j in 0..4u64 {
+                for col in 0..rows {values[j*rows+col]=opus_fixed_multi_sample24(d.decoder,col,i+j).to_f32()/8388608.0}
+            }
+            project_mix_float4(d.matrix.data,rows,values[..4*rows],mut pcm[i*rows..(i+4)*rows],1.0/32768.0,1.0)
+            i+=4
+        }
+    }
+    while i<n {
         for col in 0..rows {values[col]=opus_fixed_multi_sample24(d.decoder,col,i).to_f32()/8388608.0}
         project_mix_float(d.matrix.data,rows,values[..rows],mut pcm[i*rows..(i+1)*rows],1.0/32768.0,1.0)
+        i+=1
     }
 }
 
