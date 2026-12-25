@@ -289,7 +289,7 @@ priv fn fixed_enc_packet(mut e: OpusFixedEncoder, mut k: OpusFixedEncScratch, n:
     let chans = e.channels
     let rate = e.rate.to_i32()
     let size = n.to_i32()
-    let packet_cap=if e.qext {22956u64} else {7656u64}
+    let packet_cap=if e.qext {22950u64} else {7656u64}
     let limit=std.num.min(out.len(),packet_cap).to_i32()
     k.qext_sizes.fill(0)
     k.qext_used=0
@@ -400,11 +400,12 @@ priv fn fixed_enc_packet(mut e: OpusFixedEncoder, mut k: OpusFixedEncScratch, n:
     let count = size / part
     let header: i32 = if count == 2 { 3 } else { 2 + (count - 1) * 2 }
     let room = limit
-    let sum=count+room-header-if e.qext&&e.s.mode==.Celt {6*count} else {0}
+    let sum=count+room-header-if e.qext {count} else {0}
     let to_mono = e.control.to_mono
     let forced = e.config.channels
     if to_mono { forced = 1 } else { e.s.prev_channels = e.s.stream_channels }
     let at: u64 = 0
+    let packed:u64=0
     let quiet: i32 = 0
     let toc: u8 = 0
     for i in 0..count {
@@ -414,13 +415,24 @@ priv fn fixed_enc_packet(mut e: OpusFixedEncoder, mut k: OpusFixedEncScratch, n:
         j.to_celt = to_celt && i == count - 1
         j.redundancy = redundancy && (j.to_celt || (!to_celt && i == 0))
         j.limit = fix_min(3 * e.s.bitrate / (24 * rate / part), sum / count)
-        j.limit=fix_min(if e.qext&&e.s.mode==.Celt {3826} else {1276},fix_min(sum-at.to_i32()-k.qext_used.to_i32()-i,j.limit))
+        if e.qext {
+            j.limit-=j.limit/254
+            j.limit=fix_min(sum-packed.to_i32(),j.limit)
+        } else {
+            j.limit=fix_min(if e.qext&&e.s.mode==.Celt {3826} else {1276},fix_min(sum-at.to_i32()-k.qext_used.to_i32()-i,j.limit))
+        }
+        let frame_limit=j.limit
+        if e.qext {j.limit=fix_min(j.limit,if e.s.mode==.Celt {3826} else {1276})}
         let from = i.to_u64() * part.to_u64() * chans
         j.silent = fixed_enc_silent(k.input[from..from + part.to_u64() * chans])
         let used = fixed_enc_frame(mut e, mut k, i.to_u64() * part.to_u64() * chans, part.to_u64(), j, mut toc, at)
         k.sizes[i.to_u64()]=used
         if used!=0&&k.celt.qext_len!=0 {fixed_enc_save_qext(mut k,i.to_u64())}
         if used==0 { quiet += 1 }
+        if e.qext {
+            let ext=k.qext_sizes[i.to_u64()]
+            packed+=enc_inner_size(used,ext,frame_limit.to_u64(),!c.vbr)
+        }
         at += used
     }
     e.s.more = false
@@ -581,7 +593,9 @@ priv fn fixed_enc_frame(
     e.s.hp_smooth = fix_mlawb(e.s.hp_smooth, smooth - e.s.hp_smooth, 983)
     let new = ahead * chans
     let end = new + n * chans
-    if e.res24 {
+    if e.qext&&e.application!=.Voip {
+        fixed_enc_copy(mut k.pcm[new..end],k.input[from..from+n*chans])
+    } else if e.res24 {
         if e.application==.Voip {fixed_enc_hp24(k.input[from..from+n*chans],mut k.pcm[new..end],fix_log2lin(e.s.hp_smooth>>8),mut e.s.hp,chans,rate)}
         else {fixed_enc_dc24(k.input[from..from+n*chans],mut k.pcm[new..end],mut e.s.hp,chans,rate)}
     } else {

@@ -301,7 +301,7 @@ priv fn celt_dynamic_encode_frame(
             target += ((estimate - 0.25) * 400.0).to_i32()
             if estimate > 0.7 { target = fix_max(target, 400) }
         } else {
-            target = enc_vbr_target_mode(mode.bands,s,base,lm,equiv,chans,boosts.total,estimate,pitch_change,boosts.depth,temporal,0.0)
+            target = enc_vbr_target_mode(mode.bands,mode.short.to_i32(),s,base,lm,equiv,chans,boosts.total,estimate,pitch_change,boosts.depth,temporal,0.0)
         }
         target += tell
         let least = ((tell + boosted + 63) >> 6) + 2

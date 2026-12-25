@@ -22,6 +22,9 @@ int main(void)
             if(st)opus_encoder_destroy(st);
             int err=0;st=opus_encoder_create(rate,ch,app,&err);if(!st||err)return 3;
             opus_encoder_ctl(st,OPUS_SET_BITRATE(bitrate));
+#ifdef ORACLE_QEXT
+            opus_encoder_ctl(st,OPUS_SET_QEXT(1));
+#endif
             opus_encoder_ctl(st,OPUS_SET_COMPLEXITY(mode%2?9:0));
             opus_encoder_ctl(st,OPUS_SET_SIGNAL(mode%3==0?OPUS_SIGNAL_VOICE:mode%3==1?OPUS_SIGNAL_MUSIC:OPUS_AUTO));
             opus_encoder_ctl(st,OPUS_SET_VBR(mode%2==0));opus_encoder_ctl(st,OPUS_SET_VBR_CONSTRAINT(mode%3!=0));
@@ -45,7 +48,7 @@ int main(void)
             if(i>=period && trial%4!=0)v=(v>>3)+(pcm[i-period]-(pcm[i-period]>>3));
             pcm[i]=(mode==5&&trial>=8&&trial<24)?0:mode==6&&trial>=4&&trial<84?(trial<44?v>>11:0):v;
         }
-        unsigned char bytes[7664]={0};
+        unsigned char bytes[22956]={0};
         #ifdef ENABLE_RES24
         int32_t input[23040];
         for(int i=0;i<len*ch;i++)input[i]=(int32_t)pcm[i]*256+(pcm[i]==0?0:(i*137+trial*19)%256);
@@ -55,7 +58,7 @@ int main(void)
 #endif
         if(n<0){fprintf(stderr,"encode rc=%d\n",n);return 4;}
         uint32_t range=0;opus_encoder_ctl(st,OPUS_GET_FINAL_RANGE(&range));
-        int32_t v[7664];uint64_t h=UINT64_C(14695981039346656037);
+        int32_t v[22956];uint64_t h=UINT64_C(14695981039346656037);
         for(int i=0;i<n;i++)v[i]=bytes[i];h=digest(v,n,h);
         int32_t end[]={n,(int32_t)range,bytes[0]};h=digest(end,3,h);
         if(h!=expected){if(fail<40)fprintf(stderr,"opus %d %d %d %d %d %d %d n=%d range=%u toc=%u %" PRIu64 "/%" PRIu64 "\n",rate,ch,app,units,bitrate,mode,trial,n,range,bytes[0],h,expected);fail++;}

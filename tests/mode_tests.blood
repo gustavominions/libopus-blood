@@ -1466,3 +1466,18 @@ test "restricted applications enforce mode and duration" {
         } else {assert false}
     } else {assert false}
 }
+
+test "qext mono encoder keeps long packet size" {
+    if OpusFixedEncoder.new_qext(96000,1,.CeltOnly,false) is .Some(e) {
+        let k=OpusFixedEncScratch.new()
+        let pcm=[0i16;11520]
+        let packet=[0u8;22956]
+        e.configure(OpusConfig {bitrate:750000,vbr:false,complexity:9})
+        let seed:u32=51
+        for i in 0..pcm.len() {seed=celt_rand(seed);pcm[i]=(seed>>16).to_i16()}
+        if e.encode(mut k,pcm,mut packet) is .Some(n) {
+            assert n==11250
+            if opus_parse_packet(packet[..n]) is .Some(p) {assert p.count==6&&p.padding>0} else {assert false}
+        } else {assert false}
+    } else {assert false}
+}

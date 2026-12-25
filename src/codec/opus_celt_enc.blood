@@ -366,11 +366,11 @@ priv fn enc_vbr_target(
     temporal: f32,
     masking: f32,
 ) -> i32 {
-    enc_vbr_target_mode(CELT_EBAND5MS,s,base,lm,rate,chans,boost,estimate,pitch_change,depth,temporal,masking)
+    enc_vbr_target_mode(CELT_EBAND5MS,120,s,base,lm,rate,chans,boost,estimate,pitch_change,depth,temporal,masking)
 }
 
 @overflow(wrap)
-priv fn enc_vbr_target_mode(ebands: [i16],s: CeltEncoder,base: i32,lm: u64,rate: i32,chans: u64,boost: i32,estimate: f32,pitch_change: bool,depth: f32,temporal: f32,masking: f32) -> i32 {
+priv fn enc_vbr_target_mode(ebands: [i16],short:i32,s: CeltEncoder,base: i32,lm: u64,rate: i32,chans: u64,boost: i32,estimate: f32,pitch_change: bool,depth: f32,temporal: f32,masking: f32) -> i32 {
     let info = s.s.info
     let bands = if s.s.coded != 0 { s.s.coded } else { (ebands.len()-1) }
     let bins = ebands[bands].to_i32() << lm.to_i32()
@@ -393,7 +393,7 @@ priv fn enc_vbr_target_mode(ebands: [i16],s: CeltEncoder,base: i32,lm: u64,rate:
         target = more
     }
     if s.has_mask && !s.lfe { target = fix_max(target/4,target+((bins<<3).to_f32()*masking).to_i32()) }
-    let low = ((((chans.to_i32() * (if s.qext {120} else {ebands[ebands.len()-3].to_i32()})) << lm.to_i32()) << 3).to_f32() * depth).to_i32()
+    let low = ((((chans.to_i32() * (if s.qext {short} else {ebands[ebands.len()-3].to_i32()})) << lm.to_i32()) << 3).to_f32() * depth).to_i32()
     target = fix_min(target, fix_max(low, target >> 2))
     if s.constrained && (!s.has_mask || s.lfe) { target = base + (0.67 * (target - base).to_f32()).to_i32() }
     if !s.has_mask && estimate < 0.2 {

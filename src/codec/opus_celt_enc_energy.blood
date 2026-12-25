@@ -20,7 +20,9 @@ priv fn enc_band_energies_mode(bands: [i16], freq: [f32], mut e: [f32], mut log:
         for i in 0..effective {
             let a = c * n + (bands[i].to_u64() << lm)
             let b = c * n + (bands[i + 1].to_u64() << lm)
-            let v = (1.0e-27 + celt_energy(freq[a..b])).sqrt()
+            let sum:f32=0.0
+            for j in a..b {sum+=freq[j]*freq[j]}
+            let v=(1.0e-27+sum).sqrt()
             e[c * stride + i] = v
             log[c * stride + i] = celt_log2(v) - CELT_EMEANS[i]
         }
