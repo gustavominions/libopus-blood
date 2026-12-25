@@ -24,7 +24,7 @@ pub struct DredStreamState {
     resample:[f32;9]=[0.0;9]
     features:LpcnetFeatureState=LpcnetFeatureState {}
     neural:DredNeuralEncState=DredNeuralEncState {}
-    activity:[bool;416]=[false;416]
+    activity:[u8;416]=[0;416]
 }
 
 pub fn DredStreamState.new(rate:u64,channels:u64) -> Option<DredStreamState> {
@@ -33,7 +33,7 @@ pub fn DredStreamState.new(rate:u64,channels:u64) -> Option<DredStreamState> {
 }
 
 pub fn DredStreamState.reset(mut s:DredStreamState) {s=DredStreamState {rate:s.rate,channels:s.channels}}
-pub fn DredStreamState.clear_history(mut s:DredStreamState) {s.fill=0;s.activity=[false;416]}
+pub fn DredStreamState.clear_history(mut s:DredStreamState) {s.fill=0;s.activity=[0;416]}
 pub fn DredStreamState.count(s:DredStreamState) -> u64 {s.fill}
 
 priv const DRED_FILTER_B8:[f32;8]=[0.081670120929,0.180401598565,0.259391051971,0.259391051971,0.180401598565,0.081670120929,0.020109185709,0.0]
@@ -99,7 +99,12 @@ priv fn dred_process_frame(mut s:DredStreamState,m:DredStreamModel) -> bool {
 }
 
 pub fn DredStreamState.update(mut s:DredStreamState,m:DredStreamModel,pcm:[f32],delay:u64,active:bool) -> bool {
+    dred_stream_update(mut s,m,pcm,delay,if active {1u8} else {0u8})
+}
+
+priv fn dred_stream_update(mut s:DredStreamState,m:DredStreamModel,pcm:[f32],delay:u64,active:u8) -> bool {
     if pcm.len()%s.channels!=0||delay>s.rate {return false}
+    if s.input_fill>=320 {s.reset()}
     let n=pcm.len()/s.channels
     if n==0||n>s.rate*120/1000||n*16000%s.rate!=0||n*400%s.rate!=0 {return false}
     for v in pcm {if !v.is_finite() {return false}}
@@ -113,7 +118,7 @@ pub fn DredStreamState.update(mut s:DredStreamState,m:DredStreamModel,pcm:[f32],
         let sub=n16*s.rate/16000
         dred_resample(mut s,pcm[at..at+sub*s.channels],sub,n16)
         if s.input_fill>=320 {
-            if !dred_process_frame(mut s,m) {return false}
+            if !dred_process_frame(mut s,m) {s.reset();return false}
         }
         at+=sub*s.channels
         remaining-=n16
@@ -129,7 +134,7 @@ priv fn dred_voice_active(s:DredStreamState,offset:u64) -> bool {
     for i in 0..16u64 {
         let j=8*offset+i
         if j>=416 {break}
-        if s.activity[j] {return true}
+        if s.activity[j]==1 {return true}
     }
     false
 }
@@ -138,7 +143,7 @@ pub fn DredStreamState.payload(mut s:DredStreamState,q:DredQuantizer,chunks:u64,
     let at=s.latent_offset
     let extra:u64=0
     let delayed=false
-    if s.activity[0]&&s.last_extra>0 {at=s.last_extra;delayed=true;s.last_extra=0}
+    if s.activity[0]!=0&&s.last_extra>0 {at=s.last_extra;delayed=true;s.last_extra=0}
     while at+1<s.fill&&!dred_voice_active(s,at) {at+=1;extra+=1}
     if !delayed {s.last_extra=extra}
     if at>=s.fill||chunks==0 {return .None}
@@ -153,4 +158,86 @@ pub fn DredStreamState.payload(mut s:DredStreamState,q:DredQuantizer,chunks:u64,
         active[i]=dred_voice_active(s,2*i+at)
     }
     dred_encode_active(p,q,capacity,active,extra>0)
+}
+
+priv const DRED_BITS:[f32;16]=[73.2,68.1,62.5,57.0,51.5,45.7,39.9,32.4,26.4,20.4,16.3,13.0,9.3,8.2,7.2,6.4]
+
+@overflow(wrap)
+priv fn dred_rate(bitrate:i32,loss:i32,fec:bool,duration:u64,rate:i32,frame:i32) -> (i32,DredQuantizer,u64) {
+    let frac=if fec {std.f32.min(0.7,3.0*loss.to_f32()/100.0)} else if loss>5 {std.f32.min(0.8,0.55+loss.to_f32()/100.0)} else {12.0*loss.to_f32()/100.0}
+    let offset=if fec {20000} else {12000}
+    frac=frac/(frac+(1.0-frac)*(frame.to_f32()*50.0)/rate.to_f32())
+    let q0=fix_limit(51-3*(32-fix_clz(fix_max(1,bitrate-offset))),4,15)
+    let dq:u64=if bitrate-offset>36000 {3} else {5}
+    let q=DredQuantizer {initial:q0,increase:dq,maximum:15}
+    let target=fix_max(0,(frac*(bitrate-offset).to_f32()).to_i32())
+    let sixth=6*rate/frame
+    let target_bits=target*6/sixth
+    let total:u64=if (duration+5)/4<26 {(duration+5)/4} else {26}
+    let bits=90.0+DRED_BITS[q0.to_u64()]
+    let chunks:u64=0
+    if duration>0 {
+        for i in 0..total {
+            bits+=DRED_BITS[dred_quantizer(q0,dq,15,i).to_u64()]
+            if bits<target_bits.to_f32() {chunks=i+1}
+        }
+    }
+    let bps=if chunks<2 {0} else {fix_min(target,(0.5+bits).floor().to_i32()*sixth/6)}
+    (bps,q,chunks)
+}
+
+priv fn enc_dred_payload(mut e:OpusEncoder,limit:u64,used:u64) -> Option<Vec<u8>> {
+    if e.dred_duration==0||limit<used+13 {return .None}
+    let chunks=(e.dred_duration+5)/4
+    if chunks>26 {chunks=26}
+    if e.config.vbr&&chunks>e.s.dred_chunks {chunks=e.s.dred_chunks}
+    if chunks==0 {return .None}
+    let left=limit-used-3
+    if left>1000 {left=1000}
+    left-=(left+3)/255
+    if left<10 {return .None}
+    if e.dred_state is .Some(original) {let s=original;
+        let p=s.payload(e.s.dred_q,chunks,left-2)
+        e.dred_state=.Some(s)
+        return p
+    }
+    .None
+}
+
+priv fn enc_pack_dred(mut e:OpusEncoder,toc:u8,frames:[u8],sizes:[u64],limit:u64,pad:bool,mut out:[u8]) -> Option<u64> {
+    let used:u64=1
+    for n in sizes {used+=n}
+    if enc_dred_payload(mut e,limit,used) is .Some(p) {
+        if enc_pack_extension(toc,frames,sizes,limit,pad,mut out,p,0) is .Some(n) {return .Some(n)}
+    }
+    enc_pack(toc,frames,sizes,limit,pad,mut out)
+}
+
+priv fn enc_pack_extension(toc:u8,frames:[u8],sizes:[u64],limit:u64,pad:bool,mut out:[u8],payload:[u8],frame:u64) -> Option<u64> {
+    let data=Vec.new<u8>()
+    data.push(68);data.push(DRED_VERSION)
+    for v in payload {data.push(v)}
+    let ext=opus.packet.generate_extensions(data,[opus.packet.PacketExtension {id:DRED_EXTENSION_ID,frame,offset:0,len:data.len()}],sizes.len(),limit,false)?
+    let body:u64=0
+    let same=true
+    for n in sizes {body+=n;if n!=sizes[0] {same=false}}
+    let base=body+2
+    if !same {for n in sizes[..sizes.len()-1] {base+=if n<252 {1} else {2}}}
+    let hdr=1+(ext.len()-1)/254
+    if base+ext.len()+hdr>limit||limit>out.len() {return .None}
+    let spare=if pad {limit-base} else {ext.len()+hdr}
+    let hdr=1+(spare-1)/255
+    if spare<hdr+ext.len() {return .None}
+    out[0]=toc|3
+    out[1]=sizes.len().to_u8()|0x40|if same {0} else {0x80}
+    let at:u64=2
+    for _ in 1..hdr {out[at]=255;at+=1}
+    out[at]=((spare-1)%255).to_u8();at+=1
+    if !same {for n in sizes[..sizes.len()-1] {enc_write_size(n,mut out,mut at)}}
+    opus_copy_bytes(mut out[at..at+body],frames[..body])
+    at+=body
+    let ext_at=base+spare-ext.len()
+    for i in at..ext_at {out[i]=1}
+    opus_copy_bytes(mut out[ext_at..ext_at+ext.len()],ext)
+    .Some(base+spare)
 }

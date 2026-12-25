@@ -25,7 +25,7 @@ priv fn lpcnet_dot32(x:[f32],y:[f32]) -> f32 {
 
 pub fn LpcnetFeatureState.frame(mut s:LpcnetFeatureState,m:PitchDnnModel,pcm:[f32],mut out:[f32]) -> bool {
     if pcm.len()!=160||out.len()<36 {return false}
-    for v in pcm {if !v.is_finite()||v.abs()>65536.0 {return false}}
+    for v in pcm {if !v.is_finite()||v.abs()>1.0e7 {return false}}
     let x=[0.0f32;320]
     let aligned=[0.0f32;176]
     let f=[LpcnetComplex {};161]

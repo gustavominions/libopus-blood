@@ -685,10 +685,34 @@ test "dred stream state and rounding" {
     if DredStreamState.new(16000,1) is .Some(s) {
         assert s.input_fill==11
         assert s.payload(DredQuantizer {},26,100) is .None
-        s.fill=7;s.activity[0]=true
+        s.fill=7;s.activity[0]=1
         s.clear_history()
-        assert s.count()==0&&!s.activity[0]
+        assert s.count()==0&&s.activity[0]==0
         s.reset()
         assert s.input_fill==11
+    } else {assert false}
+}
+
+test "dred packet extension framing" {
+    let out=[0u8;300]
+    let p=[1u8,2,3,4,5]
+    if enc_pack_extension(0xf8,[9u8,8],[2u64],300,true,mut out,p,0) is .Some(n) {
+        assert n==300
+        if opus_parse_packet(out[..n]) is .Some(info) {
+            assert info.count==1&&info.size[0]==2
+            let data=out[info.consumed-info.padding..info.consumed]
+            if opus.packet.ExtensionIterator.new(data.len(),1) is .Some(it) {
+                if it.find(data,126) is .Some(ext) {
+                    assert ext.len==7&&data[ext.offset]==68&&data[ext.offset+1]==12
+                } else {assert false}
+            } else {assert false}
+        } else {assert false}
+    } else {assert false}
+    if OpusEncoder.new(16000,1,.Audio) is .Some(e) {
+        assert e.set_dred_duration(104)
+        assert e.dred_duration()==104
+        assert !e.set_dred_duration(105)
+        e.reset()
+        assert e.dred_duration()==104
     } else {assert false}
 }

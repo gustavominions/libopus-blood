@@ -83,6 +83,9 @@ pub struct OpusEncoder {
     silk: SilkEncoder
     celt: CeltEncoder
     analysis: InfoState = InfoState {}
+    dred_model:Option<DredStreamModel>=.None
+    dred_state:Option<DredStreamState>=.None
+    dred_duration:u64=0
     s: OpusEncState
 }
 
@@ -116,6 +119,9 @@ priv struct OpusEncState {
     range: u32 = 0
     prev_samples: u64 = 0
     prev_dtx: bool = false
+    dred_bitrate:i32=0
+    dred_chunks:u64=0
+    dred_q:DredQuantizer=DredQuantizer {}
 }
 
 @derive(Copy)
@@ -154,6 +160,7 @@ priv struct OpusEncJob {
     equiv: i32
     to_celt: bool
     silent: bool
+    dred_bytes:i32=0
 }
 
 pub fn OpusEncScratch.new() -> OpusEncScratch { OpusEncScratch {} }
@@ -276,7 +283,28 @@ pub fn OpusEncoder.in_dtx(e: OpusEncoder) -> bool {
     e.s.idle >= 400
 }
 
+pub fn OpusEncoder.load_dred_model(mut e:OpusEncoder,w:NeuralWeights) -> bool {
+    if DredStreamModel.new(w) is .Some(m) {
+        e.dred_model=.Some(m)
+        e.dred_state=DredStreamState.new(e.rate,e.channels)
+        return true
+    }
+    false
+}
+
+pub fn OpusEncoder.set_dred_duration(mut e:OpusEncoder,duration:u64) -> bool {
+    if duration>104 {return false}
+    e.dred_duration=duration
+    if duration==0 {
+        if e.dred_state is .Some(original) {let s=original;s.clear_history();e.dred_state=.Some(s)}
+    }
+    true
+}
+
+pub fn OpusEncoder.dred_duration(e:OpusEncoder) -> u64 {e.dred_duration}
+
 pub fn OpusEncoder.reset(mut e: OpusEncoder) {
+    if e.dred_state is .Some(original) {let s=original;s.reset();e.dred_state=.Some(s)}
     e.s = OpusEncState { stream_channels: e.channels }
     e.silk = SilkEncoder.new()
     e.control = SilkEncControl {}
@@ -680,6 +708,15 @@ priv fn enc_packet(mut e: OpusEncoder, mut k: OpusEncScratch, n: u64, depth: i32
         e.s.bitrate = cbr * 8 * sixth / 6
         limit = fix_max(1, cbr)
     }
+    e.s.dred_bitrate=0
+    e.s.dred_chunks=0
+    if e.dred_duration>0&&e.dred_model is .Some(_) {
+        let (bps,q,chunks)=dred_rate(e.s.bitrate,c.loss,c.fec||c.fec_music,e.dred_duration,rate,size)
+        e.s.dred_bitrate=bps
+        e.s.dred_chunks=chunks
+        e.s.dred_q=q
+        e.s.bitrate-=bps
+    }
     if limit < 3 || e.s.bitrate < 3 * frames * 8 || (frames < 50 && (limit * frames < 300 || e.s.bitrate < 2400)) {
         return enc_empty(e, frames, limit, mut out)
     }
@@ -740,7 +777,7 @@ priv fn enc_packet(mut e: OpusEncoder, mut k: OpusEncScratch, n: u64, depth: i32
     if e.s.mode == .Silk && e.s.bandwidth > 2 { e.s.mode = .Hybrid }
     if e.s.mode == .Hybrid && e.s.bandwidth <= 2 { e.s.mode = .Silk }
 
-    let job = OpusEncJob { limit: fix_min(limit, 1276), redundancy, celt_to_silk, prefill, equiv, to_celt, silent }
+    let job = OpusEncJob { limit: fix_min(limit, 1276), redundancy, celt_to_silk, prefill, equiv, to_celt, silent,dred_bytes:e.s.dred_bitrate*6/(6*rate/size)/8 }
     let fiftieth = rate / 50
     if !((size > fiftieth && e.s.mode != .Silk) || size > 3 * fiftieth) {
         let toc: u8 = 0
@@ -750,7 +787,7 @@ priv fn enc_packet(mut e: OpusEncoder, mut k: OpusEncScratch, n: u64, depth: i32
             out[0] = toc
             return .Some(1)
         }
-        return enc_pack(toc, k.frames, k.sizes[..1], limit.to_u64(), !c.vbr, mut out)
+        return enc_pack_dred(mut e,toc,k.frames,k.sizes[..1],limit.to_u64(),!c.vbr,mut out)
     }
 
     let part = fiftieth
@@ -771,6 +808,9 @@ priv fn enc_packet(mut e: OpusEncoder, mut k: OpusEncScratch, n: u64, depth: i32
     if to_mono { forced = 1 } else { e.s.prev_channels = e.s.stream_channels }
     let at: u64 = 0
     let quiet: i32 = 0
+    let dred_payload=Vec.new<u8>()
+    let dred_frame:u64=0
+    let dred_room:u64=0
     let toc: u8 = 0
     for i in 0..count {
         e.control.to_mono = false
@@ -779,18 +819,31 @@ priv fn enc_packet(mut e: OpusEncoder, mut k: OpusEncScratch, n: u64, depth: i32
         j.to_celt = to_celt && i == count - 1
         j.redundancy = redundancy && (j.to_celt || (!to_celt && i == 0))
         j.limit = fix_min(3 * e.s.bitrate / (24 * rate / part), sum / count)
-        j.limit = fix_min(1276, fix_min(sum - at.to_i32() - i, j.limit))
+        j.limit = fix_min(1276, fix_min(sum - at.to_i32() - dred_room.to_i32() - i, j.limit))
+        if e.dred_duration>0&&e.dred_model is .Some(_) {
+            j.limit=fix_min(j.limit,fix_max(1,(sum-job.dred_bytes)/count))
+            if i==quiet {j.limit=fix_min(1276,j.limit+job.dred_bytes)}
+            j.limit=fix_min(j.limit,fix_max(2,sum-at.to_i32()-dred_room.to_i32()-i))
+            j.dred_bytes=job.dred_bytes*part/size
+        }
         if analysed { info = info_get(mut e.analysis, part.to_u64(), e.rate) }
         let from = i.to_u64() * part.to_u64() * chans
         j.silent = enc_silent(k.input[from..from + part.to_u64() * chans], e.celt.lsb)
         let used = enc_frame(mut e, mut k, i.to_u64() * part.to_u64() * chans, part.to_u64(), j, info, mut toc, at)
         k.sizes[i.to_u64()] = used
         if used == 0 { quiet += 1 }
-        at += used
+        else if i==quiet&&dred_payload.is_empty() {
+            if enc_dred_payload(mut e,j.limit.to_u64(),used+1) is .Some(p) {dred_payload=p;dred_frame=i.to_u64()}
+        }
+        at+=used
+        if !dred_payload.is_empty()&&dred_frame==i.to_u64() {dred_room=dred_payload.len()+4+dred_payload.len()/254}
     }
     e.s.more = false
     e.config.channels = forced
     e.control.to_mono = to_mono
+    if !dred_payload.is_empty() {
+        if enc_pack_extension(toc,k.frames,k.sizes[..count.to_u64()],room.to_u64(),!c.vbr,mut out,dred_payload,dred_frame) is .Some(n) {return .Some(n)}
+    }
     enc_pack(toc, k.frames, k.sizes[..count.to_u64()], room.to_u64(), !c.vbr && quiet != count, mut out)
 }
 
@@ -959,6 +1012,15 @@ priv fn enc_frame(
         enc_no_dc(k.input[from..from + n * chans], mut k.pcm[new..end], mut e.s.hp, chans, rate)
     }
 
+    if e.dred_duration>0 {
+        if e.dred_model is .Some(m) {
+            if e.dred_state is .Some(original) {let s=original;
+                let a=if active<0&&e.s.mode==.Celt {if e.s.peak_energy<316.23*enc_mean_energy(k.input[from..from+n*chans]) {1} else {0}} else {active}
+                let _=dred_stream_update(mut s,m,k.pcm[new..end],ahead,a.to_u8())
+                e.dred_state=.Some(s)
+            }
+        }
+    }
     let gain: f32 = 1.0
     if e.s.mode != .Celt {
         gain = enc_silk_control(mut e, target * sixth / 6, j.limit, size, redundancy, extra)
@@ -1038,6 +1100,9 @@ priv fn enc_frame(
         used = (k.range.tell() + 7) >> 3
         k.range.finish()
     } else {
+        if e.dred_duration>0&&e.dred_model is .Some(_) {
+            used=fix_min(used,fix_max((k.range.tell()+7)/8+5,used-j.dred_bytes*3/4))
+        }
         k.range.shrink(used.to_u64())
     }
     if redundancy || e.s.mode != .Silk { e.celt.s.info = info }
@@ -1059,6 +1124,10 @@ priv fn enc_frame(
         if vbr {
             e.celt.bitrate = if hybrid { e.s.bitrate - e.control.bitrate } else { e.s.bitrate }
             e.celt.constrained = !hybrid && e.config.constrained
+        } else if e.dred_duration>0&&e.dred_model is .Some(_) {
+            e.celt.vbr=true
+            e.celt.constrained=false
+            e.celt.bitrate=if hybrid {fix_max(501,e.s.bitrate-e.control.bitrate)} else {e.s.bitrate}
         }
         if changed {
             e.celt.reset()
