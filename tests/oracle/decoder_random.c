@@ -12,7 +12,9 @@ int main(void){
         if(!d||err)return 2;
         for(int toc=0;toc<256;toc++)for(int l=0;l<5;l++){
             unsigned char p[128];
-#ifdef FIXED_POINT
+#if defined(ENABLE_RES24)
+            int32_t pcm[23040];
+#elif defined(FIXED_POINT)
             int16_t pcm[23040];
 #else
             float pcm[23040];
@@ -21,10 +23,19 @@ int main(void){
             if(pass==0)opus_decoder_ctl(d,OPUS_RESET_STATE);
             for(int i=1;i<n;i++){seed=1664525u*seed+1013904223u;p[i]=seed>>24;}
             for(int i=0;i<23040;i++)pcm[i]=-12345;
-#ifdef FIXED_POINT
-            int got=opus_decode(d,p,n,pcm,23040/ch,0);
+            int capacity=23040/ch, fec=0;
+            const unsigned char *data=p;
+#ifdef ORACLE_FEC
+            capacity=rates[r]/400*(1+(index%8));
+            fec=1;
+            if(index%5==0){data=NULL;n=0;}
+#endif
+#if defined(ENABLE_RES24)
+            int got=opus_decode24(d,data,n,pcm,capacity,fec);
+#elif defined(FIXED_POINT)
+            int got=opus_decode(d,data,n,pcm,capacity,fec);
 #else
-            int got=opus_decode_float(d,p,n,pcm,23040/ch,0);
+            int got=opus_decode_float(d,data,n,pcm,capacity,fec);
 #endif
             if(got>0){
                 int end=got*ch;
@@ -34,7 +45,7 @@ int main(void){
 #endif
                 if(end<23040&&pcm[end]!=-12345)return 5;
             }
-            printf("%d %d %d %d %d %d\n",++index,rates[r],ch,toc,n,got<0?-1:got);
+            printf("%d %d %d %d %d %d\n",++index,rates[r],ch,toc,lengths[l],got<0?-1:got);
         }
         opus_decoder_destroy(d);
     }
