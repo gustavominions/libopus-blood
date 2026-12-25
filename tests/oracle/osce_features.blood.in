@@ -1,0 +1,32 @@
+namespace opus
+
+@overflow(wrap)
+pub fn main() -> u8 needs {std.sys.Stdio} fails {std.sys.IoError} {
+    let seed:u32=0x912a173d
+    for count in [2u64,4] {
+        let s=OsceFeatures {}
+        let b=OsceBweFeatures {}
+        let pcm=[0i16;320]
+        let coef=[[0i16;16];2]
+        let ltp=[0i16;20]
+        let gains=[0i32;4]
+        let pitch=[0i32;4]
+        let periods=[0u64;4]
+        let features=[0.0f32;372]
+        let bwe=[0.0f32;228]
+        for t in 0..32u64 {
+            for i in 0..count*80 {seed=celt_rand(seed);pcm[i]=if t%5==0 {0} else {(seed>>16).to_i16()}}
+            for k in 0..2u64 {for i in 0..16u64 {seed=celt_rand(seed);coef[k][i]=((seed>>16).to_i32()-32768).to_i16()/64}}
+            for i in 0..20u64 {seed=celt_rand(seed);ltp[i]=((seed>>16).to_i32()-32768).to_i16()/8}
+            for i in 0..4u64 {seed=celt_rand(seed);gains[i]=1+(seed>>18).to_i32()*128;pitch[i]=32+((seed>>16)%260).to_i32()}
+            let bits=osce_features(mut s,mut features,mut periods,pcm[..count*80],40+3*t.to_i32(),16,(t%3).to_i32(),coef,ltp,gains,pitch)
+            osce_bwe_features(mut b,mut bwe,pcm[..count*80])
+            for v in bits {std.sys.Stdio.write_out(std.bytes.of_str("${v.to_bits()} "))?}
+            for v in periods[..count] {std.sys.Stdio.write_out(std.bytes.of_str("$v "))?}
+            for v in features[..count*93] {std.sys.Stdio.write_out(std.bytes.of_str("${v.to_bits()} "))?}
+            for v in bwe[..count/2*114] {std.sys.Stdio.write_out(std.bytes.of_str("${v.to_bits()} "))?}
+            std.sys.Stdio.write_out(std.bytes.of_str("\n"))?
+        }
+    }
+    0
+}

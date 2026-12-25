@@ -1380,3 +1380,36 @@ test "fixed hybrid gain keeps q15 width" {
         assert fixed_enc_silk_control(mut e,95600,240,1920,false,0)==32767
     } else {assert false}
 }
+
+test "adaptive neural convolution retains input history" {
+    let s=AdaConvState {}
+    let k=NeuralLinear {inputs:1,outputs:2,bias:[0.0f32,1.0].to_vec()}
+    let g=NeuralLinear {inputs:1,outputs:1}
+    let w=[0.0f32;2]
+    neural_overlap(mut w)
+    let x=[1.0f32,2.0,3.0,4.0]
+    let y=[0.0f32;4]
+    let c=AdaConvConfig {input:1,output:1,size:2,gain_a:1.0,gain_b:0.0}
+    neural_adaconv(mut s,mut y,x,[0.0f32],k,g,w,c)
+    assert s.history[0]==3.0&&s.history[1]==4.0
+    assert (y[3]-4.0).abs()<0.00001
+    neural_adaconv(mut s,mut y,x,[0.0f32],k,g,w,c)
+    assert (y[0]-1.0).abs()<0.00001
+}
+
+test "osce feature state retains silence and pitch history" {
+    let s=OsceFeatures {}
+    let b=OsceBweFeatures {}
+    let pcm=[0i16;160]
+    let f=[0.0f32;186]
+    let bwe=[0.0f32;114]
+    let periods=[0u64;2]
+    let bits=osce_features(mut s,mut f,mut periods,pcm,100,16,0,[[0i16;16];2],[0i16;10],[65536i32;2],[0i32;2])
+    assert bits==[100.0,10.0]&&periods==[7u64,7]
+    for i in 82..92u64 {assert f[i]==0.0}
+    osce_bwe_features(mut b,mut bwe,pcm)
+    for i in 32..114u64 {assert bwe[i]==0.0}
+    let _=osce_features(mut s,mut f,mut periods,pcm,100,16,2,[[0i16;16];2],[0i16;10],[65536i32;2],[60i32,64])
+    assert periods==[60u64,64]&&s.last_lag==64
+    assert s.bits==19.0
+}

@@ -1,0 +1,166 @@
+// Copyright (c) 2023 Amazon. Written by Jan Buethe.
+// See LICENSE.OSCE.
+namespace opus
+
+priv struct AdaConvState {
+    history:[f32;96]=[0.0;96]
+    kernel:[f32;288]=[0.0;288]
+}
+
+priv struct AdaCombState {
+    history:[f32;316]=[0.0;316]
+    kernel:[f32;16]=[0.0;16]
+    gain:f32=0.0
+    lag:u64=0
+}
+
+priv struct AdaShapeState {
+    alpha1f:[f32;512]=[0.0;512]
+    alpha1t:[f32;512]=[0.0;512]
+    alpha2:[f32;240]=[0.0;240]
+    interpolate:f32=0.0
+}
+
+priv fn neural_overlap(mut window:[f32]) {
+    for i in 0..window.len() {
+        let phase=3.141592653589793*(i.to_f64()+0.5)/window.len().to_f64()
+        window[i]=(0.5+0.5*std.f64.cos(phase)).to_f32()
+    }
+}
+
+priv fn neural_scale_kernel(mut kernel:[f32],gain:[f32],size:u64) {
+    for c in 0..gain.len() {
+        let at=c*size
+        let norm:f32=0.0
+        for i in at..at+size {norm+=kernel[i]*kernel[i]}
+        let scale=(1.0/(1.0e-6f32.to_f64()+norm.to_f64().sqrt())).to_f32()*gain[c]
+        for i in at..at+size {kernel[i]*=scale}
+    }
+}
+
+@inline
+priv fn neural_dot(x:[f32],y:[f32]) -> f32 {
+    let sum:f32=0.0
+    for i in 0..x.len() {sum+=x[i]*y[i]}
+    sum
+}
+
+@derive(Copy)
+priv struct AdaConvConfig {
+    input:u64
+    output:u64
+    size:u64
+    gain_a:f32
+    gain_b:f32
+}
+
+priv fn neural_adaconv(mut s:AdaConvState,mut out:[f32],x:[f32],features:[f32],kernel_layer:NeuralLinear,gain_layer:NeuralLinear,window:[f32],c:AdaConvConfig) {
+    let n=x.len()/c.input
+    let span=n+c.size
+    let input=[0.0f32;816]
+    let kernel=[0.0f32;288]
+    let gain=[0.0f32;3]
+    for i in 0..c.input {
+        let at=i*span
+        opus_copy(mut input[at..at+c.size],s.history[i*c.size..(i+1)*c.size])
+        opus_copy(mut input[at+c.size..at+span],x[i*n..(i+1)*n])
+    }
+    neural_dense(kernel_layer,mut kernel,features,.Linear)
+    neural_dense(gain_layer,mut gain,features,.Tanh)
+    for i in 0..c.output {gain[i]=std.f64.exp((c.gain_a*gain[i]+c.gain_b).to_f64()).to_f32()}
+    neural_scale_kernel(mut kernel,gain[..c.output],c.input*c.size)
+    opus_zero(mut out[..n*c.output])
+    for o in 0..c.output {
+        for i in 0..c.input {
+            let at=(o*c.input+i)*c.size
+            let p=i*span+1
+            for j in 0..n {
+                let now=neural_dot(kernel[at..at+c.size],input[p+j..p+j+c.size])
+                let k=o*n+j
+                if j<window.len() {
+                    let old=neural_dot(s.kernel[at..at+c.size],input[p+j..p+j+c.size])
+                    out[k]+=window[j]*old
+                    out[k]+=(1.0-window[j])*now
+                } else {out[k]+=now}
+            }
+        }
+    }
+    for i in 0..c.input {opus_copy(mut s.history[i*c.size..(i+1)*c.size],input[i*span+n..(i+1)*span])}
+    opus_copy(mut s.kernel[..c.size*c.input*c.output],kernel)
+}
+
+@derive(Copy)
+priv struct AdaCombConfig {
+    size:u64
+    padding:u64
+    gain_a:f32
+    gain_b:f32
+    limit:f32
+}
+
+priv fn neural_adacomb(mut s:AdaCombState,mut out:[f32],x:[f32],features:[f32],kernel_layer:NeuralLinear,gain_layer:NeuralLinear,global_layer:NeuralLinear,lag:u64,window:[f32],c:AdaCombConfig) {
+    let n=x.len()
+    let hist=c.size+300
+    let input=[0.0f32;396]
+    opus_copy(mut input[..hist],s.history)
+    opus_copy(mut input[hist..hist+n],x)
+    let kernel=[0.0f32;16]
+    let gain=[0.0f32;1]
+    let global=[0.0f32;1]
+    neural_dense(kernel_layer,mut kernel,features,.Linear)
+    neural_dense(gain_layer,mut gain,features,.Relu)
+    neural_dense(global_layer,mut global,features,.Tanh)
+    gain[0]=std.f64.exp((c.limit-gain[0]).to_f64()).to_f32()
+    let g=std.f64.exp((c.gain_a*global[0]+c.gain_b).to_f64()).to_f32()
+    neural_scale_kernel(mut kernel,gain,c.size)
+    let p=hist-c.padding-lag
+    let old=hist-c.padding-s.lag
+    for i in 0..n {
+        let y=neural_dot(kernel[..c.size],input[p+i..p+i+c.size])
+        if i<window.len() {
+            let prev=neural_dot(s.kernel[..c.size],input[old+i..old+i+c.size])
+            out[i]=s.gain*window[i]*prev+g*(1.0-window[i])*y
+            out[i]+=(window[i]*s.gain+(1.0-window[i])*g)*x[i]
+        } else {out[i]=g*(y+x[i])}
+    }
+    opus_copy(mut s.kernel[..c.size],kernel)
+    opus_copy(mut s.history[..hist],input[n..n+hist])
+    s.lag=lag
+    s.gain=g
+}
+
+priv fn neural_adashape(mut s:AdaShapeState,mut out:[f32],x:[f32],features:[f32],alpha1f:NeuralLinear,alpha1t:NeuralLinear,alpha2:NeuralLinear,pool:u64,interp:u64) {
+    let n=x.len()
+    let count=n/pool
+    let hidden=n/interp
+    let env=[0.0f32;241]
+    let mean:f32=0.0
+    let f=1.0/pool.to_f32()
+    for i in 0..count {
+        let sum:f32=0.0
+        for j in 0..pool {sum+=x[i*pool+j].abs()}
+        env[i]=celt_log2(sum*f+1.52587890625e-5)*0.6931471805599453
+        mean+=env[i]
+    }
+    mean/=count.to_f32()
+    for i in 0..count {env[i]-=mean}
+    env[count]=mean
+    let a=[0.0f32;240]
+    let b=[0.0f32;240]
+    neural_conv1d(alpha1f,mut a,mut s.alpha1f,features,1,.Linear)
+    neural_conv1d(alpha1t,mut b,mut s.alpha1t,env[..count+1],1,.Linear)
+    for i in 0..hidden {
+        let v=a[i]+b[i]
+        a[i]=if v>=0.0 {v} else {(0.2*v.to_f64()).to_f32()}
+    }
+    neural_conv1d(alpha2,mut b,mut s.alpha2,a[..hidden],1,.Linear)
+    for i in 0..hidden {
+        for j in 0..interp {
+            let alpha=(j+1).to_f32()/interp.to_f32()
+            let t=alpha*b[i]+(1.0-alpha)*s.interpolate
+            let at=i*interp+j
+            out[at]=neural_exp(t)*x[at]
+        }
+        s.interpolate=b[i]
+    }
+}
