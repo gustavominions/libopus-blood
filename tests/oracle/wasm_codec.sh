@@ -1,0 +1,35 @@
+#!/bin/sh
+set -eu
+
+test_dir=$(cd "$(dirname "$0")" && pwd)
+root=$(cd "$test_dir/../.." && pwd)
+tmp=$(mktemp -d)
+trap 'rm -rf "$tmp"' EXIT HUP INT TERM
+mkdir "$tmp/blood"
+cp "$root/package.blood" "$tmp/blood/"
+cp -R "$root/src" "$tmp/blood/"
+cat >"$tmp/run.mjs" <<'JS'
+import fs from "node:fs";
+import { WASI } from "node:wasi";
+const wasi = new WASI({ version: "preview1", args: ["codec"], returnOnExit: true });
+const module = await WebAssembly.compile(fs.readFileSync(process.argv[2]));
+const instance = await WebAssembly.instantiate(module, wasi.getImportObject());
+process.exitCode = wasi.start(instance);
+JS
+cd "$tmp/blood"
+for mode in float fixed16 fixed24; do
+    cp "$test_dir/wasm_codec.blood.in" main.blood
+    if [ "$mode" != float ]; then
+        sed -i 's/OpusEncoder.new(/OpusFixedEncoder.new(/g; s/OpusEncScratch.new()/OpusFixedEncScratch.new()/g; s/OpusDecoder.new_rate(/OpusFixedDecoder.new_rate(/g; s/OpusScratch.new()/OpusFixedScratch.new()/g' main.blood
+    fi
+    if [ "$mode" = fixed24 ]; then
+        sed -i 's/OpusFixedEncoder.new(/OpusFixedEncoder.new_res24(/; s/OpusFixedDecoder.new_rate(/OpusFixedDecoder.new_res24(/; s/Vec<i16>/Vec<i32>/; s/0i16/0i32/g; s/\.to_i16()}/<<8|(seed\&255).to_i32()}/; s/v.to_i32().to_u32()/v.to_u32()/; s/e.encode(/e.encode24(/g; s/d.decode(/d.decode24(/g' main.blood
+    fi
+    blood build opus.main --release -o "$tmp/native"
+    blood build opus.main --release --target wasm32-wasip1 -o "$tmp/codec.wasm"
+    "$tmp/native" > "$tmp/expected"
+    node --no-warnings "$tmp/run.mjs" "$tmp/codec.wasm" > "$tmp/actual"
+    diff -u "$tmp/expected" "$tmp/actual"
+    test "$(wc -l < "$tmp/actual")" = 3
+    printf '%s: native/wasm checksums match\n' "$mode"
+done
