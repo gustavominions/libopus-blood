@@ -428,7 +428,7 @@ pub fn CeltEncoder.frame(
     let rate: i32 = 0
     let effective: i32 = 0
     if s.vbr && s.bitrate != CELT_NO_LIMIT {
-        rate = (s.bitrate * n.to_i32() + 3000) / 6000 - if s.signalling { 64 } else { 0 }
+        rate = (s.bitrate*6/(288000/n.to_i32()))*8 - if s.signalling { 64 } else { 0 }
         effective = rate >> 6
     } else {
         if s.bitrate != CELT_NO_LIMIT {
@@ -757,7 +757,7 @@ pub fn CeltEncoder.frame(
             }
             if chans==2 {q.r.uint(high_end.to_u32(),(high_end+1).to_u32());q.r.bit_logp(dual,1)}
             let delayed:f32=0.0
-            let coarse=EncCoarse {start:0,end:high_end,chans,lm,budget:qext_bytes*8,decay:16.0,lfe:false,stride:14,effective:high_end}
+            let coarse=EncCoarse {start:0,end:high_end,chans,lm,budget:qext_bytes*8,decay:if s.lfe {3.0} else if high_end>10 {std.f32.min(16.0,0.125*qext_bytes.to_f32())} else {16.0},lfe:s.lfe,stride:14,effective:high_end}
             enc_coarse_energy(mut q.r,high_log,mut s.s.qext_energy,coarse,mut delayed,mut k.shape.bytes,s.prediction==0,s.complexity>=4,s.loss,qext_bytes)
         }
         let extra=qext_encode_allocation_view(CELT_EBAND5MS,CELT_LOGN400,QEXT_BANDS_240,QEXT_LOGN_240,QextRateSpec {start,end,high:high_end,chans,lm,total:q.total-q.r.tell_frac()-1},log,high_log,tone.frequency,tone.strength,mut q.r)

@@ -1,10 +1,12 @@
 namespace opus
+priv const ORACLE_QEXT:bool=false
 @overflow(wrap)
 pub fn main() -> u8 needs {std.sys.Stdio,std.sys.Fs} fails {std.sys.IoError} {
     let data=std.sys.Fs.read("weights_blob_dred_stream.bin")?
     let w=match NeuralWeights.new(data) {.Some(v)=>v,_=>return 1}
     let id:u64=0
-    for rate in [8000u64,12000,16000,24000,48000] {
+    for rate in [8000u64,12000,16000,24000,48000,96000] {
+        if ORACLE_QEXT&&rate<48000||!ORACLE_QEXT&&rate==96000 {continue}
         for channels in [1u64,2] {
             for app in [OpusApplication.Voip,OpusApplication.Audio,OpusApplication.LowDelay] {
                 for vbr in [true,false] {
@@ -12,11 +14,12 @@ pub fn main() -> u8 needs {std.sys.Stdio,std.sys.Fs} fails {std.sys.IoError} {
                         id+=1
                         let e=match OpusEncoder.new(rate,channels,app) {.Some(v)=>v,_=>return 2}
                         let k=OpusEncScratch.new()
+                        e.set_qext(ORACLE_QEXT)
                         if !e.load_dred_model(w)||!e.set_dred_duration(100) {return 3}
-                        e.configure_checked(OpusConfig {bitrate:64000*channels.to_i32(),loss:20,complexity:9,vbr,constrained:false})
+                        e.configure_checked(OpusConfig {bitrate:(if ORACLE_QEXT {256000} else {64000})*channels.to_i32(),loss:20,complexity:9,vbr,constrained:false})
                         let n=rate*units/400
                         let pcm=Vec.filled(n*channels,0i16)
-                        let packet=[0u8;7664]
+                        let packet=[0u8;22956]
                         let seed:u32=0x38eac92f+id.to_u32()
                         for f in 0..12u64 {
                             for i in 0..pcm.len() {seed=celt_rand(seed);pcm[i]=if f==5||f==6 {0} else {((seed>>16).to_i32()-32768).to_i16()}}
@@ -28,8 +31,15 @@ pub fn main() -> u8 needs {std.sys.Stdio,std.sys.Fs} fails {std.sys.IoError} {
                             let b=std.bytes.Bytes.with_capacity(2*len)
                             for byte in packet[..len] {b.push_hex(byte.to_u64(),2,.Lower)}
                             let hex=std.text.from_utf8_lossy(b.view_of())
+                            let qext:u64=0
+                            if opus_parse_packet(packet[..len]) is .Some(p) {
+                                let padding=packet[p.consumed-p.padding..p.consumed]
+                                if opus.packet.ExtensionIterator.new(padding.len(),p.count) is .Some(iter) {
+                                    while iter.find(padding,124) is .Some(_) {qext+=1}
+                                }
+                            }
                             let rng=e.final_range()
-                            std.sys.Stdio.write_out(std.bytes.of_str("$id $rate $channels $n $rng $offset $count $hex\n"))?
+                            std.sys.Stdio.write_out(std.bytes.of_str("$id $rate $channels $n $rng $offset $count $qext $hex\n"))?
                         }
                     }
                 }

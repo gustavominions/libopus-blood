@@ -811,7 +811,7 @@ priv fn enc_packet(mut e: OpusEncoder, mut k: OpusEncScratch, n: u64, depth: i32
             return .Some(1)
         }
         if k.qext_used!=0 {
-            let dred=match enc_dred_payload(mut e,limit.to_u64(),used+k.qext_used+5+k.qext_used/254) {.Some(v)=>v,_=>Vec.new<u8>()}
+            let dred=match enc_dred_payload(mut e,limit.to_u64(),enc_inner_size(used,k.qext_used,limit.to_u64(),false)) {.Some(v)=>v,_=>Vec.new<u8>()}
             return enc_pack_qext(toc,k.frames,k.sizes[..1],limit.to_u64(),!c.vbr,mut out,k.qext_data[..k.qext_used],k.qext_sizes[..1],dred,0)
         }
         return enc_pack_dred(mut e,toc,k.frames,k.sizes[..1],limit.to_u64(),!c.vbr,mut out)
@@ -836,6 +836,7 @@ priv fn enc_packet(mut e: OpusEncoder, mut k: OpusEncScratch, n: u64, depth: i32
     let at: u64 = 0
     let packed:u64=0
     let quiet: i32 = 0
+    let combined=e.qext&&e.dred_duration>0&&e.dred_model is .Some(_)
     let dred_payload=Vec.new<u8>()
     let dred_frame:u64=0
     let dred_room:u64=0
@@ -847,7 +848,12 @@ priv fn enc_packet(mut e: OpusEncoder, mut k: OpusEncScratch, n: u64, depth: i32
         j.to_celt = to_celt && i == count - 1
         j.redundancy = redundancy && (j.to_celt || (!to_celt && i == 0))
         j.limit = fix_min(3 * e.s.bitrate / (24 * rate / part), sum / count)
-        if e.qext {
+        if combined {
+            j.limit=fix_min(j.limit,fix_max(1,(sum-job.dred_bytes)/count))
+            if i==quiet {j.limit+=job.dred_bytes}
+            j.limit-=j.limit/254
+            j.limit=fix_min(sum-packed.to_i32(),j.limit)
+        } else if e.qext {
             j.limit-=j.limit/254
             j.limit=fix_min(sum-packed.to_i32(),j.limit)
         } else {
@@ -855,7 +861,8 @@ priv fn enc_packet(mut e: OpusEncoder, mut k: OpusEncScratch, n: u64, depth: i32
         }
         let frame_limit=j.limit
         if e.qext {j.limit=fix_min(j.limit,if e.s.mode==.Celt {3826} else {1276})}
-        if e.dred_duration>0&&e.dred_model is .Some(_) {
+        if combined {j.dred_bytes=e.s.dred_bitrate*6/(6*rate/part)/8}
+        else if e.dred_duration>0&&e.dred_model is .Some(_) {
             j.limit=fix_min(j.limit,fix_max(1,(sum-job.dred_bytes)/count))
             if i==quiet {j.limit=fix_min(1276,j.limit+job.dred_bytes)}
             j.limit=fix_min(j.limit,fix_max(2,sum-at.to_i32()-dred_room.to_i32()-i))
@@ -869,11 +876,17 @@ priv fn enc_packet(mut e: OpusEncoder, mut k: OpusEncScratch, n: u64, depth: i32
         if used!=0&&k.celt.qext_len!=0 {enc_save_qext(mut k,i.to_u64())}
         if used == 0 { quiet += 1 }
         else if i==quiet&&dred_payload.is_empty() {
-            if enc_dred_payload(mut e,j.limit.to_u64(),used+1) is .Some(p) {dred_payload=p;dred_frame=i.to_u64()}
+            let inner=if combined {enc_inner_size(used,k.qext_sizes[i.to_u64()],frame_limit.to_u64(),false)} else {used+1}
+            let capacity=if combined {frame_limit.to_u64()} else {j.limit.to_u64()}
+            if enc_dred_payload(mut e,capacity,inner) is .Some(p) {dred_payload=p;dred_frame=i.to_u64()}
         }
         if e.qext {
             let ext=k.qext_sizes[i.to_u64()]
-            packed+=enc_inner_size(used,ext,frame_limit.to_u64(),!c.vbr)
+            let added=if !dred_payload.is_empty()&&dred_frame==i.to_u64() {dred_payload.len()+2} else {0}
+            if combined&&added>0&&used>0&&c.vbr {
+                let ext_len=added+1+if ext>0 {ext+2+added/255} else {0}
+                packed+=used+3+ext_len+(ext_len-1)/254
+            } else {packed+=enc_inner_size(used,ext,frame_limit.to_u64(),!c.vbr)}
         }
         at+=used
         if !dred_payload.is_empty()&&dred_frame==i.to_u64() {dred_room=dred_payload.len()+4+dred_payload.len()/254}
@@ -916,9 +929,11 @@ priv fn enc_pack_qext(toc:u8,frames:[u8],sizes:[u64],limit:u64,pad:bool,mut out:
         let data=payload.to_vec()
         data.push(68);data.push(DRED_VERSION)
         for b in dred {data.push(b)}
-        exts.push(opus.packet.PacketExtension {id:DRED_EXTENSION_ID,frame:dred_frame,offset:at,len:dred.len()+2})
-        if enc_pack_extensions(toc,frames,sizes,limit,pad,mut out,data,exts) is .Some(n) {return .Some(n)}
-        return enc_pack_extensions(toc,frames,sizes,limit,pad,mut out,payload,exts[..exts.len()-1])
+        let all=Vec.new<opus.packet.PacketExtension>()
+        all.push(opus.packet.PacketExtension {id:DRED_EXTENSION_ID,frame:dred_frame,offset:at,len:dred.len()+2})
+        for ext in exts {all.push(opus.packet.PacketExtension {id:ext.id,frame:ext.frame,offset:ext.offset,len:ext.len})}
+        if enc_pack_extensions(toc,frames,sizes,limit,pad,mut out,data,all) is .Some(n) {return .Some(n)}
+        return enc_pack_extensions(toc,frames,sizes,limit,pad,mut out,payload,exts)
     }
     enc_pack_extensions(toc,frames,sizes,limit,pad,mut out,payload,exts)
 }

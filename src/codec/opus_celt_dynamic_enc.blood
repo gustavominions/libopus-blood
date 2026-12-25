@@ -392,7 +392,7 @@ priv fn celt_dynamic_encode_frame(
             }
             if chans==2 {q.r.uint(high_end.to_u32(),(high_end+1).to_u32());q.r.bit_logp(dual,1)}
             let delayed:f32=0.0
-            let coarse=EncCoarse {start:0,end:high_end,chans,lm,budget:qext_bytes*8,decay:16.0,lfe:false,stride:14,effective:high_end}
+            let coarse=EncCoarse {start:0,end:high_end,chans,lm,budget:qext_bytes*8,decay:if s.lfe {3.0} else if high_end>10 {std.f32.min(16.0,0.125*qext_bytes.to_f32())} else {16.0},lfe:s.lfe,stride:14,effective:high_end}
             enc_coarse_energy(mut q.r,high_log,mut s.s.qext_energy,coarse,mut delayed,mut k.shape.bytes,s.prediction==0,s.complexity>=4,s.loss,qext_bytes)
         }
         let extra=qext_encode_allocation(mode,QextRateSpec {start,end,high:high_end,chans,lm,total:q.total-q.r.tell_frac()-1},log,high_log,tone.frequency,tone.strength,mut q.r)
