@@ -43,7 +43,7 @@ pub const OPUS_BITRATE_MAX: i32 = -1
 /// Settings; they may be changed between packets and take effect with the next one. Values out of range are clamped.
 @derive(Copy)
 pub struct OpusConfig {
-    /// Bits per second, 500 to 300000 per channel, or one of the `OPUS_BITRATE_` constants.
+    /// Bits per second, 500 to 750000 per channel, or one of the `OPUS_BITRATE_` constants.
     pub bitrate: i32 = 0
     /// `false`: every packet has the same size.
     pub vbr: bool = true
@@ -73,6 +73,7 @@ pub struct OpusEncoder {
     rate: u64
     /// Input channels, 1 or 2.
     channels: u64
+    frame_units: u64 = 0
     control: SilkEncControl = SilkEncControl {}
     silk: SilkEncoder
     celt: CeltEncoder
@@ -108,6 +109,7 @@ priv struct OpusEncState {
     /// Probability of speech in percent; -1 when unknown.
     voice: i32 = -1
     range: u32 = 0
+    prev_samples: u64 = 0
 }
 
 @derive(Copy)
@@ -176,10 +178,63 @@ pub fn OpusEncoder.config(e: OpusEncoder) -> OpusConfig { e.config }
 pub fn OpusEncoder.configure(mut e: OpusEncoder, config: OpusConfig) {
     e.config = config
     if e.config.bitrate < -1 { e.config.bitrate = 0 }
-    if e.config.bitrate > 300000 * e.channels.to_i32() { e.config.bitrate = 300000 * e.channels.to_i32() }
+    if e.config.bitrate > 750000 * e.channels.to_i32() { e.config.bitrate = 750000 * e.channels.to_i32() }
     e.config.complexity = fix_max(0, fix_min(10, e.config.complexity))
     e.config.loss = fix_max(0, fix_min(100, e.config.loss))
     if e.config.channels > e.channels { e.config.channels = e.channels }
+}
+
+pub fn OpusEncoder.sample_rate(e: OpusEncoder) -> u64 { e.rate }
+pub fn OpusEncoder.application(e: OpusEncoder) -> OpusApplication { e.application }
+pub fn OpusEncoder.bandwidth(e: OpusEncoder) -> OpusBandwidth {
+    match e.s.bandwidth { 0 => .Narrow, 1 => .Medium, 2 => .Wide, 3 => .SuperWide, _ => .Full }
+}
+
+pub fn OpusEncoder.bitrate(e: OpusEncoder) -> i32 {
+    let n = if e.s.prev_samples == 0 { e.rate / 400 } else { e.s.prev_samples }
+    let rate = match e.config.bitrate {
+        0 => (60 * e.rate / n + e.rate * e.channels).to_i32()
+        -1 => 1500000
+        _ => e.config.bitrate
+    }
+    fix_min(rate, (1276 * 8 * e.rate / n).to_i32())
+}
+
+pub fn OpusEncoder.configure_checked(mut e: OpusEncoder, config: OpusConfig) -> bool {
+    if config.bitrate < -1 || config.channels > e.channels || config.max_bandwidth == .Auto { return false }
+    if config.complexity < 0 || config.complexity > 10 || config.loss < 0 || config.loss > 100 { return false }
+    e.config = config
+    if config.bitrate > 0 { e.config.bitrate = fix_limit(config.bitrate, 500, 750000 * e.channels.to_i32()) }
+    true
+}
+
+pub fn OpusEncoder.set_bitrate(mut e: OpusEncoder, bitrate: i32) -> bool {
+    if bitrate < -1 { return false }
+    e.config.bitrate = if bitrate > 0 { fix_limit(bitrate, 500, 750000 * e.channels.to_i32()) } else { bitrate }
+    true
+}
+
+pub fn OpusEncoder.set_application(mut e: OpusEncoder, application: OpusApplication) -> bool {
+    if !e.s.first && application != e.application { return false }
+    e.application = application
+    true
+}
+
+pub fn OpusEncoder.frame_duration(e: OpusEncoder) -> u64 { e.frame_units }
+
+pub fn OpusEncoder.set_frame_duration(mut e: OpusEncoder, units: u64) -> bool {
+    match units {
+        0 | 1 | 2 | 4 | 8 | 16 | 24 | 32 | 40 | 48 => {
+            e.frame_units = units
+            true
+        }
+        _ => false
+    }
+}
+
+pub fn OpusEncoder.phase_inversion_disabled(e: OpusEncoder) -> bool { e.celt.no_inversion }
+pub fn OpusEncoder.set_phase_inversion_disabled(mut e: OpusEncoder, disabled: bool) {
+    e.celt.no_inversion = disabled
 }
 
 pub fn OpusEncoder.reset(mut e: OpusEncoder) {
@@ -200,13 +255,13 @@ pub fn OpusEncoder.lookahead(e: OpusEncoder) -> u64 { e.rate / 400 + if e.applic
 /// 1276 bytes are enough for a packet of up to 20 ms, `OPUS_MAX_PACKET` for any.
 pub fn OpusEncoder.encode(mut e: OpusEncoder, mut k: OpusEncScratch, pcm: [i16], mut out: [u8]) -> Option<u64> {
     let n = enc_frame_size(e, pcm.len(), out.len())?
-    for i in 0..pcm.len() { k.input[i] = pcm[i].to_f32() * (1.0 / 32768.0) }
+    for i in 0..n * e.channels { k.input[i] = pcm[i].to_f32() * (1.0 / 32768.0) }
     enc_packet(mut e, mut k, n, mut out)
 }
 
 pub fn OpusEncoder.encode_float(mut e: OpusEncoder, mut k: OpusEncScratch, pcm: [f32], mut out: [u8]) -> Option<u64> {
     let n = enc_frame_size(e, pcm.len(), out.len())?
-    for i in 0..pcm.len() {
+    for i in 0..n * e.channels {
         let sample = pcm[i]
         if !sample.is_finite() { return .None }
         k.input[i] = std.f32.max(-1.0, std.f32.min(1.0, sample))
@@ -216,13 +271,15 @@ pub fn OpusEncoder.encode_float(mut e: OpusEncoder, mut k: OpusEncScratch, pcm: 
 
 pub fn OpusEncoder.encode24(mut e: OpusEncoder, mut k: OpusEncScratch, pcm: [i32], mut out: [u8]) -> Option<u64> {
     let n = enc_frame_size(e, pcm.len(), out.len())?
-    for i in 0..pcm.len() { k.input[i] = pcm[i].to_f32() * (1.0 / 8388608.0) }
+    for i in 0..n * e.channels { k.input[i] = pcm[i].to_f32() * (1.0 / 8388608.0) }
     enc_packet(mut e, mut k, n, mut out)
 }
 
 priv fn enc_frame_size(e: OpusEncoder, samples: u64, capacity: u64) -> Option<u64> {
-    if samples > 11520 || samples % e.channels != 0 || capacity == 0 { return .None }
-    let n = samples / e.channels
+    if samples % e.channels != 0 || capacity == 0 { return .None }
+    let available = samples / e.channels
+    let n = if e.frame_units == 0 { available } else { e.rate * e.frame_units / 400 }
+    if n > available || n > 5760 || n * e.channels > 11520 { return .None }
     let units = n * 400 / e.rate
     if units * e.rate != n * 400 { return .None }
     match units {
@@ -533,7 +590,7 @@ priv fn enc_packet(mut e: OpusEncoder, mut k: OpusEncScratch, n: u64, mut out: [
     let c = e.config
     c.complexity = fix_limit(c.complexity, 0, 10)
     c.loss = fix_limit(c.loss, 0, 100)
-    if c.bitrate > 0 { c.bitrate = fix_limit(c.bitrate, 500, 300000 * e.channels.to_i32()) }
+    if c.bitrate > 0 { c.bitrate = fix_limit(c.bitrate, 500, 750000 * e.channels.to_i32()) }
     if c.channels > e.channels { c.channels = 0 }
     e.config = c
     let chans = e.channels
@@ -572,9 +629,9 @@ priv fn enc_packet(mut e: OpusEncoder, mut k: OpusEncScratch, n: u64, mut out: [
     if chans == 2 && c.channels != 1 { width = enc_stereo_width(mut e.s.width, k.input[..2 * n], frames.to_u64()) }
 
     e.s.bitrate = match c.bitrate {
-        0 => 60 * rate / size + rate * chans.to_i32()
-        -1 => (limit.to_i64() * 8 * rate.to_i64() / size.to_i64()).to_i32()
-        _ => if c.bitrate < 0 { 60 * rate / size + rate * chans.to_i32() } else { c.bitrate }
+        0 => fix_min(60 * rate / size + rate * chans.to_i32(), (limit.to_i64() * 8 * rate.to_i64() / size.to_i64()).to_i32())
+        -1 => fix_min(1500000, (limit.to_i64() * 8 * rate.to_i64() / size.to_i64()).to_i32())
+        _ => if c.bitrate < 0 { 60 * rate / size + rate * chans.to_i32() } else { fix_min(c.bitrate, (limit.to_i64() * 8 * rate.to_i64() / size.to_i64()).to_i32()) }
     }
     let cbr: i32 = -1
     if !c.vbr {
@@ -971,6 +1028,7 @@ priv fn enc_frame(
     e.s.prev_mode = if j.to_celt { .Celt } else { e.s.mode }
     e.s.prev_channels = e.s.stream_channels
     e.s.first = false
+    e.s.prev_samples = n
     if e.config.dtx && (info.valid || j.silent) {
         if enc_dtx(active != 0, mut e.s.idle, 2000 * size / rate.to_i32()) {
             e.s.range = 0

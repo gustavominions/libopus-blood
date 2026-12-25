@@ -1,0 +1,38 @@
+namespace opus
+
+pub fn main() -> u8 needs { std.sys.Stdio } fails { std.sys.IoError } {
+    let id: u64 = 0
+    for rate in [8000u64, 12000, 16000, 24000, 48000] {
+        for units in [2u64, 4, 8, 24, 48] {
+            for vbr in [false, true] {
+                let enc = OpusMultiEncoder.new(rate, 5, 2, 1, [2u8,1,0,0,255], .LowDelay)
+                if enc is .Some(e) {
+                    let n = rate * units / 400
+                    if !e.configure_checked(OpusConfig { bitrate: 96000, vbr, complexity: 5 }) { return 1 }
+                    e.set_phase_inversion_disabled(true)
+                    let pcm = Vec.filled(n * 5, 0i16)
+                    let fp = Vec.filled(n * 5, 0.0f32)
+                    let pcm24 = Vec.filled(n * 5, 0i32)
+                    for format in 0..3 {
+                        id += 1
+                        for i in 0..pcm.len() {
+                            pcm[i] = (((i + format * pcm.len()) * 26729 % 16384).to_i32() - 8192).to_i16()
+                            pcm24[i] = pcm[i].to_i32() * 256 + ((i * 37) % 256).to_i32()
+                            fp[i] = pcm24[i].to_f32() / 8388608.0
+                        }
+                        let result = match format { 0 => e.encode(pcm), 1 => e.encode24(pcm24), _ => e.encode_float(fp) }
+                        if result is .Some(packet) {
+                            let b = std.bytes.Bytes.with_capacity(packet.len() * 2)
+                            for byte in packet { b.push_hex(byte.to_u64(), 2, .Lower) }
+                            let hex = std.text.from_utf8_lossy(b.view_of())
+                            let rng = e.final_range()
+                            let cbr: u64 = if vbr { 0 } else { 1 }
+                            std.sys.Stdio.write_out(std.bytes.of_str("$id $rate $n $cbr $rng $hex\n"))?
+                        } else { return 2 }
+                    }
+                } else { return 3 }
+            }
+        }
+    }
+    0
+}

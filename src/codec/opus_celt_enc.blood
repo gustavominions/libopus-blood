@@ -18,6 +18,7 @@ pub struct CeltEncoder {
     complexity: i32 = 9
     loss: i32 = 0
     lsb: i32 = 16
+    no_inversion: bool = false
     /// 0: every frame on its own, 1: no prefilter, 2: everything.
     prediction: i32 = 2
     s: CeltEncState = CeltEncState {}
@@ -582,7 +583,7 @@ pub fn CeltEncoder.frame(
         s.s.coded = a.coded
     }
     enc_fine_energy(mut r, mut s.s.energy, start, end, a.fine, chans)
-    k.shape.band = CeltBand { intensity: a.intensity, spread: s.s.spread.spread, seed: s.s.rng, no_inversion: false }
+    k.shape.band = CeltBand { intensity: a.intensity, spread: s.s.spread.spread, seed: s.s.rng, no_inversion: s.no_inversion }
     shape_all_bands(mut k.shape, mut r, start, end, chans, a, tf, short, ((bytes * 8) << 3) - anti, lm, s.complexity)
     if anti > 0 { r.bits(if s.s.transients < 2 { 1 } else { 0 }, 1) }
     enc_final_energy(mut r, mut s.s.energy, start, end, a, bytes * 8 - r.tell(), chans)

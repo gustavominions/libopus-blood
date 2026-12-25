@@ -6,7 +6,8 @@ pub struct OpusMultiEncoder {
     channels: u64
     streams: u64
     coupled: u64
-    mapping: Vec<u8>
+    sources: Vec<u64>
+    bitrate: i32 = 0
     encoders: Vec<OpusEncoder>
     scratch: Vec<OpusEncScratch>
     application: OpusApplication
@@ -23,22 +24,26 @@ pub struct OpusMultiDecoder {
 }
 
 pub fn OpusMultiEncoder.new(rate: u64, channels: u64, streams: u64, coupled: u64, mapping: [u8], application: OpusApplication) -> Option<OpusMultiEncoder> {
-    if channels == 0 || channels > 255 || streams == 0 || streams > 255 || coupled > streams || coupled * 2 > channels { return .None }
+    if channels == 0 || channels > 255 || streams == 0 || streams > 255 || coupled > streams { return .None }
     if mapping.len() != channels || streams + coupled > 255 { return .None }
+    let sources = Vec.filled(streams + coupled, channels)
+    for i in 0..channels {
+        let map = mapping[i].to_u64()
+        if map == 255 { continue }
+        if map >= sources.len() { return .None }
+        if sources[map] == channels { sources[map] = i }
+    }
+    for source in sources {
+        if source == channels { return .None }
+    }
     let encoders = Vec.new<OpusEncoder>()
     let scratch = Vec.new<OpusEncScratch>()
     for i in 0..streams {
         let count = if i < coupled { 2 } else { 1 }
-        match OpusEncoder.new(rate, count, application) {
-            .None => return .None
-            .Some(encoder) => encoders.push(encoder)
-        }
+        encoders.push(OpusEncoder.new(rate, count, application)?)
         scratch.push(OpusEncScratch.new())
     }
-    for channel in mapping {
-        if channel != 255 && channel.to_u64() >= streams + coupled { return .None }
-    }
-    .Some(OpusMultiEncoder { rate, channels, streams, coupled, mapping: mapping.to_vec(), encoders, scratch, application })
+    .Some(OpusMultiEncoder { rate, channels, streams, coupled, sources, encoders, scratch, application })
 }
 
 pub fn OpusMultiDecoder.new(channels: u64, streams: u64, coupled: u64, mapping: [u8]) -> Option<OpusMultiDecoder> {
@@ -60,36 +65,147 @@ pub fn OpusMultiDecoder.new_rate(rate: u64, channels: u64, streams: u64, coupled
     .Some(OpusMultiDecoder { downsample: 48000 / rate, channels, streams, coupled, mapping: mapping.to_vec(), decoders, scratch })
 }
 
-/// encodes a packet for each stream.
-@overflow(wrap)
+pub fn OpusMultiEncoder.sample_rate(e: OpusMultiEncoder) -> u64 { e.rate }
+
+pub fn OpusMultiEncoder.bitrate(e: OpusMultiEncoder) -> i32 {
+    let rate: i32 = 0
+    for enc in e.encoders { rate += enc.bitrate() }
+    rate
+}
+
+pub fn OpusMultiEncoder.set_bitrate(mut e: OpusMultiEncoder, bitrate: i32) -> bool {
+    if bitrate < -1 { return false }
+    e.bitrate = if bitrate > 0 { fix_limit(bitrate, 500 * e.channels.to_i32(), 750000 * e.channels.to_i32()) } else { bitrate }
+    true
+}
+
+pub fn OpusMultiEncoder.configure_checked(mut e: OpusMultiEncoder, config: OpusConfig) -> bool {
+    if config.bitrate < -1 || config.max_bandwidth == .Auto || config.channels > 2 { return false }
+    if config.channels == 2 && e.coupled != e.streams { return false }
+    if config.complexity < 0 || config.complexity > 10 || config.loss < 0 || config.loss > 100 { return false }
+    e.set_bitrate(config.bitrate)
+    for i in 0..e.streams {
+        let c = config
+        c.bitrate = e.encoders[i].config.bitrate
+        e.encoders[i].configure_checked(c)
+    }
+    true
+}
+
+pub fn OpusMultiEncoder.reset(mut e: OpusMultiEncoder) {
+    for i in 0..e.streams { e.encoders[i].reset() }
+}
+
+pub fn OpusMultiEncoder.final_range(e: OpusMultiEncoder) -> u32 {
+    let range: u32 = 0
+    for enc in e.encoders { range ^= enc.final_range() }
+    range
+}
+
+pub fn OpusMultiEncoder.stream_bitrate(e: OpusMultiEncoder, stream: u64) -> Option<i32> {
+    if stream >= e.streams { return .None }
+    .Some(e.encoders[stream].bitrate())
+}
+
+pub fn OpusMultiEncoder.set_phase_inversion_disabled(mut e: OpusMultiEncoder, disabled: bool) {
+    for stream in 0..e.streams { e.encoders[stream].set_phase_inversion_disabled(disabled) }
+}
+
+pub fn OpusMultiEncoder.set_frame_duration(mut e: OpusMultiEncoder, units: u64) -> bool {
+    if !e.encoders[0].set_frame_duration(units) { return false }
+    for stream in 1..e.streams { e.encoders[stream].set_frame_duration(units) }
+    true
+}
+
 pub fn OpusMultiEncoder.encode(mut e: OpusMultiEncoder, pcm: [i16]) -> Option<Vec<u8>> {
-    if pcm.len() == 0 || pcm.len() % e.channels != 0 { return .None }
-    let samples = pcm.len() / e.channels
+    multi_encode(mut e, pcm, [], [], pcm.len())
+}
+
+pub fn OpusMultiEncoder.encode_float(mut e: OpusMultiEncoder, pcm: [f32]) -> Option<Vec<u8>> {
+    multi_encode(mut e, [], pcm, [], pcm.len())
+}
+
+pub fn OpusMultiEncoder.encode24(mut e: OpusMultiEncoder, pcm: [i32]) -> Option<Vec<u8>> {
+    multi_encode(mut e, [], [], pcm, pcm.len())
+}
+
+@overflow(wrap)
+priv fn multi_alloc_rates(mut e: OpusMultiEncoder, samples: u64) -> i32 {
+    let normal = (e.streams + e.coupled).to_i32()
+    let offset = 40 * fix_max(50, (e.rate / samples).to_i32())
+    let bitrate = match e.bitrate {
+        0 => normal * (offset + e.rate.to_i32() + 10000)
+        -1 => normal * 750000
+        _ => e.bitrate
+    }
+    let base = fix_limit((bitrate - offset * normal) / normal / 2, 0, 20000)
+    let rate = ((bitrate - base * e.streams.to_i32() - offset * normal).to_i64() * 256 / (normal * 256).to_i64()).to_i32()
+    let total: i32 = 0
+    for stream in 0..e.streams {
+        let ch: i32 = if stream < e.coupled { 2 } else { 1 }
+        let allocated = ch * offset + fix_max(0, base + rate * ch)
+        total += allocated
+        e.encoders[stream].set_bitrate(allocated)
+    }
+    total
+}
+
+@overflow(wrap)
+priv fn multi_encode(mut e: OpusMultiEncoder, pcm16: [i16], pcmf: [f32], pcm24: [i32], length: u64) -> Option<Vec<u8>> {
+    if length == 0 || length % e.channels != 0 { return .None }
+    let coded = e.encoders[0].channels
+    let samples = enc_frame_size(e.encoders[0], length / e.channels * coded, OPUS_MAX_PACKET)?
+    let floats = if pcmf.len() != 0 { samples * e.channels } else { 0 }
+    for i in 0..floats {
+        if !pcmf[i].is_finite() { return .None }
+    }
+    let total_rate = multi_alloc_rates(mut e, samples)
+    let cbr = !e.encoders[0].config.vbr
+    let budget = (7656 + 2) * e.streams
+    let long = e.rate == samples * 10
+    let minimum = 2 * e.streams - 1 + if long { e.streams } else { 0 }
+    if cbr && e.bitrate != -1 {
+        let target = if e.bitrate == 0 { total_rate } else { e.bitrate }
+        let bytes = (target.to_i64() * samples.to_i64() + 4 * e.rate.to_i64()) / (8 * e.rate.to_i64())
+        budget = std.num.min(budget, std.num.max(minimum, bytes.to_u64()))
+    }
     let out: Vec<u8> = []
     for stream in 0..e.streams {
-        let coded = if stream < e.coupled { 2 } else { 1 }
-        let input = Vec.filled(samples * coded, 0i16)
-        for channel in 0..e.channels {
-            let map = e.mapping[channel].to_u64()
-            if map == 255 { continue }
-            let target_stream = if map < 2 * e.coupled { map / 2 } else { e.coupled + map - 2 * e.coupled }
-            if target_stream != stream { continue }
-            let target_channel = if map < 2 * e.coupled { map & 1 } else { 0 }
-            for i in 0..samples { input[i * coded + target_channel] = pcm[i * e.channels + channel] }
+        let coded: u64 = if stream < e.coupled { 2 } else { 1 }
+        let first = if stream < e.coupled { 2 * stream } else { stream + e.coupled }
+        for channel in 0..coded {
+            let source = e.sources[first + channel]
+            for i in 0..samples {
+                let at = i * e.channels + source
+                e.scratch[stream].input[i * coded + channel] = if pcm16.len() != 0 {
+                    pcm16[at].to_f32() * (1.0 / 32768.0)
+                } else if pcm24.len() != 0 {
+                    pcm24[at].to_f32() * (1.0 / 8388608.0)
+                } else {
+                    std.f32.max(-1.0, std.f32.min(1.0, pcmf[at]))
+                }
+            }
         }
+        let remaining = e.streams - stream - 1
+        let reserve = if remaining == 0 { 0 } else { 2 * remaining - 1 + if long { remaining } else { 0 } }
+        if out.len() + reserve >= budget { return .None }
+        let capacity = std.num.min(7656, budget - out.len() - reserve)
+        if remaining != 0 { capacity -= if capacity > 253 { 2 } else { 1 } }
+        if capacity == 0 { return .None }
+        if cbr && remaining == 0 { e.encoders[stream].set_bitrate((capacity * 8 * e.rate / samples).to_i32()) }
         let packet = [0u8; 7664]
-        let size = match e.encoders[stream].encode(mut e.scratch[stream], input, mut packet) {
-            .None => return .None
-            .Some(value) => value
-        }
-        let parsed = match opus_parse_packet(packet[..size]) {
-            .None => return .None
-            .Some(value) => value
-        }
+        let size = enc_packet(mut e.encoders[stream], mut e.scratch[stream], samples, mut packet[..capacity])?
+        let parsed = opus_parse_packet(packet[..size])?
         if stream + 1 < e.streams {
             for byte in packet[..parsed.offset] { out.push(byte) }
             write_self_delimited_size(mut out, parsed.size[parsed.count - 1].to_u64())
             for byte in packet[parsed.offset..size] { out.push(byte) }
+        } else if cbr && size < capacity {
+            let sizes = [0u64; 48]
+            for i in 0..parsed.count { sizes[i] = parsed.size[i].to_u64() }
+            let padded = [0u8; 7664]
+            let n = enc_pack(packet[0] & 0xfc, packet[parsed.offset..], sizes[..parsed.count], capacity, true, mut padded)?
+            for byte in padded[..n] { out.push(byte) }
         } else {
             for byte in packet[..size] { out.push(byte) }
         }
