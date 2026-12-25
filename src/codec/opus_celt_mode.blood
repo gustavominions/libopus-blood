@@ -4,6 +4,7 @@
 namespace opus
 
 priv struct CeltMode {
+    standard_cache:bool=false
     qext:bool=false
     rate: u64
     max_lm: u64
@@ -156,7 +157,7 @@ priv fn celt_mode_new(rate: u64, frame: u64) -> Option<CeltMode> {
     if rate==48000 && (frame==120 || frame==240 || frame==480 || frame==960) { size=960 }
     if rate==48000&&size==960 {
         return .Some(CeltMode {
-            rate, max_lm:3, short:120, overlap:120, effective:21,
+            rate, max_lm:3, short:120, overlap:120, effective:21, standard_cache:true,
             bands:CELT_EBAND5MS.to_vec(), allocation:CELT_BAND_ALLOCATION.to_vec(),
             logn:CELT_LOGN400.to_vec(), window:CELT_WINDOW120.to_vec(),
             preemph:[0.8500061035,0.0,1.0,1.0],

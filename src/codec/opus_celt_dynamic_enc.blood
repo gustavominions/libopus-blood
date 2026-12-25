@@ -375,7 +375,7 @@ priv fn celt_dynamic_encode_frame(
     let hl=if short90 {QEXT_LOGN_180} else {QEXT_LOGN_240}
     let hc=if short90 {QEXT180_CACHE_INDEX} else {QEXT_CACHE_INDEX50}
     let hi_cache:[u8]=if short90 {QEXT180_CACHE_BITS[..]} else {QEXT_CACHE_BITS50[..]}
-    let view=CeltBandView {layout,bands:mode.bands,logn:mode.logn,cache_index:mode.cache_index,cache_bits:mode.cache_bits}
+    let view=CeltBandView {layout,bands:mode.bands,logn:mode.logn,cache_index:mode.cache_index,cache_bits:mode.cache_bits,standard_cache:mode.standard_cache}
     let backup=EncEnergy {old:s.s.energy.old,error:s.s.energy.error}
     if qext_bytes>0 {
         let high_end:u64=if end==mode.effective && (mode.rate==48000||scale==2) && (mode.short==90*scale||mode.short==120*scale) {if scale==2 {14} else {2}} else {0}

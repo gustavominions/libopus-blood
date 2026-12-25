@@ -163,7 +163,7 @@ pub fn CeltDecoder.frame_ext(mut s:CeltDecoder,mut k:CeltScratch,mut r:OpusRange
         }
         let extra=qext_decode_allocation_view(CELT_EBAND5MS,QEXT_BANDS_240,QextRateSpec {start,end,high:high_end,chans,lm,total:q.total-q.r.tell_frac()-1},mut q.r)
         qext_fine_decode(mut q.r,mut s.energy,start,end,21,chans,extra.fine[..21],a.fine)
-        let view=CeltBandView {bands:CELT_EBAND5MS,logn:CELT_LOGN400,cache_index:CELT_CACHE_INDEX50,cache_bits:CELT_CACHE_BITS50}
+        let view=CeltBandView {bands:CELT_EBAND5MS,logn:CELT_LOGN400,cache_index:CELT_CACHE_INDEX50,cache_bits:CELT_CACHE_BITS50, standard_cache:true}
         let m=celt_all_bands_mode_ext(view,mut band,mut r,mut k.w,start,end,chans,a,tf,transient,(total<<3)-anti,lm,mut q,extra.pulses[..21],cap)
         for i in 0..42u64 {masks[i]=m[i]}
         if high_end!=0 {

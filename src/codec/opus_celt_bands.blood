@@ -13,6 +13,7 @@ priv const CELT_WORK: u64 = 4512
 priv const CELT_NONE: u64 = 0xffff_ffff
 
 priv struct CeltBandView {
+    standard_cache:bool=false
     layout:u64=1024
     // the native 48k decoder reuses its last audible band as folding scratch.
     scratch_at:u64=0xffff_ffff
@@ -549,15 +550,19 @@ priv fn celt_band_one(mut c: CeltBand, mut r: OpusRange, mut w: [f32], x: u64) {
 @inline
 @overflow(wrap)
 priv fn celt_affordable(mode: CeltBandView, mut c: CeltBand, cache: u64, bits: i32) -> u64 {
-    let lo: u64 = 0
-    let hi = mode.cache_bits[cache].to_u64()
-    let want = bits - 1
-    for _ in 0..6u64 {
-        let mid = (lo + hi + 1) >> 1
-        if mode.cache_bits[cache + mid].to_i32() >= want { hi = mid } else { lo = mid }
+    let q=if mode.standard_cache && bits>=0 && bits<=256 {
+        CELT_PULSE_NEAREST[CELT_PULSE_ROW[cache].to_u64()*257+bits.to_u64()].to_u64()
+    } else {
+        let lo:u64=0
+        let hi=mode.cache_bits[cache].to_u64()
+        let want=bits-1
+        for _ in 0..6u64 {
+            let mid=(lo+hi+1)>>1
+            if mode.cache_bits[cache+mid].to_i32()>=want {hi=mid} else {lo=mid}
+        }
+        let below=if lo==0 {-1} else {mode.cache_bits[cache+lo].to_i32()}
+        if want-below<=mode.cache_bits[cache+hi].to_i32()-want {lo} else {hi}
     }
-    let below = if lo == 0 { -1 } else { mode.cache_bits[cache + lo].to_i32() }
-    let q = if want - below <= mode.cache_bits[cache + hi].to_i32() - want { lo } else { hi }
     let cost = if q == 0 { 0 } else { mode.cache_bits[cache + q].to_i32() + 1 }
     c.left -= cost
     while c.left < 0 && q > 0 {
@@ -895,7 +900,7 @@ priv fn celt_all_bands(
     mut c: CeltBand, mut r: OpusRange, mut w: [f32], start: u64, end: u64,
     chans: u64, a: CeltAlloc, tf: [i32;21], transient: bool, total: i32, lm: u64,
 ) -> [u8;42] {
-    let mode = CeltBandView { bands: CELT_EBAND5MS, logn: CELT_LOGN400, cache_index: CELT_CACHE_INDEX50, cache_bits: CELT_CACHE_BITS50 }
+    let mode = CeltBandView { bands: CELT_EBAND5MS, logn: CELT_LOGN400, cache_index: CELT_CACHE_INDEX50, cache_bits: CELT_CACHE_BITS50, standard_cache:true }
     let masks = celt_all_bands_mode(mode,mut c,mut r,mut w,start,end,chans,a,tf,transient,total,lm)
     let out=[0u8;42]
     for i in 0..42u64 { out[i]=masks[i] }

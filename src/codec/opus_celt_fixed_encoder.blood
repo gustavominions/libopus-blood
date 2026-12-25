@@ -335,7 +335,7 @@ priv fn celt_fixed_encode_input(mut e:CeltFixedEncoder,mode:CeltMode,m:CeltFixed
     k.shape.band=CeltBand {intensity:a.intensity,spread:e.s.spread_decision,seed:e.s.rng,no_inversion:e.no_inversion}
     k.shape.energy=amp
     for c in 0..chans {for i in 0..n {k.shape.w[c*layout+i]=k.norm[c*n+i]}}
-    let bm=CeltBandView {layout,bands:mode.bands,logn:mode.logn,cache_index:mode.cache_index,cache_bits:mode.cache_bits}
+    let bm=CeltBandView {layout,bands:mode.bands,logn:mode.logn,cache_index:mode.cache_index,cache_bits:mode.cache_bits,standard_cache:mode.standard_cache}
     let q=QextBandEnc {r:OpusRangeEnc.new(qext_bytes.to_u64()),enabled:m.qext,total:qext_bytes*64}
     let short90=mode.short==90*scale
     let hb=if short90 {QEXT_BANDS_180} else {QEXT_BANDS_240}

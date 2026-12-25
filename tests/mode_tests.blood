@@ -1510,3 +1510,22 @@ test "tonality analysis respects input precision" {
     info_run(mut b,mut k,x,1,24000,16)
     assert b.count==1
 }
+
+test "standard pulse lookup matches cache search" {
+    let scalar=CeltBandView {bands:CELT_EBAND5MS,logn:CELT_LOGN400,cache_index:CELT_CACHE_INDEX50,cache_bits:CELT_CACHE_BITS50}
+    let lookup=CeltBandView {bands:CELT_EBAND5MS,logn:CELT_LOGN400,cache_index:CELT_CACHE_INDEX50,cache_bits:CELT_CACHE_BITS50,standard_cache:true}
+    for cache in 0..CELT_CACHE_BITS50.len() {
+        if cache!=0 && CELT_PULSE_ROW[cache]==0 {continue}
+        for bit in 0..263u64 {
+            for budget in 0..263u64 {
+                let bits=bit.to_i32()-2
+                let left=budget.to_i32()-2
+                let a=CeltBand {intensity:0,spread:2,seed:0,no_inversion:false,left}
+                let b=a
+                let qa=celt_affordable(scalar,mut a,cache,bits)
+                let qb=celt_affordable(lookup,mut b,cache,bits)
+                assert qa==qb && a.left==b.left
+            }
+        }
+    }
+}

@@ -266,7 +266,7 @@ priv fn celt_dynamic_decode_ext(mut s:CeltDynamicDecoder,mode:CeltMode,mut k:Cel
 
     let band = CeltBand { intensity: a.intensity, spread, seed: s.rng, no_inversion: s.no_inversion }
     let layout=celt_mode_layout(mode)
-    let view=CeltBandView {bands:mode.bands,logn:mode.logn,cache_index:mode.cache_index,cache_bits:mode.cache_bits,layout}
+    let view=CeltBandView {bands:mode.bands,logn:mode.logn,cache_index:mode.cache_index,cache_bits:mode.cache_bits,standard_cache:mode.standard_cache,layout}
     let q=QextBandDec {r:OpusRange.new(payload),enabled:mode.qext,total:(payload.len()*64).to_i32()}
     let has_payload=mode.qext&&!payload.is_empty()
     let high_end:u64=0

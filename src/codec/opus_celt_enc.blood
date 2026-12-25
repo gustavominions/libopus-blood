@@ -764,7 +764,7 @@ pub fn CeltEncoder.frame(
         }
         let extra=qext_encode_allocation_view(CELT_EBAND5MS,CELT_LOGN400,QEXT_BANDS_240,QEXT_LOGN_240,QextRateSpec {start,end,high:high_end,chans,lm,total:q.total-q.r.tell_frac()-1},log,high_log,tone.frequency,tone.strength,mut q.r)
         qext_fine_encode(mut q.r,mut s.s.energy.old,mut s.s.energy.error,start,end,21,chans,extra.fine[..21],a.fine)
-        let view=CeltBandView {bands:CELT_EBAND5MS,logn:CELT_LOGN400,cache_index:CELT_CACHE_INDEX50,cache_bits:CELT_CACHE_BITS50}
+        let view=CeltBandView {bands:CELT_EBAND5MS,logn:CELT_LOGN400,cache_index:CELT_CACHE_INDEX50,cache_bits:CELT_CACHE_BITS50, standard_cache:true}
         shape_all_bands_mode_ext(view,mut k.shape,mut r,start,end,chans,a,tf,short,(bytes<<6)-anti,lm,s.complexity,mut q,extra.pulses[..21],cap)
         if high_end!=0 {
             let high_alloc=CeltAlloc {coded:high_end,intensity:high_end,dual,balance:q.total-q.r.tell_frac()}
@@ -780,7 +780,7 @@ pub fn CeltEncoder.frame(
             shape_all_bands_mode_ext(view,mut k.shape,mut q.r,0,high_end,chans,high_alloc,[0i32;21],short,q.total,lm,s.complexity,mut dummy,[],[])
         }
     } else if s.qext {
-        let view=CeltBandView {bands:CELT_EBAND5MS,logn:CELT_LOGN400,cache_index:CELT_CACHE_INDEX50,cache_bits:CELT_CACHE_BITS50}
+        let view=CeltBandView {bands:CELT_EBAND5MS,logn:CELT_LOGN400,cache_index:CELT_CACHE_INDEX50,cache_bits:CELT_CACHE_BITS50, standard_cache:true}
         shape_all_bands_mode_ext(view,mut k.shape,mut r,start,end,chans,a,tf,short,(bytes<<6)-anti,lm,s.complexity,mut q,[],cap)
     } else {shape_all_bands(mut k.shape,mut r,start,end,chans,a,tf,short,(bytes<<6)-anti,lm,s.complexity)}
     if anti>0 {r.bits(if s.s.transients<2 {1} else {0},1)}

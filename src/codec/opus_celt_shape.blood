@@ -714,7 +714,7 @@ priv fn shape_all_bands(
     mut s: CeltShape, mut r: OpusRangeEnc, start: u64, end: u64, chans: u64,
     a: CeltAlloc, tf: [i32;21], transient: bool, total: i32, lm: u64, complexity: i32,
 ) {
-    let mode = CeltBandView { bands: CELT_EBAND5MS, logn: CELT_LOGN400, cache_index: CELT_CACHE_INDEX50, cache_bits: CELT_CACHE_BITS50 }
+    let mode = CeltBandView { bands: CELT_EBAND5MS, logn: CELT_LOGN400, cache_index: CELT_CACHE_INDEX50, cache_bits: CELT_CACHE_BITS50, standard_cache:true }
     shape_all_bands_mode(mode,mut s,mut r,start,end,chans,a,tf,transient,total,lm,complexity)
 }
 

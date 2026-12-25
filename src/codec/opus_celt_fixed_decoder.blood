@@ -279,7 +279,7 @@ priv fn celt_fixed_decode_output_ext(
 
     let band = CeltBand { intensity: a.intensity, spread, seed: s.rng, no_inversion: s.no_inversion }
     let layout=celt_mode_layout(mode)
-    let view=CeltBandView { bands:mode.bands, logn:mode.logn, cache_index:mode.cache_index, cache_bits:mode.cache_bits,layout }
+    let view=CeltBandView { bands:mode.bands, logn:mode.logn, cache_index:mode.cache_index, cache_bits:mode.cache_bits,standard_cache:mode.standard_cache,layout }
     let has_payload=!payload.is_empty()
     let q=QextBandDec {r:OpusRange.new(payload),enabled:m.qext,total:(payload.len()*64).to_i32()}
     let high_end:u64=0
