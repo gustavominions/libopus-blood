@@ -297,3 +297,29 @@ test "public soft clipping preserves channel state" {
     assert tail[0]<0.75
     assert mem[0]==0.0
 }
+
+test "pcm24 rounding matches floor and ties" {
+    let seed:u32=0x325ac721
+    for i in 0..262144u64 {
+        seed=celt_rand(seed)
+        let x=std.f32.from_bits(seed)
+        let v=std.f32.max(-16777216.0,std.f32.min(16777216.0,x*8388608.0))
+        let floor=v.floor()
+        let q=floor.to_i32()
+        let frac=v-floor
+        let expected=q+if frac>0.5||(frac==0.5&&(q&1)!=0) {1} else {0}
+        assert opus_to_i24(x)==expected
+    }
+    for base in [0i32,1,4096,4194303,4194304,8388606,8388607,8388608,16777215,16777216] {
+        for delta in [-1.0f32,-0.75,-0.5,-0.25,0.0,0.25,0.5,0.75,1.0] {
+            for sign in [-1.0f32,1.0] {
+                let x=sign*(base.to_f32()+delta)/8388608.0
+                let v=std.f32.max(-16777216.0,std.f32.min(16777216.0,x*8388608.0))
+                let floor=v.floor()
+                let q=floor.to_i32()
+                let frac=v-floor
+                assert opus_to_i24(x)==q+if frac>0.5||(frac==0.5&&(q&1)!=0) {1} else {0}
+            }
+        }
+    }
+}
