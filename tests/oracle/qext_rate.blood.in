@@ -1,0 +1,80 @@
+namespace opus
+
+@overflow(wrap)
+priv fn qext_rate_hash(a:QextAllocation,h0:u64) -> u64 {
+    let h=h0
+    for v in a.pulses {h=(h^v.to_u32().to_u64())*1099511628211}
+    for v in a.fine {h=(h^v.to_u32().to_u64())*1099511628211}
+    h
+}
+
+@overflow(wrap)
+pub fn main() -> u8 needs {std.sys.Stdio} fails {std.sys.IoError} {
+    for trial in 0..2048u64 {
+        let selector=trial%4
+        let m=match celt_mode_new(48000,if selector%2==0 {960} else {720}) {.Some(v)=>v,_=>return 1}
+        if selector>=2 {m.rate=96000;m.short*=2}
+        let ch=1+trial/4%2
+        let lm=trial/8%4
+        let high=if trial/32%3==0 {0} else if selector<2 {2} else {14}
+        let start=if trial/96%3==0 {0} else if trial/96%3==1 {5} else {17}
+        let end=if high==0&&trial%7==0 {m.bands.len()-3} else {m.bands.len()-1}
+        let capacity=4+trial%997
+        let total=if trial%19==0 {0} else {((trial*137)%((capacity*64)+1)).to_i32()}
+        let s=QextRateSpec {start,end,high,chans:ch,lm,total}
+        let seed:u32=0x7ec02e55+trial.to_u32()
+        let log=[0.0f32;50];let highlog=[0.0f32;28]
+        let fixlog=[0i32;50];let fixhigh=[0i32;28]
+        for i in 0..50u64 {seed=celt_rand(seed);let a=((seed>>16).to_i32()-32768)*8192;fixlog[i]=a;log[i]=a.to_f32()/16777216.0}
+        for i in 0..28u64 {seed=celt_rand(seed);let a=((seed>>16).to_i32()-32768)*8192;fixhigh[i]=a;highlog[i]=a.to_f32()/16777216.0}
+        seed=celt_rand(seed)
+        let tone=(seed>>18).to_i32()
+        seed=celt_rand(seed)
+        let toneish=(seed>>16).to_i32()<<13
+        let r=OpusRangeEnc.new(capacity)
+        let a=if trial%2==0 {qext_encode_allocation(m,s,log,highlog,tone.to_f32()/8192.0,toneish.to_f32()/536870912.0,mut r)}
+            else {qext_encode_allocation_fixed(m,s,fixlog,fixhigh,tone,toneish,mut r)}
+        let h=qext_rate_hash(a,14695981039346656037)
+        let stride=m.bands.len()-1
+        let prev=[0i32;25]
+        let old=[0.0f32;50]
+        let err=[0.0f32;50]
+        let fixed=CeltFixedEnergy {}
+        for i in 0..stride {prev[i]=(i%8).to_i32()}
+        for c in 0..ch {for i in start..end {
+            let j=c*stride+i
+            old[j]=log[j]
+            fixed.old[j]=fixlog[j]
+            let a=fixlog[j]>>(prev[i]+6)
+            err[j]=a.to_f32()/16777216.0
+            fixed.error[j]=a
+        }}
+        if trial%2==0 {
+            qext_fine_encode(mut r,mut old,mut err,start,end,stride,ch,a.fine,prev)
+            for v in old {h=(h^v.to_bits().to_u64())*1099511628211}
+        } else {
+            celt_fixed_fine_encode(mut r,mut fixed,start,end,stride,ch,a.fine,prev)
+            for v in fixed.old {h=(h^v.to_u32().to_u64())*1099511628211}
+        }
+        r.finish()
+        let pkt=r.output()
+        for v in pkt {h=(h^v.to_u64())*1099511628211}
+        let d=OpusRange.new(pkt)
+        let b=qext_decode_allocation(m,s,mut d)
+        h=qext_rate_hash(b,h)
+        if trial%2==0 {
+            let copy=[0.0f32;50]
+            for c in 0..ch {for i in start..end {copy[c*stride+i]=log[c*stride+i]}}
+            qext_fine_decode(mut d,mut copy,start,end,stride,ch,b.fine,prev)
+            if copy!=old {return 3}
+        } else {
+            let copy=[0i32;50]
+            for c in 0..ch {for i in start..end {copy[c*stride+i]=fixlog[c*stride+i]}}
+            celt_fixed_fine_decode(mut d,mut copy,start,end,stride,ch,b.fine,prev)
+            if copy!=fixed.old {return 3}
+        }
+        if a.pulses!=b.pulses||a.fine!=b.fine {return 2}
+        std.sys.Stdio.write_out(std.bytes.of_str("$trial $h\n"))?
+    }
+    0
+}

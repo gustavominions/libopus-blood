@@ -1,0 +1,261 @@
+// Copyright (c) 2007-2008 CSIRO; Xiph.Org Foundation. See LICENSE.CELT.
+namespace opus
+
+priv const QEXT_BANDS_180:[i16;15]=[74,82,90,98,106,114,122,130,138,146,154,162,168,174,180]
+priv const QEXT_LOGN_180:[i16;14]=[24,24,24,24,24,24,24,24,24,24,24,24,21,21]
+priv const QEXT_BANDS_240:[i16;15]=[100,110,120,130,140,150,160,170,180,190,200,210,220,230,240]
+priv const QEXT_LOGN_240:[i16;14]=[27;14]
+
+priv struct QextAllocation {
+    pulses:[i32;40]=[0;40]
+    fine:[i32;40]=[0;40]
+}
+priv struct QextRateSpec {
+    start:u64
+    end:u64
+    high:u64=0
+    chans:u64
+    lm:u64
+    total:i32
+}
+
+priv fn qext_depth_encode(mut r:OpusRangeEnc,depth:i32,mut last:i32) {
+    let sym=if depth==0 {0} else if depth==56 {1} else if depth==last {2} else {3}
+    if last==0 {r.icdf(fix_min(sym,2),[64u8,50,0],0,7)}
+    else if last==56 {r.icdf(fix_min(sym,2),[110u8,60,0],0,7)}
+    else {r.icdf(sym,[120u8,112,70,0],0,7)}
+    if sym==3 {r.uint((depth-1).to_u32(),56)}
+    last=depth
+}
+
+priv fn qext_depth_decode(mut r:OpusRange,mut last:i32) -> i32 {
+    let sym=if last==0 {r.icdf([64u8,50,0],0,7)}
+        else if last==56 {r.icdf([110u8,60,0],0,7)}
+        else {r.icdf([120u8,112,70,0],0,7)}
+    if (last==0||last==56)&&sym==2 {sym=3}
+    last=match sym {0=>0,1=>56,2=>last,_=>1+r.uint(56).to_i32()}
+    last
+}
+
+priv fn qext_width(m:CeltMode,s:QextRateSpec,i:u64) -> i32 {
+    if i<s.end { (m.bands[i+1]-m.bands[i]).to_i32()<<s.lm.to_i32() }
+    else {
+        let j=i-s.end
+        let b=if m.short*48000==90*m.rate {QEXT_BANDS_180} else {QEXT_BANDS_240}
+        (b[j+1]-b[j]).to_i32()<<s.lm.to_i32()
+    }
+}
+
+priv fn qext_allocation_from_depth(m:CeltMode,s:QextRateSpec,depth:[i32;40]) -> QextAllocation {
+    let out=QextAllocation {}
+    for i in s.start..s.end+s.high {
+        out.fine[i]=(depth[i]+3)>>2
+        out.pulses[i]=((qext_width(m,s,i)-1)*s.chans.to_i32()*depth[i]*8+2)>>2
+    }
+    out
+}
+
+priv fn qext_decode_allocation(m:CeltMode,s:QextRateSpec,mut r:OpusRange) -> QextAllocation {
+    let depth=[0i32;40]
+    if s.total>0 {
+        let last:i32=0
+        for i in s.start..s.end+s.high {
+            if r.tell_frac()+80 < (r.storage*64).to_i32() {depth[i]=qext_depth_decode(mut r,mut last)}
+        }
+    }
+    qext_allocation_from_depth(m,s,depth)
+}
+
+priv fn qext_encode_depth(m:CeltMode,s:QextRateSpec,mut r:OpusRangeEnc,mut depth:[i32;40]) -> QextAllocation {
+    let last:i32=0
+    for i in s.start..s.end+s.high {
+        if r.tell_frac()+80 < (r.s.storage*64).to_i32() {qext_depth_encode(mut r,depth[i],mut last)}
+        else {depth[i]=0}
+    }
+    qext_allocation_from_depth(m,s,depth)
+}
+
+priv fn qext_medianf(x:[f32]) -> f32 {
+    let a=[x[0],x[1],x[2],x[3],x[4]]
+    for i in 1..5u64 {
+        let j=i
+        while j>0&&a[j]<a[j-1] {let t=a[j];a[j]=a[j-1];a[j-1]=t;j-=1}
+    }
+    a[2]
+}
+priv fn qext_mediani(x:[i32]) -> i32 {
+    let a=[x[0],x[1],x[2],x[3],x[4]]
+    for i in 1..5u64 {
+        let j=i
+        while j>0&&a[j]<a[j-1] {let t=a[j];a[j]=a[j-1];a[j-1]=t;j-=1}
+    }
+    a[2]
+}
+
+priv fn qext_encode_allocation(m:CeltMode,s:QextRateSpec,log:[f32],highlog:[f32],tone:f32,toneish:f32,mut r:OpusRangeEnc) -> QextAllocation {
+    let depth=[0i32;40]
+    if s.total<=0 {return QextAllocation {}}
+    let ncoeff=[0i32;40]
+    let flat=[0.0f32;40]
+    let minimum=[0.0f32;40]
+    let follower=[0.0f32;40]
+    let cap=[0.0f32;40]
+    let tot=s.end+s.high
+    let samples:i32=0
+    let hl=if m.short*48000==90*m.rate {QEXT_LOGN_180} else {QEXT_LOGN_240}
+    let high_samples:i32=0
+    for i in s.start..tot {
+        ncoeff[i]=qext_width(m,s,i)*s.chans.to_i32()
+        samples+=ncoeff[i]
+        if i>=s.end {high_samples+=ncoeff[i]}
+        let j=if i<s.end {i} else {i-s.end}
+        let ln=if i<s.end {m.logn[i]} else {hl[j]}
+        let k=(i+5).to_f32()
+        let e=if i<s.end {log[j]} else {highlog[j]}
+        let v=e-0.0625*ln.to_f32()+CELT_EMEANS[j]-0.0062*k*k
+        if s.chans==2 {
+            let e2=if i<s.end {log[m.bands.len()-1+j]} else {highlog[14+j]}
+            v=std.f32.max(v,e2-0.0625*ln.to_f32()+CELT_EMEANS[j]-0.0062*k*k)
+        }
+        flat[i]=v
+    }
+    if s.total>=24*high_samples&&(toneish<0.98||tone>1.33) {
+        for i in s.end..tot {minimum[i]=1.0}
+    }
+    if tot-s.start>=5 {
+        for i in s.start+2..tot-2 {follower[i]=qext_medianf(flat[i-2..i+3])}
+        follower[s.start]=follower[s.start+2];follower[s.start+1]=follower[s.start+2]
+        follower[tot-1]=follower[tot-3];follower[tot-2]=follower[tot-3]
+    } else {for i in s.start..tot {follower[i]=flat[i]}}
+    for i in s.start+1..tot {follower[i]=std.f32.max(follower[i],follower[i-1]-1.0)}
+    let i=tot-1
+    while i>s.start {i-=1;follower[i]=std.f32.max(follower[i],follower[i+1]-1.0)}
+    for j in 0..s.high {
+        flat[s.end+j]+=4.0+0.3*j.to_f32()
+        follower[s.end+j]+=5.0+0.6*j.to_f32()
+    }
+    let boost=[0.25f32,0.5,1.2,2.0]
+    for j in 0..4u64 {flat[s.end-4+j]+=boost[j];follower[s.end-4+j]+=boost[j]}
+    let sum:f32=0.0
+    for i in s.start..tot {cap[i]=std.f32.max(0.0,std.f32.min(flat[i]+9.0,14.0));sum+=ncoeff[i].to_f32()*cap[i]}
+    let target=(s.total>>3).to_f32()
+    if sum<=target {
+        let dyn:i32=0
+        for i in s.start..tot {if cap[i]>0.0 {dyn+=ncoeff[i]}}
+        let overfill=(target-sum)/fix_max(dyn,1).to_f32()
+        for i in s.start..tot {
+            if cap[i]>0.0 {cap[i]=std.f32.min(14.0,cap[i]+overfill)}
+            depth[i]=(0.5+4.0*cap[i]).floor().to_i32()
+        }
+    } else {
+        sum=0.0
+        for i in s.start..tot {flat[i]-=(1.0-toneish)*follower[i];sum+=ncoeff[i].to_f32()*flat[i]}
+        let fill=(target+sum)/samples.to_f32()
+        for _ in 0..20u64 {
+            sum=0.0
+            for i in s.start..tot {sum+=ncoeff[i].to_f32()*std.f32.min(cap[i],std.f32.max(minimum[i],flat[i]-fill))}
+            fill-=(target-sum)/samples.to_f32()
+        }
+        for i in s.start..tot {depth[i]=(0.5+4.0*std.f32.min(cap[i],std.f32.max(minimum[i],flat[i]-fill))).floor().to_i32()}
+    }
+    qext_encode_depth(m,s,mut r,mut depth)
+}
+
+@overflow(wrap)
+priv fn qext_encode_allocation_fixed(m:CeltMode,s:QextRateSpec,log:[i32],highlog:[i32],tone:i32,toneish:i32,mut r:OpusRangeEnc) -> QextAllocation {
+    let depth=[0i32;40]
+    if s.total<=0 {return QextAllocation {}}
+    let ncoeff=[0i32;40]
+    let flat=[0i32;40]
+    let minimum=[0i32;40]
+    let follower=[0i32;40]
+    let cap=[0i32;40]
+    let tot=s.end+s.high
+    let samples:i32=0
+    let hl=if m.short*48000==90*m.rate {QEXT_LOGN_180} else {QEXT_LOGN_240}
+    let high_samples:i32=0
+    for i in s.start..tot {
+        ncoeff[i]=qext_width(m,s,i)*s.chans.to_i32()
+        samples+=ncoeff[i]
+        if i>=s.end {high_samples+=ncoeff[i]}
+        let j=if i<s.end {i} else {i-s.end}
+        let ln=if i<s.end {m.logn[i]} else {hl[j]}
+        let k=(i+5).to_i32()
+        let e=if i<s.end {log[j]} else {highlog[j]}
+        let v=celt_fix_pshr(e-1048576*ln.to_i32()+(CELT_FIX_MEANS[j]<<20)-104019*k*k,14)
+        if s.chans==2 {
+            let e2=if i<s.end {log[m.bands.len()-1+j]} else {highlog[14+j]}
+            v=fix_max(v.to_i16().to_i32(),celt_fix_pshr(e2-1048576*ln.to_i32()+(CELT_FIX_MEANS[j]<<20)-104019*k*k,14)).to_i16().to_i32()
+        }
+        flat[i]=v.to_i16().to_i32()
+    }
+    if s.total>=24*high_samples&&(toneish<526133504||tone>10895) {for i in s.end..tot {minimum[i]=1024}}
+    if tot-s.start>=5 {
+        for i in s.start+2..tot-2 {follower[i]=qext_mediani(flat[i-2..i+3])}
+        follower[s.start]=follower[s.start+2];follower[s.start+1]=follower[s.start+2]
+        follower[tot-1]=follower[tot-3];follower[tot-2]=follower[tot-3]
+    } else {for i in s.start..tot {follower[i]=flat[i]}}
+    for i in s.start+1..tot {follower[i]=fix_max(follower[i],follower[i-1]-1024)}
+    let i=tot-1
+    while i>s.start {i-=1;follower[i]=fix_max(follower[i],follower[i+1]-1024)}
+    for j in 0..s.high {
+        flat[s.end+j]=(flat[s.end+j]+4096+307*j.to_i32()).to_i16().to_i32()
+        follower[s.end+j]=(follower[s.end+j]+5120+614*j.to_i32()).to_i16().to_i32()
+    }
+    let boost=[256i32,512,1229,2048]
+    for j in 0..4u64 {flat[s.end-4+j]=(flat[s.end-4+j]+boost[j]).to_i16().to_i32();follower[s.end-4+j]=(follower[s.end-4+j]+boost[j]).to_i16().to_i32()}
+    let sum:i32=0
+    for i in s.start..tot {cap[i]=fix_limit(flat[i]+9216,0,14336);sum+=ncoeff[i]*cap[i]}
+    let target=(s.total>>3)<<10
+    if sum<=target {
+        let dyn:i32=0
+        for i in s.start..tot {if cap[i]>0 {dyn+=ncoeff[i]}}
+        let overfill=(target-sum)/fix_max(dyn,1)
+        for i in s.start..tot {
+            if cap[i]>0 {cap[i]=fix_min(14336,cap[i]+overfill)}
+            depth[i]=celt_fix_pshr(cap[i],8)
+        }
+    } else {
+        sum=0
+        for i in s.start..tot {
+            flat[i]=(flat[i]-celt_fix_q15(32767-celt_fix_pshr(toneish,14),follower[i])).to_i16().to_i32()
+            sum+=ncoeff[i]*flat[i]
+        }
+        let fill=(target+sum)/samples
+        for _ in 0..20u64 {sum=0;for i in s.start..tot {sum+=ncoeff[i]*fix_min(cap[i],fix_max(minimum[i],flat[i]-fill))};fill-=(target-sum)/samples}
+        for i in s.start..tot {depth[i]=celt_fix_pshr(fix_min(cap[i],fix_max(minimum[i],flat[i]-fill)),8)}
+    }
+    qext_encode_depth(m,s,mut r,mut depth)
+}
+
+@overflow(wrap)
+priv fn qext_fine_encode(mut r:OpusRangeEnc,mut old:[f32],mut error:[f32],start:u64,end:u64,stride:u64,chans:u64,extra:[i32],previous:[i32]) {
+    for i in start..end {
+        let bits=extra[i]
+        if bits<=0||r.tell()+chans.to_i32()*bits>(r.s.storage*8).to_i32() {continue}
+        let prev=if previous.is_empty() {0} else {previous[i]}
+        let steps=1i32<<bits
+        for c in 0..chans {
+            let at=i+c*stride
+            let q=fix_limit(((error[at]*(1i32<<prev).to_f32()+0.5)*steps.to_f32()).floor().to_i32(),0,steps-1)
+            r.bits(q.to_u32(),bits.to_u32())
+            let offset=((q.to_f32()+0.5)*(1i32<<(14-bits)).to_f32()/16384.0-0.5)*(1i32<<(14-prev)).to_f32()/16384.0
+            old[at]+=offset
+            error[at]-=offset
+        }
+    }
+}
+
+@overflow(wrap)
+priv fn qext_fine_decode(mut r:OpusRange,mut old:[f32],start:u64,end:u64,stride:u64,chans:u64,extra:[i32],previous:[i32]) {
+    for i in start..end {
+        let bits=extra[i]
+        if bits<=0||r.tell()+chans.to_i32()*bits>(r.storage*8).to_i32() {continue}
+        let prev=if previous.is_empty() {0} else {previous[i]}
+        for c in 0..chans {
+            let q=r.bits(bits.to_u32())
+            let offset=((q.to_f32()+0.5)*(1i32<<(14-bits)).to_f32()/16384.0-0.5)*(1i32<<(14-prev)).to_f32()/16384.0
+            old[i+c*stride]+=offset
+        }
+    }
+}

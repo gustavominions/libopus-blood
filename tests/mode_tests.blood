@@ -811,3 +811,14 @@ test "fixed res24 multistream encoding" {
         } else {assert false}
     } else {assert false}
 }
+
+test "qext depth entropy" {
+    let values=[0i32,56,12,12,0,56,56,1,55,0,1]
+    let r=OpusRangeEnc.new(64)
+    let prev:i32=0
+    for v in values {qext_depth_encode(mut r,v,mut prev)}
+    r.finish()
+    let d=OpusRange.new(r.output())
+    prev=0
+    for v in values {assert qext_depth_decode(mut d,mut prev)==v}
+}
