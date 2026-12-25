@@ -288,9 +288,7 @@ priv fn nsq_subframe(
             let diffs=[k.paths[0].diff,k.paths[1].diff,k.paths[2].diff,k.paths[3].diff]
             let lfs=[k.paths[0].lf,k.paths[1].lf,k.paths[2].lf,k.paths[3].lf]
             let feedback=nsq_ar4(mut ars,diffs,lfs,t)
-            for n in 0..4u64 {
-                nsq_path_finish(mut k.paths[n],mut first[n],mut second[n],t,slot,x,ltp,long,ls[n],feedback[n])
-            }
+            nsq_finish4(mut k,mut first,mut second,t,slot,x,ltp,long,ls,feedback,lfs)
         } else {
             for n in 0..t.paths {
                 nsq_path(mut k.paths[n], mut first[n], mut second[n], t, i, slot, x, ltp, long)
@@ -444,6 +442,98 @@ priv fn nsq_ar4(mut x:[[i32;4];24],diff:[i32;4],lf:[i32;4],t:NsqFilters)->[i32;4
     ar+=nsq_mul4(v,t.ar[t.shape_order-1])
     ar=(ar<<std.simd.i32x4.splat(1))+nsq_mul4(std.simd.i32x4.from_array(lf),t.tilt)
     std.simd.i32x4.to_array(ar<<std.simd.i32x4.splat(2))
+}
+
+@inline(always)
+@overflow(wrap)
+priv fn nsq_sat4(a:simd<i32,4>,b:simd<i32,4>,sub:bool)->simd<i32,4> {
+    let r=if sub {a-b} else {a+b}
+    let over=if sub {(a^b)&(a^r)} else {(a^r)&(b^r)}
+    let sat=(a>>std.simd.i32x4.splat(31))^std.simd.i32x4.splat(0x7fffffff)
+    std.simd.i32x4.select(over<std.simd.i32x4.splat(0),sat,r)
+}
+
+@inline(always)
+@overflow(wrap)
+priv fn nsq_bb4(a:simd<i32,4>,b:simd<i32,4>)->simd<i32,4> {
+    let shift=std.simd.i32x4.splat(16)
+    ((a<<shift)>>shift)*((b<<shift)>>shift)
+}
+
+@inline(always)
+@overflow(wrap)
+priv fn nsq_abs4(a:simd<i32,4>)->simd<i32,4> {
+    let sign=a>>std.simd.i32x4.splat(31)
+    (a^sign)-sign
+}
+
+@inline(always)
+@overflow(wrap)
+priv fn nsq_candidates4(r:simd<i32,4>,offset:i32,lambda:i32)->(simd<i32,4>,simd<i32,4>,simd<i32,4>,simd<i32,4>) {
+    let zero=std.simd.i32x4.splat(0)
+    let minus=std.simd.i32x4.splat(-1)
+    let off=std.simd.i32x4.splat(offset)
+    let shift=std.simd.i32x4.splat(10)
+    let d=r-off
+    let q=d>>shift
+    if lambda>2048 {
+        let zone=std.simd.i32x4.splat(lambda/2-512)
+        let nzone=zero-zone
+        q=std.simd.i32x4.select(d>zone,(d-zone)>>shift,
+            std.simd.i32x4.select(d<nzone,(d+zone)>>shift,std.simd.i32x4.select(d<zero,minus,zero)))
+    }
+    let base=(q<<shift)+off
+    let a=std.simd.i32x4.select(q>zero,base-std.simd.i32x4.splat(80),base+std.simd.i32x4.splat(80))
+    a=std.simd.i32x4.select(q==zero,off,a)
+    let b=std.simd.i32x4.select(q==minus,off,a+std.simd.i32x4.select(q==zero,std.simd.i32x4.splat(944),std.simd.i32x4.splat(1024)))
+    let da=r-a
+    let db=r-b
+    let l=std.simd.i32x4.splat(lambda)
+    let ca=(nsq_bb4(nsq_abs4(a),l)+nsq_bb4(da,da))>>shift
+    let cb=(nsq_bb4(nsq_abs4(b),l)+nsq_bb4(db,db))>>shift
+    let best=ca<cb
+    (std.simd.i32x4.select(best,a,b),std.simd.i32x4.select(best,ca,cb),
+     std.simd.i32x4.select(best,b,a),std.simd.i32x4.select(best,cb,ca))
+}
+
+@inline(always)
+@overflow(wrap)
+priv fn nsq_finish4(mut k:SilkEncScratch,mut a:[NsqSample;4],mut b:[NsqSample;4],t:NsqFilters,slot:u64,x:i32,ltp:i32,long:i32,lpc:[i32;4],ar:[i32;4],lfs:[i32;4]) {
+    let zero=std.simd.i32x4.splat(0)
+    let seed=std.simd.i32x4.from_array([k.paths[0].seed,k.paths[1].seed,k.paths[2].seed,k.paths[3].seed])*std.simd.i32x4.splat(196314165)+std.simd.i32x4.splat(907633515)
+    let flip=seed<zero
+    let prior=std.simd.i32x4.from_array([k.paths[0].shape[slot],k.paths[1].shape[slot],k.paths[2].shape[slot],k.paths[3].shape[slot]])
+    let l=std.simd.i32x4.from_array(lpc)
+    let ar0=std.simd.i32x4.from_array(ar)
+    let lf=(nsq_mul4(prior,t.lf_ma)+nsq_mul4(std.simd.i32x4.from_array(lfs),t.lf_ar))<<std.simd.i32x4.splat(2)
+    let r0=nsq_sat4(std.simd.i32x4.splat(long)+l,nsq_sat4(ar0,lf,false),true)
+    let r=std.simd.i32x4.splat(x)-(((r0>>std.simd.i32x4.splat(3))+std.simd.i32x4.splat(1))>>std.simd.i32x4.splat(1))
+    let (qa,ca,qb,cb)=nsq_candidates4(std.simd.i32x4.clamp(std.simd.i32x4.select(flip,zero-r,r),-(31<<10),30<<10),t.offset,t.lambda)
+    let seeds=std.simd.i32x4.to_array(seed)
+    let cost=std.simd.i32x4.from_array([k.paths[0].cost,k.paths[1].cost,k.paths[2].cost,k.paths[3].cost])
+    a=nsq_sample4(qa,cost+ca,flip,ltp,l,x,ar0,lf)
+    b=nsq_sample4(qb,cost+cb,flip,ltp,l,x,ar0,lf)
+    for n in 0..4u64 {k.paths[n].seed=seeds[n]}
+}
+
+@inline(always)
+@overflow(wrap)
+priv fn nsq_sample4(q:simd<i32,4>,cost:simd<i32,4>,flip:simd<bool,4>,ltp:i32,lpc:simd<i32,4>,x:i32,ar:simd<i32,4>,lf:simd<i32,4>)->[NsqSample;4] {
+    let v=q<<std.simd.i32x4.splat(4)
+    let exc=std.simd.i32x4.select(flip,std.simd.i32x4.splat(0)-v,v)+std.simd.i32x4.splat(ltp)
+    let xq=exc+lpc
+    let diff=xq-std.simd.i32x4.splat(x<<4)
+    let low=diff-ar
+    let q0=std.simd.i32x4.to_array(q)
+    let cost0=std.simd.i32x4.to_array(cost)
+    let xq0=std.simd.i32x4.to_array(xq)
+    let diff0=std.simd.i32x4.to_array(diff)
+    let low0=std.simd.i32x4.to_array(low)
+    let shape0=std.simd.i32x4.to_array(nsq_sat4(low,lf,true))
+    let exc0=std.simd.i32x4.to_array(exc)
+    let out=[NsqSample {};4]
+    for n in 0..4u64 {out[n]=NsqSample{q:q0[n],cost:cost0[n],xq:xq0[n],diff:diff0[n],lf:low0[n],shape:shape0[n],exc:exc0[n]}}
+    out
 }
 
 /// Extends one path by a sample in the two best ways.

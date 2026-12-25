@@ -395,3 +395,68 @@ test "silk four path prediction matches scalar" {
         }
     }
 }
+
+test "silk four path candidates match scalar" {
+    let seed:u32=0x144c9201
+    let values=[0i32;4]
+    for offset in [32i32,100,240] {
+        for lambda in [0i32,1,1024,2048,2049,3072,8192,32767] {
+            let start=-31744i32
+            while start<=30720 {
+                for j in 0..4u64 {values[j]=if start+j.to_i32()>30720 {30720} else {start+j.to_i32()}}
+                let (a,ca,b,cb)=nsq_candidates4(std.simd.i32x4.from_array(values),offset,lambda)
+                for j in 0..4u64 {
+                    let (q0,c0,q1,c1)=nsq_candidates(values[j],offset,lambda)
+                    assert std.simd.i32x4.lane(a,j)==q0
+                    assert std.simd.i32x4.lane(ca,j)==c0
+                    assert std.simd.i32x4.lane(b,j)==q1
+                    assert std.simd.i32x4.lane(cb,j)==c1
+                }
+                start+=4
+            }
+        }
+    }
+    let a=[0i32;4]
+    let b=[0i32;4]
+    for t in 0..2048u64 {
+        for j in 0..4u64 {
+            seed=celt_rand(seed);a[j]=seed.to_i32()
+            seed=celt_rand(seed);b[j]=seed.to_i32()
+        }
+        let x=std.simd.i32x4.from_array(a)
+        let y=std.simd.i32x4.from_array(b)
+        let add=nsq_sat4(x,y,false)
+        let sub=nsq_sat4(x,y,true)
+        for j in 0..4u64 {
+            assert std.simd.i32x4.lane(add,j)==fix_add_sat(a[j],b[j])
+            assert std.simd.i32x4.lane(sub,j)==fix_sub_sat(a[j],b[j])
+        }
+    }
+}
+
+test "silk four path reconstruction matches scalar" {
+    let seed:u32=0x852c3fa6
+    let values=[[0i32;4];6]
+    for i in 0..2048u64 {
+        for v in 0..6u64 {
+            for j in 0..4u64 {seed=celt_rand(seed);values[v][j]=seed.to_i32()}
+        }
+        seed=celt_rand(seed)
+        let x=seed.to_i32()
+        seed=celt_rand(seed)
+        let ltp=seed.to_i32()
+        let flip=std.simd.i32x4.from_array(values[5])<std.simd.i32x4.splat(0)
+        let got=nsq_sample4(std.simd.i32x4.from_array(values[0]),std.simd.i32x4.from_array(values[1]),flip,
+            ltp,std.simd.i32x4.from_array(values[2]),x,std.simd.i32x4.from_array(values[3]),std.simd.i32x4.from_array(values[4]))
+        for j in 0..4u64 {
+            let p=nsq_sample(values[0][j],values[1][j],values[5][j]<0,ltp,values[2][j],x,values[3][j],values[4][j])
+            assert got[j].q==p.q
+            assert got[j].cost==p.cost
+            assert got[j].xq==p.xq
+            assert got[j].diff==p.diff
+            assert got[j].lf==p.lf
+            assert got[j].shape==p.shape
+            assert got[j].exc==p.exc
+        }
+    }
+}
