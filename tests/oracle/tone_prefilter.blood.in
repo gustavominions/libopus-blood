@@ -1,0 +1,67 @@
+namespace opus
+
+@overflow(wrap)
+pub fn main() -> u8 needs { std.sys.Stdio } fails { std.sys.IoError } {
+    for rate in [8000u64,16000,44100,48000,96000] {
+        for frame in [60u64,80,120,240,480,960] {
+            if celt_mode_new(rate,frame) is .Some(m) {
+                let n=m.short<<m.max_lm
+                let overlap=m.overlap
+                for chans in [1u64,2] {
+                    let e=CeltEncoder.new(chans)
+                    let k=CeltDynamicEncScratch {}
+                    e.complexity=5
+                    let seed:u32=0x783defad
+                    for trial in 0..10u64 {
+                        for c in 0..chans {
+                            let at=c*DYN_ENC_IN
+                            opus_copy(mut k.x[at..at+overlap],e.past[(c+1)*ENC_PAST-overlap..(c+1)*ENC_PAST])
+                            for i in 0..n {
+                                seed^=seed<<13
+                                seed^=seed>>17
+                                seed^=seed<<5
+                                let noise=((seed&65535).to_i32()-32768).to_f32()/32768.0
+                                let phase=0.071*(trial*n+i).to_f32()
+                                let v=match trial {
+                                    0=>0.0,1=>noise,2=>if i<n/2 { 0.0 } else { noise },
+                                    7=>if c==0 { std.f32.sin(phase) } else { noise },
+                                    8=>if c==0 { noise } else { std.f32.sin(phase) },
+                                    9=>noise,_=>std.f32.sin(phase)
+                                }
+                                k.x[at+overlap+i]=8192.0*v
+                            }
+                        }
+                        let tone=enc_tone_detect(k.x,n+overlap,DYN_ENC_IN,chans,rate,mut k.t)
+                        let estimate:f32=if trial==2 { 0.99 } else { 0.0 }
+                        tone.strength=std.f32.min(tone.strength,1.0-estimate)
+                        let enabled=trial!=0
+                        let flag:u64=if enabled { 1 } else { 0 }
+                        let bytes:i32=if trial==1 { 20 } else { 100 }
+                        let tapset=trial%3
+                        e.s.spread.tapset=tapset
+                        let (comb,code)=enc_prefilter_mode(mut e,mut k.x,mut k.pre,mut k.t,mut k.t1,n,DYN_ENC_IN,m.short,m.window,enabled,bytes,tone,estimate)
+                        e.s.comb=comb
+                        let period=comb.period
+                        let gain=comb.gain
+                        let frequency=tone.frequency
+                        let strength=tone.strength
+                        std.sys.Stdio.write_out(std.bytes.of_str("$rate $frame $n $chans $trial $flag $bytes $tapset $frequency $strength $estimate $period $gain $code\n"))?
+                        let span=ENC_PAST+n
+                        for c in 0..chans {
+                            for i in 0..n {
+                                let val=k.pre[c*span+ENC_PAST+i]
+                                std.sys.Stdio.write_out(std.bytes.of_str("$val "))?
+                            }
+                            for i in 0..n {
+                                let val=k.x[c*DYN_ENC_IN+overlap+i]
+                                std.sys.Stdio.write_out(std.bytes.of_str("$val "))?
+                            }
+                        }
+                        std.sys.Stdio.write_out(std.bytes.of_str("\n"))?
+                    }
+                }
+            }
+        }
+    }
+    0
+}

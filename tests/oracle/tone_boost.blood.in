@@ -1,0 +1,45 @@
+namespace opus
+
+@overflow(wrap)
+pub fn main() -> u8 needs { std.sys.Stdio } fails { std.sys.IoError } {
+    for rate in [8000u64,16000,22050,32000,44100,48000,64000,96000] {
+        for frame in [80u64,120,240,320,480,960] {
+            if celt_mode_new(rate,frame) is .Some(m) {
+                let stride=m.bands.len()-1
+                let end=m.effective
+                for lm in 0..m.max_lm+1 {
+                    for chans in [1u64,2] {
+                        for trial in 0..8u64 {
+                            let log=[0.0f32;50]
+                            let log2=[0.0f32;50]
+                            let old=[0.0f32;50]
+                            for i in 0..stride*chans {
+                                log[i]=((i*37+trial*11)%97).to_f32()/8.0-12.0
+                                log2[i]=log[i]+((i*11+trial)%13).to_f32()/4.0-1.0
+                                old[i]=((i*23+trial*17)%81).to_f32()/8.0-10.0
+                            }
+                            let mask=[0.0f32;25]
+                            let bytes:i32=if trial%4==0 { 20 } else if trial%4==1 { 45 } else if trial%4==2 { 100 } else { 480 }
+                            let tone=CeltTone { frequency:if trial%4==0 { 0.009 } else if trial%4==1 { 0.35 } else if trial%4==2 { 0.8 } else { 2.9 },strength:if trial>=4 { 0.995 } else { 0.2 } }
+                            let transient=trial%2==1
+                            let vbr=trial%3!=0
+                            let constrained=trial%3==1
+                            let start:u64=if trial==2 { 1 } else { 0 }
+                            let a=enc_boosts_mode(m.bands,m.logn,log,log2,old,start,end,chans,lm,16,transient,vbr,constrained,bytes,OpusInfo {},false,mask,tone)
+                            let depth=a.depth
+                            let total=a.total
+                            std.sys.Stdio.write_out(std.bytes.of_str("$rate $frame $lm $chans $trial $depth $total\n"))?
+                            for i in 0..end {
+                                let offset=a.offsets[i]
+                                let importance=a.importance[i]
+                                let weight=a.spread_weight[i]
+                                std.sys.Stdio.write_out(std.bytes.of_str("$offset $importance $weight\n"))?
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    0
+}

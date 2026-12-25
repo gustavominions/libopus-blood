@@ -141,20 +141,23 @@ priv fn enc_spectrum(s: CeltEncoder, mut k: CeltEncScratch, short: bool, coded: 
 
 /// Subtracts the pitch-periodic part that the decoder's postfilter will add back. Returns the parameters and the coded gain.
 @overflow(wrap)
-priv fn enc_prefilter(mut s: CeltEncoder, mut k: CeltEncScratch, n: u64, on: bool, bytes: i32) -> (CeltComb, u32) {
+priv fn enc_prefilter_mode(mut s: CeltEncoder,mut x: [f32],mut pre: [f32],mut t: [f32],mut t1: [f32],n: u64,stride: u64,short: u64,window: [f32],on: bool,bytes: i32,tone: CeltTone,estimate: f32) -> (CeltComb, u32) {
     let span = ENC_PAST + n
+    let overlap=window.len()
+    let offset=short-overlap
     for c in 0..s.chans {
-        opus_copy(mut k.pre[c * span..c * span + ENC_PAST], s.past[c * ENC_PAST..(c + 1) * ENC_PAST])
-        opus_copy(mut k.pre[c * span + ENC_PAST..(c + 1) * span], k.x[c * ENC_IN + 120..c * ENC_IN + 120 + n])
+        opus_copy(mut pre[c * span..c * span + ENC_PAST], s.past[c * ENC_PAST..(c + 1) * ENC_PAST])
+        opus_copy(mut pre[c * span + ENC_PAST..(c + 1) * span], x[c * stride + overlap..c * stride + overlap + n])
     }
     let old = s.s.comb
     let new = CeltComb { period: 15, gain: 0.0, tapset: s.s.spread.tapset }
-    if on {
+    if on && tone.strength>0.99 { new.period=enc_tone_comb(tone); new.gain=0.75 }
+    else if on && s.complexity>=5 {
         let half = span / 2
-        let right = if s.chans == 2 { k.pre[span..2 * span] } else { k.pre[..0] }
-        pitch_halve(k.pre[..span], right, mut k.t[..half])
-        let lag = ENC_PAST - pitch_search(k.t[512..half], k.t[..half], n, 979, mut k.t1)
-        let (period, gain) = pitch_undouble(k.t[..half], 512, n / 2, lag, old.period, old.gain, mut k.t1)
+        let right = if s.chans == 2 { pre[span..2 * span] } else { pre[..0] }
+        pitch_halve(pre[..span], right, mut t[..half])
+        let lag = ENC_PAST - pitch_search(t[512..half], t[..half], n, 979, mut t1)
+        let (period, gain) = pitch_undouble(t[..half], 512, n / 2, lag, old.period, old.gain, mut t1)
         new.period = if period > 1022 { 1022 } else { period }
         new.gain = 0.7 * gain
         if s.loss > 2 { new.gain *= 0.5 }
@@ -164,7 +167,7 @@ priv fn enc_prefilter(mut s: CeltEncoder, mut k: CeltEncScratch, n: u64, on: boo
     if s.s.info.valid { new.gain *= s.s.info.pitch_ratio }
     let limit: f32 = 0.2
     let jump = (new.period.to_i32() - old.period.to_i32()).abs()
-    if jump * 10 > new.period.to_i32() { limit += 0.2 }
+    if jump * 10 > new.period.to_i32() { limit += 0.2; if estimate>0.98 { new.gain=0.0 } }
     if bytes < 25 { limit += 0.1 }
     if bytes < 35 { limit += 0.1 }
     if old.gain > 0.4 { limit -= 0.1 }
@@ -178,14 +181,57 @@ priv fn enc_prefilter(mut s: CeltEncoder, mut k: CeltEncScratch, n: u64, on: boo
         new.gain = 0.09375 * (q + 1).to_f32()
         code = q.to_u32() + 1
     }
+    let before=[0.0f32;2]
+    let after=[0.0f32;2]
     for c in 0..s.chans {
-        let at = c * ENC_IN
-        opus_copy(mut k.x[at..at + 120], s.s.overlap[c * 120..c * 120 + 120])
-        enc_comb(mut k.x[at + 120..at + 120 + n], k.pre[c * span..(c + 1) * span], old, new)
-        opus_copy(mut s.s.overlap[c * 120..c * 120 + 120], k.x[at + n..at + n + 120])
-        opus_copy(mut s.past[c * ENC_PAST..(c + 1) * ENC_PAST], k.pre[c * span + n..(c + 1) * span])
+        let at=c*stride
+        let src=pre[c*span..(c+1)*span]
+        opus_copy(mut x[at..at+overlap],s.s.overlap[c*overlap..c*overlap+overlap])
+        if overlap==120 && offset==0 && n%8==0 {
+            enc_comb(mut x[at+overlap..at+overlap+n],src,old,new)
+        } else {
+            enc_comb_mode(mut x[at+overlap..at+overlap+n],src,old,new,window,offset,false)
+        }
+        for i in 0..n { before[c]+=src[ENC_PAST+i].abs(); after[c]+=x[at+overlap+i].abs() }
+    }
+    let cancel=after[0]>before[0]
+    if s.chans==2 {
+        let a=0.25*new.gain*before[0]+0.01*before[1]
+        let b=0.25*new.gain*before[1]+0.01*before[0]
+        cancel=after[0]-before[0]>a || after[1]-before[1]>b || (before[0]-after[0]<a && before[1]-after[1]<b)
+    }
+    if cancel {
+        new.gain=0.0
+        code=0
+        for c in 0..s.chans {
+            let at=c*stride+overlap
+            enc_comb_mode(mut x[at..at+n],pre[c*span..(c+1)*span],old,new,window,offset,true)
+        }
+    }
+    for c in 0..s.chans {
+        let at=c*stride
+        opus_copy(mut s.s.overlap[c*overlap..c*overlap+overlap],x[at+n..at+n+overlap])
+        opus_copy(mut s.past[c*ENC_PAST..(c+1)*ENC_PAST],pre[c*span+n..(c+1)*span])
     }
     (new, code)
+}
+
+@overflow(wrap)
+priv fn enc_comb_mode(mut y: [f32],x: [f32],a0: CeltComb,b0: CeltComb,window: [f32],offset: u64,cancel: bool) {
+    let a=CeltComb { period:a0.period,gain:-a0.gain,tapset:a0.tapset }
+    let b=CeltComb { period:b0.period,gain:-b0.gain,tapset:b0.tapset }
+    if a.gain==0.0 && b.gain==0.0 { opus_copy(mut y,x[ENC_PAST..ENC_PAST+y.len()]); return }
+    for i in 0..offset {
+        let p=ENC_PAST+i
+        y[i]=if cancel { x[p] } else { x[p]+celt_tap_mode(x,p,a) }
+    }
+    let fade=if a.gain==b.gain && a.period==b.period && a.tapset==b.tapset { 0 } else { window.len() }
+    for i in 0..fade {
+        let p=ENC_PAST+offset+i
+        let w=window[i]*window[i]
+        y[offset+i]=x[p]+(1.0-w)*celt_tap_mode(x,p,a)+w*celt_tap_mode(x,p,b)
+    }
+    for i in offset+fade..y.len() { let p=ENC_PAST+i; y[i]=x[p]+celt_tap_mode(x,p,b) }
 }
 
 /// The comb filter with the sign turned: `x` starts [[opus.ENC_PAST]] samples before `y`, the first 120 samples fade from `a` to `b`.
@@ -335,7 +381,7 @@ priv fn enc_vbr_target_mode(ebands: [i16],s: CeltEncoder,base: i32,lm: u64,rate:
         target = more
     }
     if s.has_mask && !s.lfe { target = fix_max(target/4,target+((bins<<3).to_f32()*masking).to_i32()) }
-    let low = ((((chans.to_i32() * ebands[std.num.min(19,ebands.len()-1)].to_i32()) << lm.to_i32()) << 3).to_f32() * depth).to_i32()
+    let low = ((((chans.to_i32() * ebands[ebands.len()-3].to_i32()) << lm.to_i32()) << 3).to_f32() * depth).to_i32()
     target = fix_min(target, fix_max(low, target >> 2))
     if s.constrained && (!s.has_mask || s.lfe) { target = base + (0.67 * (target - base).to_f32()).to_i32() }
     if !s.has_mask && estimate < 0.2 {
@@ -396,10 +442,10 @@ pub fn CeltEncoder.frame(
 
     let count = n / s.upsample
     let peak = s.s.overlap_max
-    let tail = chans * (n - 120) / s.upsample
+    let tail = s.chans * (n - 120) / s.upsample
     for i in 0..tail { peak = std.f32.max(peak, pcm[i].abs()) }
     s.s.overlap_max = 0.0
-    for i in tail..chans * count { s.s.overlap_max = std.f32.max(s.s.overlap_max, pcm[i].abs()) }
+    for i in tail..s.chans * count { s.s.overlap_max = std.f32.max(s.s.overlap_max, pcm[i].abs()) }
     peak = std.f32.max(peak, s.s.overlap_max)
     let silence = tell0 == 1 && peak <= 1.0 / (1i32 << s.lsb).to_f32()
     if tell0 == 1 { r.bit_logp(silence, 15) }
@@ -421,7 +467,7 @@ pub fn CeltEncoder.frame(
         let at = c * ENC_IN + 120
         if s.upsample != 1 { opus_zero(mut k.x[at..at + n]) }
         for i in 0..count { k.x[at + i * s.upsample] = 32768.0 * pcm[c + i * s.chans] }
-        if peak > 65536.0 { for i in at..at + n { k.x[i] = std.f32.max(-65536.0, std.f32.min(65536.0, k.x[i])) } }
+        if peak > 2.0 { for i in at..at + n { k.x[i] = std.f32.max(-65536.0, std.f32.min(65536.0, k.x[i])) } }
         for i in at..at + n {
             let v = k.x[i]
             k.x[i] = v - m
@@ -430,9 +476,18 @@ pub fn CeltEncoder.frame(
         s.s.preemph[c] = m
     }
 
+    for c in 0..s.chans {
+        opus_copy(mut k.x[c*ENC_IN..c*ENC_IN+120],s.past[(c+1)*ENC_PAST-120..(c+1)*ENC_PAST])
+    }
+    let tone=enc_tone_detect(k.x,n+120,ENC_IN,s.chans,48000,mut k.t)
+    let attack=EncTransient {}
+    if s.complexity>=1 && !s.lfe {
+        attack=enc_transient_mode(k.x,n+120,ENC_IN,s.chans,hybrid && effective<15 && !s.s.silk_voiced,tone,mut k.t)
+    }
+    tone.strength=std.f32.min(tone.strength,1.0-attack.estimate)
     let old = s.s.comb
-    let on = (avail > 12 * ch || (s.lfe && avail > 3)) && !hybrid && !silence && (!s.lfe || tell + 16 <= total) && s.prediction == 2 && s.complexity >= 5
-    let (comb, code) = enc_prefilter(mut s, mut k, n, on, avail)
+    let on=(avail>12*ch || (s.lfe && avail>3)) && !hybrid && !silence && tell+16<=total && s.prediction==2
+    let (comb, code) = enc_prefilter_mode(mut s,mut k.x,mut k.pre,mut k.t,mut k.t1,n,ENC_IN,120,CELT_WINDOW120,on,avail,tone,attack.estimate)
     let ratio = comb.period.to_f64()
     let pitch_change = (comb.gain > 0.4 || old.gain > 0.4)
         && (!s.s.info.valid || s.s.info.tonality > 0.3)
@@ -449,10 +504,6 @@ pub fn CeltEncoder.frame(
         r.icdf(comb.tapset.to_i32(), CELT_TAPSET_ICDF, 0, 2)
     }
 
-    let attack = EncTransient {}
-    if s.complexity >= 1 && !s.lfe {
-        attack = enc_transient(k.x, n + 120, s.chans, hybrid && effective < 15 && !s.s.silk_voiced, mut k.t)
-    }
     let short = lm > 0 && r.tell() + 3 <= total && attack.on
     let disabled = !(lm > 0 && r.tell() + 3 <= total)
     let estimate = attack.estimate
@@ -508,10 +559,10 @@ pub fn CeltEncoder.frame(
         }
     }
     let surround = surround_coding(s,chans,hybrid)
-    let boosts = enc_boosts(log, log2, s.s.energy.old, start, end, chans, lm, s.lsb, short, s.vbr, s.constrained, effective, s.s.info, s.lfe, surround.boost)
+    let boosts = enc_boosts(log, log2, s.s.energy.old, start, end, chans, lm, s.lsb, short, s.vbr, s.constrained, effective, s.s.info, s.lfe, surround.boost,tone)
     let tf = [0i32; 21]
     let select = false
-    if effective >= 15 * ch && !hybrid && s.complexity >= 2 && !s.lfe {
+    if effective >= 15 * ch && !hybrid && s.complexity >= 2 && !s.lfe && tone.strength<0.98 {
         let price = fix_max(80, 20480 / effective + 2)
         let from = attack.channel * CELT_RIGHT
         select = enc_resolution(k.shape.w[from..from + 960], end, short, price, lm, estimate, boosts.importance, mut tf, mut k.t, mut k.t1)

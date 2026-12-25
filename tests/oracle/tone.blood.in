@@ -1,0 +1,52 @@
+namespace opus
+
+@overflow(wrap)
+pub fn main() -> u8 needs { std.sys.Stdio } fails { std.sys.IoError } {
+    for rate in [8000u64,16000,22050,32000,44100,48000,64000,96000] {
+        for n in [80u64,120,240,480,960] {
+            if n*1000<rate { continue }
+            let delay:u64=1
+            while delay<=rate/3000 { delay*=2 }
+            if n<=2*delay { continue }
+            for chans in [1u64,2] {
+                for trial in 0..12u64 {
+                    let x=[0.0f32;1920]
+                    let t=[0.0f32;960]
+                    let seed:u32=0x783defad
+                    for c in 0..chans {
+                        for i in 0..n {
+                            seed^=seed<<13
+                            seed^=seed>>17
+                            seed^=seed<<5
+                            let noise=((seed&65535).to_i32()-32768).to_f32()/32768.0
+                            let freq:f32=match trial { 4=>0.009,5=>0.023,8=>2.8,_=>0.005+trial.to_f32()*0.055 }
+                            let phase=freq*i.to_f32()+0.2*c.to_f32()
+                            let v=match trial {
+                                0=>0.0,1=>1.0,2=>noise,3=>if i<n/2 { 0.0 } else { noise },
+                                9=>std.f32.sin(phase)+0.07*noise,10=>std.f32.sin(phase)+0.003*noise,
+                                11=>if c==0 { std.f32.sin(phase) } else { noise },_=>std.f32.sin(phase)
+                            }
+                            x[c*n+i]=8192.0*v
+                        }
+                    }
+                    let tone=enc_tone_detect(x,n,n,chans,rate,mut t)
+                    let attack=enc_transient_mode(x,n,n,chans,trial%2!=0,tone,mut t)
+                    let pitch:u64=if tone.strength>0.99 && tone.frequency>=0.0 { enc_tone_comb(tone) } else { 0 }
+                    let short:u64=if attack.on { 1 } else { 0 }
+                    let weak:u64=if attack.weak { 1 } else { 0 }
+                    let f=tone.frequency
+                    let strength=tone.strength
+                    let estimate=attack.estimate
+                    let channel=attack.channel
+                    std.sys.Stdio.write_out(std.bytes.of_str("$rate $n $chans $trial $f $strength $short $weak $estimate $channel $pitch\n"))?
+                    for i in 0..n*chans {
+                        let value=x[i]
+                        std.sys.Stdio.write_out(std.bytes.of_str("$value "))?
+                    }
+                    std.sys.Stdio.write_out(std.bytes.of_str("\n"))?
+                }
+            }
+        }
+    }
+    0
+}
