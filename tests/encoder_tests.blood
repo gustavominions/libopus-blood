@@ -346,3 +346,52 @@ test "unrolled silk prediction matches scalar" {
         }
     }
 }
+
+test "silk four path prediction matches scalar" {
+    let seed:u32=0x854c2173
+    let lpcs=[[0i32;4];96]
+    let ars=[[0i32;4];24]
+    let scalar=[NsqPath {},NsqPath {},NsqPath {},NsqPath {}]
+    let diff=[0i32;4]
+    let lf=[0i32;4]
+    let t=NsqFilters {}
+    for order in [10u64,16] {
+        t.order=order
+        for shape in 1..13u64 {
+            t.shape_order=2*shape
+            for trial in 0..64u64 {
+                seed=celt_rand(seed)
+                t.warping=seed.to_i16().to_i32()
+                seed=celt_rand(seed)
+                t.tilt=seed.to_i16().to_i32()
+                for j in 0..order {seed=celt_rand(seed);t.lpc[j]=seed.to_i16().to_i32()}
+                for j in 0..t.shape_order {seed=celt_rand(seed);t.ar[j]=seed.to_i16().to_i32()}
+                for n in 0..4u64 {
+                    seed=celt_rand(seed)
+                    diff[n]=seed.to_i32()
+                    seed=celt_rand(seed)
+                    lf[n]=seed.to_i32()
+                    for j in 0..96u64 {
+                        seed=celt_rand(seed)
+                        lpcs[j][n]=seed.to_i32()
+                        scalar[n].lpc[j]=seed.to_i32()
+                    }
+                    for j in 0..24u64 {
+                        seed=celt_rand(seed)
+                        ars[j][n]=seed.to_i32()
+                        scalar[n].ar[j]=seed.to_i32()
+                    }
+                }
+                let at=15+trial
+                let pred=nsq_lpc4(lpcs,at,t)
+                let feedback=nsq_ar4(mut ars,diff,lf,t)
+                for n in 0..4u64 {
+                    let expected=nsq_lpc_predict(scalar[n].lpc,t.lpc,at,order)
+                    assert pred[n]==(expected.to_u32()<<4).to_i32()
+                    assert feedback[n]==nsq_ar_predict(mut scalar[n].ar,diff[n],lf[n],t)
+                    for j in 0..24u64 {assert ars[j][n]==scalar[n].ar[j]}
+                }
+            }
+        }
+    }
+}

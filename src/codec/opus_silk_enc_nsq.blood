@@ -257,6 +257,14 @@ priv fn nsq_subframe(
     let harm_mid = t.harm >> 1
     let first = [NsqSample {}; 4]
     let second = [NsqSample {}; 4]
+    // keep the four prediction paths in adjacent lanes for the subframe.
+    let soa=t.paths==4
+    let lpcs=[[0i32;4];96]
+    let ars=[[0i32;4];24]
+    if soa {
+        for j in 0..16u64 {for n in 0..4u64 {lpcs[j][n]=k.paths[n].lpc[j]}}
+        for j in 0..t.shape_order {for n in 0..4u64 {ars[j][n]=k.paths[n].ar[j]}}
+    }
     for i in 0..len {
         let now = now0 + i
         let here = mem + at + i
@@ -275,8 +283,18 @@ priv fn nsq_subframe(
             long = ltp - (h << 2)
         }
         let x = k.x10[i]
-        for n in 0..t.paths {
-            nsq_path(mut k.paths[n], mut first[n], mut second[n], t, i, slot, x, ltp, long)
+        if soa {
+            let ls=nsq_lpc4(lpcs,15+i,t)
+            let diffs=[k.paths[0].diff,k.paths[1].diff,k.paths[2].diff,k.paths[3].diff]
+            let lfs=[k.paths[0].lf,k.paths[1].lf,k.paths[2].lf,k.paths[3].lf]
+            let feedback=nsq_ar4(mut ars,diffs,lfs,t)
+            for n in 0..4u64 {
+                nsq_path_finish(mut k.paths[n],mut first[n],mut second[n],t,slot,x,ltp,long,ls[n],feedback[n])
+            }
+        } else {
+            for n in 0..t.paths {
+                nsq_path(mut k.paths[n], mut first[n], mut second[n], t, i, slot, x, ltp, long)
+            }
         }
 
         slot = if slot == 0 { 39 } else { slot - 1 }
@@ -298,7 +316,13 @@ priv fn nsq_subframe(
             if second[n].cost < second[best].cost { best = n }
         }
         if second[best].cost < first[worst].cost {
-            if worst != best { nsq_copy(mut k, worst, best, i) }
+            if worst != best {
+                nsq_copy(mut k,worst,best,i,soa)
+                if soa {
+                    for j in i..i+16 {lpcs[j][worst]=lpcs[j][best]}
+                    for j in 0..t.shape_order {ars[j][worst]=ars[j][best]}
+                }
+            }
             first[worst] = second[best]
         }
         if deep || i >= t.delay {
@@ -311,7 +335,7 @@ priv fn nsq_subframe(
             let o = first[n]
             k.paths[n].lf = o.lf
             k.paths[n].diff = o.diff
-            k.paths[n].lpc[16 + i] = o.xq
+            if soa {lpcs[16+i][n]=o.xq} else {k.paths[n].lpc[16+i]=o.xq}
             k.paths[n].xq[slot] = o.xq
             k.paths[n].q[slot] = o.q
             k.paths[n].pred[slot] = o.exc << 1
@@ -322,20 +346,27 @@ priv fn nsq_subframe(
         }
         k.delayed_gain[slot] = gain10
     }
-    for n in 0..t.paths { for i in 0..16u64 { k.paths[n].lpc[i] = k.paths[n].lpc[len + i] } }
+    if soa {
+        for n in 0..4u64 {
+            for i in 0..16u64 {k.paths[n].lpc[i]=lpcs[len+i][n]}
+            for j in 0..t.shape_order {k.paths[n].ar[j]=ars[j][n]}
+        }
+    } else {
+        for n in 0..t.paths {for i in 0..16u64 {k.paths[n].lpc[i]=k.paths[n].lpc[len+i]}}
+    }
     slot
 }
 
 /// Path `to` continues from path `from`. The first `i` samples of the prediction history are no longer needed.
 @overflow(wrap)
-priv fn nsq_copy(mut k: SilkEncScratch, to: u64, from: u64, i: u64) {
-    for j in i..i + 16 { k.paths[to].lpc[j] = k.paths[from].lpc[j] }
+priv fn nsq_copy(mut k: SilkEncScratch, to: u64, from: u64, i: u64, soa:bool) {
+    if !soa {for j in i..i + 16 { k.paths[to].lpc[j] = k.paths[from].lpc[j] }}
     k.paths[to].rand = k.paths[from].rand
     k.paths[to].q = k.paths[from].q
     k.paths[to].xq = k.paths[from].xq
     k.paths[to].pred = k.paths[from].pred
     k.paths[to].shape = k.paths[from].shape
-    k.paths[to].ar = k.paths[from].ar
+    if !soa {k.paths[to].ar=k.paths[from].ar}
     k.paths[to].lf = k.paths[from].lf
     k.paths[to].diff = k.paths[from].diff
     k.paths[to].seed = k.paths[from].seed
@@ -368,37 +399,94 @@ priv fn nsq_lpc_predict(x:[i32],a:[i32;16],at:u64,order:u64) -> i32 {
     sum
 }
 
+// splitting at bit 16 keeps both signed products within 32 bits.
+@inline(always)
+@overflow(wrap)
+priv fn nsq_mul4(a:simd<i32,4>,b:i32)->simd<i32,4> {
+    let shift=std.simd.i32x4.splat(16)
+    let mask=std.simd.i32x4.splat(65535)
+    let v=std.simd.i32x4.splat(b.to_i16().to_i32())
+    ((a>>shift)*v)+(((a&mask)*v)>>shift)
+}
+
+@inline(always)
+@overflow(wrap)
+priv fn nsq_lpc4(x:[[i32;4];96],at:u64,t:NsqFilters)->[i32;4] {
+    let sum=std.simd.i32x4.splat((t.order>>1).to_i32())
+    for j in 0..t.order {sum+=nsq_mul4(std.simd.i32x4.from_array(x[at-j]),t.lpc[j])}
+    std.simd.i32x4.to_array(sum<<std.simd.i32x4.splat(4))
+}
+
+@inline(always)
+@overflow(wrap)
+priv fn nsq_ar4(mut x:[[i32;4];24],diff:[i32;4],lf:[i32;4],t:NsqFilters)->[i32;4] {
+    let a0=std.simd.i32x4.from_array(x[0])
+    let w=t.warping
+    let u=std.simd.i32x4.from_array(diff)+nsq_mul4(a0,w)
+    let v=a0+nsq_mul4(std.simd.i32x4.from_array(x[1])-u,w)
+    x[0]=std.simd.i32x4.to_array(u)
+    let ar=std.simd.i32x4.splat((t.shape_order>>1).to_i32())+nsq_mul4(u,t.ar[0])
+    let prev=std.simd.i32x4.from_array(x[1])
+    let j=2u64
+    while j<t.shape_order {
+        let a=std.simd.i32x4.from_array(x[j])
+        let b=std.simd.i32x4.from_array(x[j+1])
+        u=prev+nsq_mul4(a-v,w)
+        x[j-1]=std.simd.i32x4.to_array(v)
+        ar+=nsq_mul4(v,t.ar[j-1])
+        v=a+nsq_mul4(b-u,w)
+        x[j]=std.simd.i32x4.to_array(u)
+        ar+=nsq_mul4(u,t.ar[j])
+        prev=b
+        j+=2
+    }
+    x[t.shape_order-1]=std.simd.i32x4.to_array(v)
+    ar+=nsq_mul4(v,t.ar[t.shape_order-1])
+    ar=(ar<<std.simd.i32x4.splat(1))+nsq_mul4(std.simd.i32x4.from_array(lf),t.tilt)
+    std.simd.i32x4.to_array(ar<<std.simd.i32x4.splat(2))
+}
+
 /// Extends one path by a sample in the two best ways.
 @inline(always)
 @overflow(wrap)
 priv fn nsq_path(
     mut p: NsqPath, mut a: NsqSample, mut b: NsqSample, t: NsqFilters, i: u64, slot: u64, x: i32, ltp: i32, long: i32
 ) {
-    p.seed = fix_rand(p.seed)
     let lpc=nsq_lpc_predict(p.lpc,t.lpc,15+i,t.order)<<4
 
-    // Warped noise feedback.
+    let ar=nsq_ar_predict(mut p.ar,p.diff,p.lf,t)
+    nsq_path_finish(mut p,mut a,mut b,t,slot,x,ltp,long,lpc,ar)
+}
+
+@inline(always)
+@overflow(wrap)
+priv fn nsq_ar_predict(mut a:[i32;24],diff:i32,lf:i32,t:NsqFilters)->i32 {
     let n = t.shape_order
     let w = t.warping
-    let u = fix_mlawb(p.diff, p.ar[0], w)
-    let v = fix_mlawb(p.ar[0], p.ar[1] - u, w)
-    p.ar[0] = u
+    let u = fix_mlawb(diff, a[0], w)
+    let v = fix_mlawb(a[0], a[1] - u, w)
+    a[0] = u
     let ar = fix_mlawb((n >> 1).to_i32(), u, t.ar[0])
     let j: u64 = 2
     while j < n {
-        u = fix_mlawb(p.ar[j - 1], p.ar[j] - v, w)
-        p.ar[j - 1] = v
+        u = fix_mlawb(a[j - 1], a[j] - v, w)
+        a[j - 1] = v
         ar = fix_mlawb(ar, v, t.ar[j - 1])
-        v = fix_mlawb(p.ar[j], p.ar[j + 1] - u, w)
-        p.ar[j] = u
+        v = fix_mlawb(a[j], a[j + 1] - u, w)
+        a[j] = u
         ar = fix_mlawb(ar, u, t.ar[j])
         j += 2
     }
-    p.ar[n - 1] = v
+    a[n - 1] = v
     ar = fix_mlawb(ar, v, t.ar[n - 1])
-    ar = fix_mlawb(ar << 1, p.lf, t.tilt) << 2
-    let lf = fix_mlawb(fix_mulwb(p.shape[slot], t.lf_ma), p.lf, t.lf_ar) << 2
+    fix_mlawb(ar << 1, lf, t.tilt) << 2
+}
 
+@inline(always)
+@overflow(wrap)
+priv fn nsq_path_finish(mut p:NsqPath,mut a:NsqSample,mut b:NsqSample,t:NsqFilters,slot:u64,x:i32,ltp:i32,long:i32,lpc:i32,ar:i32) {
+    p.seed=fix_rand(p.seed)
+    let lf = fix_mlawb(fix_mulwb(p.shape[slot],t.lf_ma),p.lf,t.lf_ar)<<2
     let r = x - fix_round(fix_sub_sat(long + lpc, fix_add_sat(ar, lf)), 4)
     if p.seed < 0 { r = -r }
     r = fix_limit(r, -(31 << 10), 30 << 10)
