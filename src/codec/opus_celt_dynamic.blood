@@ -498,7 +498,7 @@ priv fn celt_dynamic_repeat(mut s: CeltDynamicDecoder,mode: CeltMode, mut w: [f3
             w[exc+period-1-i] *= mode.window[i]
         }
         let ac = [0.0f32; 25]
-        for i in 0..25u64 { ac[i] = plc_dot(w[exc+i..exc+period],w[exc..exc+period-i]) }
+        plc_autocorr(w[exc..exc+period],mut ac)
         ac[0] *= 1.0001
         for i in 1..25u64 { ac[i] -= ac[i] * (0.008 * 0.008) * i.to_f32() * i.to_f32() }
         plc_lpc_limit(ac,mut s.lpc[c*24..c*24+24],24,if scale==2 {0.00003} else {0.001})
@@ -506,17 +506,17 @@ priv fn celt_dynamic_repeat(mut s: CeltDynamicDecoder,mode: CeltMode, mut w: [f3
 
     let back = [0.0f32; 24]
     for i in 0..24u64 { back[i] = s.lpc[c * 24 + 23 - i] }
-    for i in 0..len { w[exc + i] = w[24 + i] + plc_dot(back, w[i..i + 24]) }
-    let e1 = 1.0 + celt_energy(w[exc + len - pitch..exc + len])
+    for i in 0..len {let sum=w[24+i];for j in 0..24u64 {sum+=back[j]*w[i+j]};w[exc+i]=sum}
+    let e1 = plc_energy(w[exc+len-pitch..exc+len],1.0)
     if !s.fold {
-        let e2 = 1.0 + celt_energy(w[exc + len - 2 * pitch..exc + len - pitch])
+        let e2 = plc_energy(w[exc+len-2*pitch..exc+len-pitch],1.0)
         s.plc_decay[c] = (std.f32.min(e1, e2) / e2).sqrt()
     }
     let decay = s.plc_decay[c]
     let periods: u64 = 1
     while periods < len / pitch {
         let k = periods + 1
-        let ek = 1.0 + celt_energy(w[exc + len - k * pitch..exc + len - periods * pitch])
+        let ek = plc_energy(w[exc+len-k*pitch..exc+len-periods*pitch],1.0)
         if ek < 0.25 * e1 || e1 < 0.25 * ek { break }
         periods = k
     }
@@ -540,17 +540,8 @@ priv fn celt_dynamic_repeat(mut s: CeltDynamicDecoder,mode: CeltMode, mut w: [f3
         s1 += sample * sample
         j += 1
     }
-    let full=total&~3u64
-    for i in to..to+full {s.mem[i]-=plc_dot(back,s.mem[i-24..i])}
-    for i in to+full..to+total {
-        let sum=s.mem[i]
-        for j in 0..24u64 {
-            let at=i-24+j
-            if at<to+full {sum+=back[j]*s.mem[at]} else {sum-=back[j]*s.mem[at]}
-        }
-        s.mem[i]=sum
-    }
-    let s2 = celt_energy(s.mem[to..to + total])
+    plc_iir(mut s.mem,to,total,back)
+    let s2=plc_energy(s.mem[to..to+total],0.0)
     if !(s1 > 0.2 * s2) {
         opus_zero(mut s.mem[to..to + total])
     } else if s1 < s2 {

@@ -18,7 +18,7 @@ priv fn pitch_downsample_mode(left:[f32],right:[f32],mut out:[f32],factor:u64) {
         for i in 1..n { out[i] += 0.25 * right[factor*i-offset] + 0.25 * right[factor*i+offset] + 0.5 * right[factor*i] }
     }
     let ac = [0.0f32; 5]
-    for i in 0..5u64 { ac[i] = plc_dot(out[i..n], out[..n - i]) }
+    plc_autocorr(out[..n],mut ac)
     ac[0] *= 1.0001
     for i in 1..5u64 { ac[i] -= ac[i] * (0.008 * i.to_f32()) * (0.008 * i.to_f32()) }
     let lpc = [0.0f32; 4]
