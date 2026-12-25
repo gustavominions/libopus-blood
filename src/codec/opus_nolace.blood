@@ -1,0 +1,161 @@
+// Copyright (c) 2023 Amazon. Written by Jan Buethe.
+// See LICENSE.OSCE.
+namespace opus
+
+pub struct NoLaceModel {
+    pitch_embedding:NeuralLinear
+    fnet_conv1:NeuralLinear
+    fnet_conv2:NeuralLinear
+    fnet_tconv:NeuralLinear
+    fnet_gru_input:NeuralLinear
+    fnet_gru_recurrent:NeuralLinear
+    cf1_kernel:NeuralLinear
+    cf1_gain:NeuralLinear
+    cf1_global_gain:NeuralLinear
+    cf2_kernel:NeuralLinear
+    cf2_gain:NeuralLinear
+    cf2_global_gain:NeuralLinear
+    af1_kernel:NeuralLinear
+    af1_gain:NeuralLinear
+    tdshape1_alpha1_f:NeuralLinear
+    tdshape1_alpha1_t:NeuralLinear
+    tdshape1_alpha2:NeuralLinear
+    tdshape2_alpha1_f:NeuralLinear
+    tdshape2_alpha1_t:NeuralLinear
+    tdshape2_alpha2:NeuralLinear
+    tdshape3_alpha1_f:NeuralLinear
+    tdshape3_alpha1_t:NeuralLinear
+    tdshape3_alpha2:NeuralLinear
+    af2_kernel:NeuralLinear
+    af2_gain:NeuralLinear
+    af3_kernel:NeuralLinear
+    af3_gain:NeuralLinear
+    af4_kernel:NeuralLinear
+    af4_gain:NeuralLinear
+    post_cf1:NeuralLinear
+    post_cf2:NeuralLinear
+    post_af1:NeuralLinear
+    post_af2:NeuralLinear
+    post_af3:NeuralLinear
+    window:[f32;40]
+}
+
+pub fn NoLaceModel.new(w:NeuralWeights) -> Option<NoLaceModel> {
+    let window=[0.0f32;40]
+    neural_overlap(mut window)
+    .Some(NoLaceModel {
+        pitch_embedding:neural_load_linear(w,NeuralLinearSpec {bias:"nolace_pitch_embedding_bias",floats:"nolace_pitch_embedding_weights_float",inputs:301,outputs:64})?,
+        fnet_conv1:neural_load_linear(w,NeuralLinearSpec {bias:"nolace_fnet_conv1_bias",floats:"nolace_fnet_conv1_weights_float",inputs:173,outputs:96})?,
+        fnet_conv2:neural_load_linear(w,NeuralLinearSpec {bias:"nolace_fnet_conv2_bias",subias:"nolace_fnet_conv2_subias",weights:"nolace_fnet_conv2_weights_int8",floats:"nolace_fnet_conv2_weights_float",scale:"nolace_fnet_conv2_scale",inputs:768,outputs:160})?,
+        fnet_tconv:neural_load_linear(w,NeuralLinearSpec {bias:"nolace_fnet_tconv_bias",subias:"nolace_fnet_tconv_subias",weights:"nolace_fnet_tconv_weights_int8",floats:"nolace_fnet_tconv_weights_float",scale:"nolace_fnet_tconv_scale",inputs:160,outputs:640})?,
+        fnet_gru_input:neural_load_linear(w,NeuralLinearSpec {bias:"nolace_fnet_gru_input_bias",subias:"nolace_fnet_gru_input_subias",weights:"nolace_fnet_gru_input_weights_int8",floats:"nolace_fnet_gru_input_weights_float",scale:"nolace_fnet_gru_input_scale",inputs:160,outputs:480})?,
+        fnet_gru_recurrent:neural_load_linear(w,NeuralLinearSpec {bias:"nolace_fnet_gru_recurrent_bias",subias:"nolace_fnet_gru_recurrent_subias",weights:"nolace_fnet_gru_recurrent_weights_int8",floats:"nolace_fnet_gru_recurrent_weights_float",scale:"nolace_fnet_gru_recurrent_scale",inputs:160,outputs:480})?,
+        cf1_kernel:neural_load_linear(w,NeuralLinearSpec {bias:"nolace_cf1_kernel_bias",subias:"nolace_cf1_kernel_subias",weights:"nolace_cf1_kernel_weights_int8",floats:"nolace_cf1_kernel_weights_float",scale:"nolace_cf1_kernel_scale",inputs:160,outputs:16})?,
+        cf1_gain:neural_load_linear(w,NeuralLinearSpec {bias:"nolace_cf1_gain_bias",floats:"nolace_cf1_gain_weights_float",inputs:160,outputs:1})?,
+        cf1_global_gain:neural_load_linear(w,NeuralLinearSpec {bias:"nolace_cf1_global_gain_bias",floats:"nolace_cf1_global_gain_weights_float",inputs:160,outputs:1})?,
+        cf2_kernel:neural_load_linear(w,NeuralLinearSpec {bias:"nolace_cf2_kernel_bias",subias:"nolace_cf2_kernel_subias",weights:"nolace_cf2_kernel_weights_int8",floats:"nolace_cf2_kernel_weights_float",scale:"nolace_cf2_kernel_scale",inputs:160,outputs:16})?,
+        cf2_gain:neural_load_linear(w,NeuralLinearSpec {bias:"nolace_cf2_gain_bias",floats:"nolace_cf2_gain_weights_float",inputs:160,outputs:1})?,
+        cf2_global_gain:neural_load_linear(w,NeuralLinearSpec {bias:"nolace_cf2_global_gain_bias",floats:"nolace_cf2_global_gain_weights_float",inputs:160,outputs:1})?,
+        af1_kernel:neural_load_linear(w,NeuralLinearSpec {bias:"nolace_af1_kernel_bias",subias:"nolace_af1_kernel_subias",weights:"nolace_af1_kernel_weights_int8",floats:"nolace_af1_kernel_weights_float",scale:"nolace_af1_kernel_scale",inputs:160,outputs:32})?,
+        af1_gain:neural_load_linear(w,NeuralLinearSpec {bias:"nolace_af1_gain_bias",floats:"nolace_af1_gain_weights_float",inputs:160,outputs:2})?,
+        tdshape1_alpha1_f:neural_load_linear(w,NeuralLinearSpec {bias:"nolace_tdshape1_alpha1_f_bias",subias:"nolace_tdshape1_alpha1_f_subias",weights:"nolace_tdshape1_alpha1_f_weights_int8",floats:"nolace_tdshape1_alpha1_f_weights_float",scale:"nolace_tdshape1_alpha1_f_scale",inputs:320,outputs:80})?,
+        tdshape1_alpha1_t:neural_load_linear(w,NeuralLinearSpec {bias:"nolace_tdshape1_alpha1_t_bias",floats:"nolace_tdshape1_alpha1_t_weights_float",inputs:42,outputs:80})?,
+        tdshape1_alpha2:neural_load_linear(w,NeuralLinearSpec {bias:"nolace_tdshape1_alpha2_bias",floats:"nolace_tdshape1_alpha2_weights_float",inputs:160,outputs:80})?,
+        tdshape2_alpha1_f:neural_load_linear(w,NeuralLinearSpec {bias:"nolace_tdshape2_alpha1_f_bias",subias:"nolace_tdshape2_alpha1_f_subias",weights:"nolace_tdshape2_alpha1_f_weights_int8",floats:"nolace_tdshape2_alpha1_f_weights_float",scale:"nolace_tdshape2_alpha1_f_scale",inputs:320,outputs:80})?,
+        tdshape2_alpha1_t:neural_load_linear(w,NeuralLinearSpec {bias:"nolace_tdshape2_alpha1_t_bias",floats:"nolace_tdshape2_alpha1_t_weights_float",inputs:42,outputs:80})?,
+        tdshape2_alpha2:neural_load_linear(w,NeuralLinearSpec {bias:"nolace_tdshape2_alpha2_bias",floats:"nolace_tdshape2_alpha2_weights_float",inputs:160,outputs:80})?,
+        tdshape3_alpha1_f:neural_load_linear(w,NeuralLinearSpec {bias:"nolace_tdshape3_alpha1_f_bias",subias:"nolace_tdshape3_alpha1_f_subias",weights:"nolace_tdshape3_alpha1_f_weights_int8",floats:"nolace_tdshape3_alpha1_f_weights_float",scale:"nolace_tdshape3_alpha1_f_scale",inputs:320,outputs:80})?,
+        tdshape3_alpha1_t:neural_load_linear(w,NeuralLinearSpec {bias:"nolace_tdshape3_alpha1_t_bias",floats:"nolace_tdshape3_alpha1_t_weights_float",inputs:42,outputs:80})?,
+        tdshape3_alpha2:neural_load_linear(w,NeuralLinearSpec {bias:"nolace_tdshape3_alpha2_bias",floats:"nolace_tdshape3_alpha2_weights_float",inputs:160,outputs:80})?,
+        af2_kernel:neural_load_linear(w,NeuralLinearSpec {bias:"nolace_af2_kernel_bias",subias:"nolace_af2_kernel_subias",weights:"nolace_af2_kernel_weights_int8",floats:"nolace_af2_kernel_weights_float",scale:"nolace_af2_kernel_scale",inputs:160,outputs:64})?,
+        af2_gain:neural_load_linear(w,NeuralLinearSpec {bias:"nolace_af2_gain_bias",floats:"nolace_af2_gain_weights_float",inputs:160,outputs:2})?,
+        af3_kernel:neural_load_linear(w,NeuralLinearSpec {bias:"nolace_af3_kernel_bias",subias:"nolace_af3_kernel_subias",weights:"nolace_af3_kernel_weights_int8",floats:"nolace_af3_kernel_weights_float",scale:"nolace_af3_kernel_scale",inputs:160,outputs:64})?,
+        af3_gain:neural_load_linear(w,NeuralLinearSpec {bias:"nolace_af3_gain_bias",floats:"nolace_af3_gain_weights_float",inputs:160,outputs:2})?,
+        af4_kernel:neural_load_linear(w,NeuralLinearSpec {bias:"nolace_af4_kernel_bias",subias:"nolace_af4_kernel_subias",weights:"nolace_af4_kernel_weights_int8",floats:"nolace_af4_kernel_weights_float",scale:"nolace_af4_kernel_scale",inputs:160,outputs:32})?,
+        af4_gain:neural_load_linear(w,NeuralLinearSpec {bias:"nolace_af4_gain_bias",floats:"nolace_af4_gain_weights_float",inputs:160,outputs:1})?,
+        post_cf1:neural_load_linear(w,NeuralLinearSpec {bias:"nolace_post_cf1_bias",subias:"nolace_post_cf1_subias",weights:"nolace_post_cf1_weights_int8",floats:"nolace_post_cf1_weights_float",scale:"nolace_post_cf1_scale",inputs:320,outputs:160})?,
+        post_cf2:neural_load_linear(w,NeuralLinearSpec {bias:"nolace_post_cf2_bias",subias:"nolace_post_cf2_subias",weights:"nolace_post_cf2_weights_int8",floats:"nolace_post_cf2_weights_float",scale:"nolace_post_cf2_scale",inputs:320,outputs:160})?,
+        post_af1:neural_load_linear(w,NeuralLinearSpec {bias:"nolace_post_af1_bias",subias:"nolace_post_af1_subias",weights:"nolace_post_af1_weights_int8",floats:"nolace_post_af1_weights_float",scale:"nolace_post_af1_scale",inputs:320,outputs:160})?,
+        post_af2:neural_load_linear(w,NeuralLinearSpec {bias:"nolace_post_af2_bias",subias:"nolace_post_af2_subias",weights:"nolace_post_af2_weights_int8",floats:"nolace_post_af2_weights_float",scale:"nolace_post_af2_scale",inputs:320,outputs:160})?,
+        post_af3:neural_load_linear(w,NeuralLinearSpec {bias:"nolace_post_af3_bias",subias:"nolace_post_af3_subias",weights:"nolace_post_af3_weights_int8",floats:"nolace_post_af3_weights_float",scale:"nolace_post_af3_scale",inputs:320,outputs:160})?,
+        window
+    })
+}
+
+pub struct NoLaceState {
+    conv:[f32;384]=[0.0;384]
+    gru:[f32;160]=[0.0;160]
+    post:[[f32;160];5]=[[0.0;160];5]
+    cf1:AdaCombState=AdaCombState {}
+    cf2:AdaCombState=AdaCombState {}
+    af1:AdaConvState=AdaConvState {}
+    af2:AdaConvState=AdaConvState {}
+    af3:AdaConvState=AdaConvState {}
+    af4:AdaConvState=AdaConvState {}
+    shape1:AdaShapeState=AdaShapeState {}
+    shape2:AdaShapeState=AdaShapeState {}
+    shape3:AdaShapeState=AdaShapeState {}
+    preemph:f32=0.0
+    deemph:f32=0.0
+}
+
+pub fn NoLaceState.new() -> NoLaceState {NoLaceState {}}
+pub fn NoLaceState.reset(mut s:NoLaceState) {s=NoLaceState {}}
+
+priv const NOLACE_NUMBITS_SCALE:[f32;8]=[1.0357311964035034,1.735559105873108,3.6004557609558105,4.552478313446045,5.932559490203857,7.176970481872559,8.114998817443848,8.77063274383545]
+
+pub fn NoLaceState.process(mut s:NoLaceState,m:NoLaceModel,mut out:[f32],x:[f32],features:[f32],bits:[f32;2],periods:[u64]) -> bool {
+    if out.len()<320||x.len()!=320||features.len()!=372||periods.len()!=4 {return false}
+    for k in periods {if k==0||k>300 {return false}}
+    for v in bits {if !v.is_finite()||v<=0.0 {return false}}
+    for v in x {if !v.is_finite() {return false}}
+    for v in features {if !v.is_finite() {return false}}
+    let f=[0.0f32;640]
+    let next=[0.0f32;640]
+    let a=[0.0f32;640]
+    let b=[0.0f32;640]
+    let c=[0.0f32;80]
+    for i in 0..320u64 {
+        a[i]=x[i]-0.85*s.preemph
+        s.preemph=x[i]
+    }
+    osce_feature_net(m.pitch_embedding,m.fnet_conv1,m.fnet_conv2,m.fnet_tconv,m.fnet_gru_input,m.fnet_gru_recurrent,mut s.conv,mut s.gru,mut f,features,bits,periods,NOLACE_NUMBITS_SCALE)
+    let comb=AdaCombConfig {size:16,padding:8,gain_a:0.690776,gain_b:0.0,limit:1.151293}
+    let conv=AdaConvConfig {input:1,output:2,size:16,gain_a:1.381551,gain_b:0.0}
+    let mix=AdaConvConfig {input:2,output:2,size:16,gain_a:1.381551,gain_b:0.0}
+    let finish=AdaConvConfig {input:2,output:1,size:16,gain_a:1.381551,gain_b:0.0}
+    for k in 0..4u64 {
+        neural_adacomb(mut s.cf1,mut b[k*80..(k+1)*80],a[k*80..(k+1)*80],f[k*160..(k+1)*160],m.cf1_kernel,m.cf1_gain,m.cf1_global_gain,periods[k],m.window,comb)
+        neural_conv1d(m.post_cf1,mut next[k*160..(k+1)*160],mut s.post[0],f[k*160..(k+1)*160],1,.Tanh)
+    }
+    for k in 0..4u64 {
+        neural_adacomb(mut s.cf2,mut a[k*80..(k+1)*80],b[k*80..(k+1)*80],next[k*160..(k+1)*160],m.cf2_kernel,m.cf2_gain,m.cf2_global_gain,periods[k],m.window,comb)
+        neural_conv1d(m.post_cf2,mut f[k*160..(k+1)*160],mut s.post[1],next[k*160..(k+1)*160],1,.Tanh)
+    }
+    for k in 0..4u64 {
+        neural_adaconv(mut s.af1,mut b[k*160..(k+1)*160],a[k*80..(k+1)*80],f[k*160..(k+1)*160],m.af1_kernel,m.af1_gain,m.window,conv)
+        neural_conv1d(m.post_af1,mut next[k*160..(k+1)*160],mut s.post[2],f[k*160..(k+1)*160],1,.Tanh)
+    }
+    for k in 0..4u64 {
+        neural_adashape(mut s.shape1,mut c,b[k*160+80..(k+1)*160],next[k*160..(k+1)*160],m.tdshape1_alpha1_f,m.tdshape1_alpha1_t,m.tdshape1_alpha2,4,1)
+        opus_copy(mut b[k*160+80..(k+1)*160],c)
+        neural_adaconv(mut s.af2,mut a[k*160..(k+1)*160],b[k*160..(k+1)*160],next[k*160..(k+1)*160],m.af2_kernel,m.af2_gain,m.window,mix)
+        neural_conv1d(m.post_af2,mut f[k*160..(k+1)*160],mut s.post[3],next[k*160..(k+1)*160],1,.Tanh)
+    }
+    for k in 0..4u64 {
+        neural_adashape(mut s.shape2,mut c,a[k*160+80..(k+1)*160],f[k*160..(k+1)*160],m.tdshape2_alpha1_f,m.tdshape2_alpha1_t,m.tdshape2_alpha2,4,1)
+        opus_copy(mut a[k*160+80..(k+1)*160],c)
+        neural_adaconv(mut s.af3,mut b[k*160..(k+1)*160],a[k*160..(k+1)*160],f[k*160..(k+1)*160],m.af3_kernel,m.af3_gain,m.window,mix)
+        neural_conv1d(m.post_af3,mut next[k*160..(k+1)*160],mut s.post[4],f[k*160..(k+1)*160],1,.Tanh)
+    }
+    for k in 0..4u64 {
+        neural_adashape(mut s.shape3,mut c,b[k*160+80..(k+1)*160],next[k*160..(k+1)*160],m.tdshape3_alpha1_f,m.tdshape3_alpha1_t,m.tdshape3_alpha2,4,1)
+        opus_copy(mut b[k*160+80..(k+1)*160],c)
+        neural_adaconv(mut s.af4,mut a[k*80..(k+1)*80],b[k*160..(k+1)*160],next[k*160..(k+1)*160],m.af4_kernel,m.af4_gain,m.window,finish)
+    }
+    for i in 0..320u64 {
+        out[i]=a[i]+0.85*s.deemph
+        s.deemph=out[i]
+    }
+    true
+}

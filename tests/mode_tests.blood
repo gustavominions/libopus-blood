@@ -1413,3 +1413,9 @@ test "osce feature state retains silence and pitch history" {
     assert periods==[60u64,64]&&s.last_lag==64
     assert s.bits==19.0
 }
+
+test "lace bit embedding follows reference low range" {
+    let out=[0.0f32;8]
+    osce_numbits_embedding(mut out,40.0,50.0,650.0,LACE_NUMBITS_SCALE)
+    assert out[0].to_bits()==3210066421
+}
