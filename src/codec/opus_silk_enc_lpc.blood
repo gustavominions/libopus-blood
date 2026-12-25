@@ -110,7 +110,7 @@ priv fn flp_burg(mut out: [f32; 16], x: [f32], min_inverse: f32, len: u64, parts
     let caf = [0.0f64; 17]
     let cab = [0.0f64; 17]
     let af = [0.0f64; 16]
-    caf[0] = c0 + 1.0e-5 * c0 + 1.0e-9
+    caf[0] = c0 + 1.0e-5 * c0 + 0.1
     cab[0] = caf[0]
     let limit = min_inverse.to_f64()
     let inverse: f64 = 1.0

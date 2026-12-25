@@ -209,3 +209,28 @@ test "multistream accepts self delimited frame codes" {
         assert d.decode([0xfbu8, 66, 1, 0, 99, 0xf9], mut pcm) is .Some(1920)
     } else { assert false }
 }
+
+test "silk sixty ms fec under tight budget" {
+    if OpusEncoder.new(16000,1,.Voip) is .Some(e) {
+        assert e.configure_checked(OpusConfig { bitrate:24000,signal:.Voice,loss:30,vbr:false,complexity:5 })
+        assert e.set_inband_fec(1)
+        let k=OpusEncScratch.new()
+        let pcm=[0i16;960]
+        let p=[0u8;7664]
+        let ranges=[27463398u32,571468920,0,774715392,857997224,11401566,1436725248,52057038]
+        let seed:u32=0x43531312
+        let filtered:i32=0
+        for f in 0..8u64 {
+            for i in 0..960u64 {
+                seed^=seed<<13
+                seed^=seed>>17
+                seed^=seed<<5
+                let x=(seed&65535).to_i32()-32768
+                filtered=(3*filtered+x)/4
+                pcm[i]=(filtered/2).to_i16()
+            }
+            assert e.encode(mut k,pcm,mut p) is .Some(180)
+            assert e.final_range()==ranges[f]
+        }
+    } else { assert false }
+}

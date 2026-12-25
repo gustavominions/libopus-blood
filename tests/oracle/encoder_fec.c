@@ -15,7 +15,7 @@ int main(void)
 {
     unsigned id, range;
     int rate, ch, ms, fec, voice, count=0, f=0, err;
-    int lbrr_a=0, lbrr_b=0, recover=0, total=0, mismatches=0;
+    int lbrr_a=0, lbrr_b=0, recover=0, total=0;
     int ma[3], mb[3], pc=0, nc=0;
     uint32_t seed=0;
     int filtered=0;
@@ -51,10 +51,19 @@ int main(void)
         int actual=opus_packet_has_lbrr(p,len), expected=opus_packet_has_lbrr(q,size);
         if (actual<0 || expected<0) return 3;
         if (actual != expected) {
-            /* The 16 kHz mono 60 ms SILK budget may still fall back to PLC. */
-            if (rate!=16000 || ch!=1 || ms!=60 || !voice || !fec || actual || !expected || range) {
-                fprintf(stderr,"unexpected LBRR case %u frame %d %d/%d\n",id,f,actual,expected);
-                return 9;
+            fprintf(stderr,"unexpected LBRR case %u frame %d %d/%d\n",id,f,actual,expected);
+            return 9;
+        }
+        if (rate==16000 && ch==1 && ms==60 && voice && fec) {
+            opus_uint32 native_range;
+            check(opus_encoder_ctl(e,OPUS_GET_FINAL_RANGE(&native_range)));
+            if (native_range!=range) {
+                fprintf(stderr,"60 ms FEC range mismatch case %u frame %d %u/%u\n",id,f,range,native_range);
+                return 11;
+            }
+            if (size!=len || memcmp(p,q,len)) {
+                fprintf(stderr,"60 ms FEC packet mismatch case %u frame %d\n",id,f);
+                return 12;
             }
         }
         lbrr_a+=actual; lbrr_b+=expected; ma[mode(p)]++; mb[mode(q)]++;
@@ -72,10 +81,6 @@ int main(void)
         }
         if (++f==8) {
             if(pc!=nc || memcmp(ma,mb,sizeof(ma))) return 10;
-            if(lbrr_a!=lbrr_b) {
-                if(lbrr_b-lbrr_a>2 || lbrr_a>lbrr_b) return 11;
-                mismatches++;
-            }
             printf("%u %d %d %d %d %d lbrr %d/%d modes %d,%d,%d/%d,%d,%d bytes %d/%d recovered %d\n",id,rate,ch,ms,fec,voice,lbrr_a,lbrr_b,
                 ma[0],ma[1],ma[2],mb[0],mb[1],mb[2],pc,nc,recover);
             if(!fec && lbrr_a) return 8;
@@ -84,6 +89,6 @@ int main(void)
         }
     }
     fflush(stdout);
-    fprintf(stderr,"%d configs, %d differing counts, %d FEC recoveries\n",count,mismatches,total);
-    return f || count!=240 || mismatches>2 || total<234;
+    fprintf(stderr,"%d configs, all LBRR flags match, %d FEC recoveries\n",count,total);
+    return f || count!=240 || total!=234;
 }
