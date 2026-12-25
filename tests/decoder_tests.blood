@@ -177,3 +177,26 @@ test "opus fec validates duration and falls back to concealment" {
     assert decoder.decode_fec(mut scratch, [], 960, mut pcm) is .Some(960)
     for x in pcm { assert x == 0 }
 }
+
+test "opus multistream recovery preserves mapping and reset" {
+    let decoder = match OpusMultiDecoder.new_rate(8000, 1, 1, 1, [1u8]) {
+        .Some(d) => d
+        .None => { assert false; return }
+    }
+    assert OpusMultiDecoder.new_rate(8000, 1, 1, 1, [2u8]) is .None
+    let pcm = [0i16; 160]
+    let packet = hex_packet(CELT_TONE[0])
+    assert decoder.decode(packet, mut pcm) is .Some(160)
+    let range = decoder.final_range()
+    assert range != 0
+    assert decoder.decode_fec(packet, 159, mut pcm) is .None
+    assert decoder.final_range() == range
+    assert decoder.conceal(160, mut pcm) == 160
+    assert decoder.final_range() == 0
+    decoder.reset()
+    let fp = [0.0f32; 160]
+    assert decoder.conceal_float(160, mut fp) == 160
+    for sample in fp { assert sample == 0.0 }
+    assert decoder.decode_float(packet, mut fp) is .Some(160)
+    assert decoder.final_range() == range
+}

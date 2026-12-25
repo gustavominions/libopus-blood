@@ -76,7 +76,7 @@ pub fn OpusScratch.new() -> OpusScratch { OpusScratch {} }
 pub fn OpusDecoder.decode(mut d: OpusDecoder, mut k: OpusScratch, packet: [u8], mut pcm: [i16]) -> Option<u64> {
     let p = opus_parse_packet(packet)?
     let n = p.count * p.frame / d.downsample
-    if n * d.channels > pcm.len() || !opus_run_packet(mut d, mut k, packet, p) { return .None }
+    if n * d.channels > pcm.len() || !opus_run_packet(mut d, mut k, packet, p, true) { return .None }
     opus_write_pcm(d, k, n, mut pcm)
     .Some(n)
 }
@@ -85,7 +85,7 @@ pub fn OpusDecoder.decode(mut d: OpusDecoder, mut k: OpusScratch, packet: [u8], 
 pub fn OpusDecoder.decode_float(mut d: OpusDecoder, mut k: OpusScratch, packet: [u8], mut pcm: [f32]) -> Option<u64> {
     let p = opus_parse_packet(packet)?
     let n = p.count * p.frame / d.downsample
-    if n * d.channels > pcm.len() || !opus_run_packet(mut d, mut k, packet, p) { return .None }
+    if n * d.channels > pcm.len() || !opus_run_packet(mut d, mut k, packet, p, false) { return .None }
     for i in 0..n {
         if d.channels == 1 {
             pcm[i] = k.pcm0[i]
@@ -152,6 +152,12 @@ priv fn opus_run_fec(mut d: OpusDecoder, mut k: OpusScratch, packet: [u8], sampl
         return true
     }
     let p = match opus_parse_packet(packet) { .Some(p) => p, .None => return false }
+    opus_run_fec_packet(mut d, mut k, packet, p, samples)
+}
+
+@overflow(wrap)
+priv fn opus_run_fec_packet(mut d: OpusDecoder, mut k: OpusScratch, packet: [u8], p: OpusPacket, samples: u64) -> bool {
+    let n = samples * d.downsample
     if n < p.frame || p.mode == .Celt || d.packet_mode == .Celt {
         opus_conceal(mut d, mut k.work, mut k.pcm0[..samples], mut k.pcm1[..samples], n)
         d.range = 0
@@ -175,9 +181,9 @@ priv fn opus_run_fec(mut d: OpusDecoder, mut k: OpusScratch, packet: [u8], sampl
 /// Range decoder state after the last packet, for checking against opus_demo `.bit` files.
 pub fn OpusDecoder.final_range(d: OpusDecoder) -> u32 { d.range }
 
-/// Decodes the packet's frames into `k.pcm0` and `k.pcm1`, soft clipping already applied.
+/// Decodes the packet into the two planar scratch buffers.
 @overflow(wrap)
-priv fn opus_run_packet(mut d: OpusDecoder, mut k: OpusScratch, packet: [u8], p: OpusPacket) -> bool {
+priv fn opus_run_packet(mut d: OpusDecoder, mut k: OpusScratch, packet: [u8], p: OpusPacket, clip: bool) -> bool {
     d.stream_channels = p.channels
     d.packet_mode = p.mode
     d.frame_size = p.frame
@@ -195,7 +201,7 @@ priv fn opus_run_packet(mut d: OpusDecoder, mut k: OpusScratch, packet: [u8], p:
         }
         at = end
     }
-    opus_clip(mut d, mut k, p.count * p.frame / d.downsample)
+    if clip { opus_clip(mut d, mut k, p.count * p.frame / d.downsample) } else { d.clip = [0.0; 2] }
     true
 }
 
