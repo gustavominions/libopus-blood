@@ -145,3 +145,35 @@ test "opus multistream decodes at requested rate" {
         }
     }
 }
+
+test "opus fec validates duration and falls back to concealment" {
+    let decoder = OpusDecoder.new(1)
+    let scratch = OpusScratch.new()
+    let encoder = match OpusEncoder.new(48000, 1, .LowDelay) {
+        .Some(e) => e
+        .None => { assert false; return }
+    }
+    let enc_scratch = OpusEncScratch.new()
+    let input = [0i16; 960]
+    let bytes = [0u8; 1276]
+    let size = match encoder.encode(mut enc_scratch, input, mut bytes) {
+        .Some(n) => n
+        .None => { assert false; return }
+    }
+    let packet = bytes[..size]
+    assert packet[0] & 128 != 0
+    let pcm = [0i16; 960]
+    assert opus_packet_has_lbrr(packet) is .Some(false)
+    assert opus_packet_has_lbrr([]) is .None
+    assert decoder.decode_fec(mut scratch, packet, 121, mut pcm) is .None
+    assert decoder.decode_fec(mut scratch, packet, 960, mut pcm[..959]) is .None
+    assert decoder.decode(mut scratch, packet, mut pcm) is .Some(960)
+    assert decoder.decode_fec(mut scratch, packet, 960, mut pcm) is .Some(960)
+    assert decoder.final_range() == 0
+    let samples = [0.0f32; 960]
+    decoder.reset()
+    assert decoder.decode_fec_float(mut scratch, packet, 960, mut samples) is .Some(960)
+    for x in samples { assert x == 0.0 }
+    assert decoder.decode_fec(mut scratch, [], 960, mut pcm) is .Some(960)
+    for x in pcm { assert x == 0 }
+}

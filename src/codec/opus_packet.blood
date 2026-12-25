@@ -53,3 +53,11 @@ priv fn opus_parse_framed_packet(data: [u8], self_delimited: bool) -> Option<Opu
 
     .Some(p)
 }
+
+pub fn opus_packet_has_lbrr(data: [u8]) -> Option<bool> {
+    let p = opus_parse_packet(data)?
+    if p.mode == .Celt || p.size[0] == 0 { return .Some(false) }
+    let frames = if p.frame > 960 { p.frame / 960 } else { 1 }
+    let first = data[p.offset].to_u64()
+    .Some((first >> (7 - frames) & 1) != 0 || (p.channels == 2 && (first >> (6 - 2 * frames) & 1) != 0))
+}

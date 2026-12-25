@@ -7,6 +7,8 @@ priv enum SilkSource {
     First
     Next
     Lost
+    FecFirst
+    FecNext
 }
 
 struct SilkDecoder {
@@ -63,7 +65,8 @@ pub fn SilkDecoder.frame(
     packet_ms: u64,
 ) -> u64 {
     let lost = source == .Lost
-    if source != .Next { for n in 0..s.ch.len() { if n < channels { s.ch[n].frames_decoded = 0 } } }
+    let fec = source == .FecFirst || source == .FecNext
+    if source != .Next && source != .FecNext { for n in 0..s.ch.len() { if n < channels { s.ch[n].frames_decoded = 0 } } }
     if channels > s.channels && channels == 2 {
         if s.ch.len() < 2 { s.ch.push(SilkChannel {}) } else { s.ch[1] = SilkChannel {} }
     }
@@ -81,32 +84,34 @@ pub fn SilkDecoder.frame(
     }
     s.channels = channels
 
-    if !lost && s.ch[0].frames_decoded == 0 { silk_read_header(mut s, mut r, channels) }
+    if !lost && s.ch[0].frames_decoded == 0 { silk_read_header(mut s, mut r, channels, !fec) }
 
     let mid_only = false
     let pred = s.pred_prev_q13
     let at = s.ch[0].frames_decoded
-    if channels == 2 && !lost {
+    if channels == 2 && !lost && (!fec || s.ch[0].lbrr[at]) {
         pred = silk_read_stereo(mut r)
-        if !s.ch[1].vad[at] { mid_only = r.icdf(SILK_STEREO_ONLY_CODE_MID_ICDF, 0, 8) != 0 }
+        if !(if fec { s.ch[1].lbrr[at] } else { s.ch[1].vad[at] }) { mid_only = r.icdf(SILK_STEREO_ONLY_CODE_MID_ICDF, 0, 8) != 0 }
     }
     if channels == 2 && !mid_only && s.prev_mid_only {
         silk_forget_signal(mut s.ch[1])
         s.ch[1].first_after_reset = true
     }
-    let has_side = if lost { !s.prev_mid_only } else { !mid_only }
+    let has_side = if lost || fec { !s.prev_mid_only || (fec && channels == 2 && s.ch[1].lbrr[at]) } else { !mid_only }
 
     let x0 = [0i16; 322]
     let x1 = [0i16; 322]
     let len = s.ch[0].frame_len
-    let coding: SilkCoding = if at == 0 { .Independent } else { .Conditional }
-    silk_frame(mut s.ch[0], mut r, mut x0[2..2 + len], lost, coding)
+    let coding: SilkCoding = if at == 0 || (fec && !s.ch[0].lbrr[at - 1]) { .Independent } else { .Conditional }
+    silk_frame(mut s.ch[0], mut r, mut x0[2..2 + len], lost || (fec && !s.ch[0].lbrr[at]), fec, coding)
     s.ch[0].frames_decoded = at + 1
     if channels == 2 {
         if has_side {
             // The frame number has already been advanced for mid, so side is compared with the old one.
-            let side: SilkCoding = if at == 0 { .Independent } else if s.prev_mid_only { .IndependentNoLtpScale } else { .Conditional }
-            silk_frame(mut s.ch[1], mut r, mut x1[2..2 + len], lost, side)
+            let side: SilkCoding = if at == 0 { .Independent } else if fec {
+                if s.ch[1].lbrr[at - 1] { .Conditional } else { .Independent }
+            } else if s.prev_mid_only { .IndependentNoLtpScale } else { .Conditional }
+            silk_frame(mut s.ch[1], mut r, mut x1[2..2 + len], lost || (fec && !s.ch[1].lbrr[at]), fec, side)
         }
         s.ch[1].frames_decoded += 1
     }
@@ -140,9 +145,9 @@ pub fn SilkDecoder.frame(
     n
 }
 
-/// Packet VAD and LBRR flags; the LBRR copies themselves are parsed and discarded.
+/// Reads the packet flags and skips the redundancy during normal decoding.
 @overflow(wrap)
-priv fn silk_read_header(mut s: SilkDecoder, mut r: OpusRange, channels: u64) {
+priv fn silk_read_header(mut s: SilkDecoder, mut r: OpusRange, channels: u64, skip: bool) {
     let frames = s.ch[0].frames_per_packet
     let has = [false; 2]
     for n in 0..channels {
@@ -159,6 +164,7 @@ priv fn silk_read_header(mut s: SilkDecoder, mut r: OpusRange, channels: u64) {
         }
         for i in 0..frames { s.ch[n].lbrr[i] = ((flags >> i.to_i32()) & 1) != 0 }
     }
+    if !skip { return }
     let q = [0i16; 320]
     for i in 0..frames {
         for n in 0..channels {

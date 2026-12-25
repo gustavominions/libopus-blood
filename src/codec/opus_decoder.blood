@@ -12,6 +12,8 @@ pub struct OpusDecoder {
     downsample: u64
     silk: SilkDecoder
     celt: CeltDecoder
+    frame_size: u64 = 120
+    packet_mode: OpusMode = .None
     prev_mode: OpusMode = .None
     prev_redundancy: bool = false
     stream_channels: u64
@@ -102,6 +104,7 @@ pub fn OpusDecoder.conceal(mut d: OpusDecoder, mut k: OpusScratch, samples: u64,
     let n = samples / unit * unit
     if n > OPUS_MAX_SAMPLES / d.downsample || n * d.channels > pcm.len() { return 0 }
     opus_conceal(mut d, mut k.work, mut k.pcm0, mut k.pcm1, n * d.downsample)
+    d.range = 0
     opus_write_pcm(d, k, n, mut pcm)
     n
 }
@@ -112,6 +115,7 @@ pub fn OpusDecoder.conceal_float(mut d: OpusDecoder, mut k: OpusScratch, samples
     let n = samples / unit * unit
     if n > OPUS_MAX_SAMPLES / d.downsample || n * d.channels > pcm.len() { return 0 }
     opus_conceal(mut d, mut k.work, mut k.pcm0, mut k.pcm1, n * d.downsample)
+    d.range = 0
     for i in 0..n {
         if d.channels == 1 {
             pcm[i] = k.pcm0[i]
@@ -123,6 +127,51 @@ pub fn OpusDecoder.conceal_float(mut d: OpusDecoder, mut k: OpusScratch, samples
     n
 }
 
+pub fn OpusDecoder.decode_fec(mut d: OpusDecoder, mut k: OpusScratch, packet: [u8], samples: u64, mut pcm: [i16]) -> Option<u64> {
+    if samples > pcm.len() / d.channels || !opus_run_fec(mut d, mut k, packet, samples) { return .None }
+    opus_write_pcm(d, k, samples, mut pcm)
+    .Some(samples)
+}
+
+pub fn OpusDecoder.decode_fec_float(mut d: OpusDecoder, mut k: OpusScratch, packet: [u8], samples: u64, mut pcm: [f32]) -> Option<u64> {
+    if samples > pcm.len() / d.channels || !opus_run_fec(mut d, mut k, packet, samples) { return .None }
+    for i in 0..samples {
+        pcm[i * d.channels] = k.pcm0[i]
+        if d.channels == 2 { pcm[2 * i + 1] = k.pcm1[i] }
+    }
+    .Some(samples)
+}
+
+@overflow(wrap)
+priv fn opus_run_fec(mut d: OpusDecoder, mut k: OpusScratch, packet: [u8], samples: u64) -> bool {
+    if samples == 0 || samples > OPUS_MAX_SAMPLES / d.downsample || samples % (120 / d.downsample) != 0 { return false }
+    let n = samples * d.downsample
+    if packet.len() == 0 {
+        opus_conceal(mut d, mut k.work, mut k.pcm0[..samples], mut k.pcm1[..samples], n)
+        d.range = 0
+        return true
+    }
+    let p = match opus_parse_packet(packet) { .Some(p) => p, .None => return false }
+    if n < p.frame || p.mode == .Celt || d.packet_mode == .Celt {
+        opus_conceal(mut d, mut k.work, mut k.pcm0[..samples], mut k.pcm1[..samples], n)
+        d.range = 0
+        return true
+    }
+    let prefix = n - p.frame
+    let at = prefix / d.downsample
+    if prefix > 0 { opus_conceal(mut d, mut k.work, mut k.pcm0[..at], mut k.pcm1[..at], prefix) }
+    d.packet_mode = p.mode
+    d.frame_size = p.frame
+    d.stream_channels = p.channels
+    let end = p.offset + p.size[0].to_u64()
+    if end - p.offset <= 1 {
+        opus_conceal(mut d, mut k.work, mut k.pcm0[at..samples], mut k.pcm1[at..samples], p.frame)
+        d.range = 0
+        return true
+    }
+    opus_frame(mut d, mut k.work, packet[p.offset..end], p, mut k.pcm0[at..samples], mut k.pcm1[at..samples], true)
+}
+
 /// Range decoder state after the last packet, for checking against opus_demo `.bit` files.
 pub fn OpusDecoder.final_range(d: OpusDecoder) -> u32 { d.range }
 
@@ -130,6 +179,8 @@ pub fn OpusDecoder.final_range(d: OpusDecoder) -> u32 { d.range }
 @overflow(wrap)
 priv fn opus_run_packet(mut d: OpusDecoder, mut k: OpusScratch, packet: [u8], p: OpusPacket) -> bool {
     d.stream_channels = p.channels
+    d.packet_mode = p.mode
+    d.frame_size = p.frame
     let at = p.offset
     for i in 0..p.count {
         let end = at + p.size[i].to_u64()
@@ -139,7 +190,7 @@ priv fn opus_run_packet(mut d: OpusDecoder, mut k: OpusScratch, packet: [u8], p:
             // A frame without data: the encoder went silent (DTX).
             opus_conceal(mut d, mut k.work, mut k.pcm0[from..to], mut k.pcm1[from..to], p.frame)
             d.range = 0
-        } else if !opus_frame(mut d, mut k.work, packet[at..end], p, mut k.pcm0[from..to], mut k.pcm1[from..to]) {
+        } else if !opus_frame(mut d, mut k.work, packet[at..end], p, mut k.pcm0[from..to], mut k.pcm1[from..to], false) {
             return false
         }
         at = end
@@ -149,7 +200,7 @@ priv fn opus_run_packet(mut d: OpusDecoder, mut k: OpusScratch, packet: [u8], p:
 }
 
 @overflow(wrap)
-priv fn opus_frame(mut d: OpusDecoder, mut w: OpusWork, data: [u8], p: OpusPacket, mut out0: [f32], mut out1: [f32]) -> bool {
+priv fn opus_frame(mut d: OpusDecoder, mut w: OpusWork, data: [u8], p: OpusPacket, mut out0: [f32], mut out1: [f32], fec: bool) -> bool {
     let n = p.frame
     let r = OpusRange.new(data)
     let was_celt = d.prev_mode == .Celt
@@ -163,9 +214,9 @@ priv fn opus_frame(mut d: OpusDecoder, mut w: OpusWork, data: [u8], p: OpusPacke
     let end = data.len()
     let redundancy = false
     if p.mode != .Celt {
-        opus_silk(mut d, mut w, mut r, p, n)
+        opus_silk(mut d, mut w, mut r, p, n, fec)
         let need: i32 = if p.mode == .Hybrid { 37 } else { 17 }
-        if r.tell() + need <= (end * 8).to_i32() && (p.mode == .Silk || r.bit_logp(12)) {
+        if !fec && r.tell() + need <= (end * 8).to_i32() && (p.mode == .Silk || r.bit_logp(12)) {
             celt_to_silk = r.bit_logp(1)
             let bytes = if p.mode == .Hybrid { r.uint(256).to_u64() + 2 } else { end - ((r.tell() + 7) >> 3).to_u64() }
             if bytes > end || ((end - bytes) * 8).to_i32() < r.tell() {
@@ -188,7 +239,7 @@ priv fn opus_frame(mut d: OpusDecoder, mut w: OpusWork, data: [u8], p: OpusPacke
     if p.mode != .Silk {
         if p.mode != d.prev_mode && d.prev_mode != .None && !d.prev_redundancy { d.celt.reset() }
         let start: u64 = if p.mode == .Hybrid { 17 } else { 0 }
-        good = d.celt.frame(mut w.celt, mut r, end, mut out0, mut out1, n, d.stream_channels, start, d.end_band)
+        good = d.celt.frame(mut w.celt, mut r, if fec { 0 } else { end }, mut out0, mut out1, n, d.stream_channels, start, d.end_band)
     } else {
         out0.fill(0.0)
         out1.fill(0.0)
@@ -223,7 +274,7 @@ priv fn opus_frame(mut d: OpusDecoder, mut w: OpusWork, data: [u8], p: OpusPacke
             opus_fade(w.old1, mut out1, d.downsample)
         }
     }
-    d.range = if end <= 1 { 0 } else { r.rng ^ extra }
+    d.range = if end <= 1 { 0 } else if fec && p.mode == .Hybrid { d.celt.rng } else { r.rng ^ extra }
     d.prev_mode = p.mode
     d.prev_redundancy = redundancy && !celt_to_silk
     good
@@ -239,12 +290,12 @@ priv fn opus_continue(mut d: OpusDecoder, mut w: OpusWork, mut out0: [f32], mut 
 
 /// SILK frames for `n` samples into `w.silk0` and `w.silk1`.
 @overflow(wrap)
-priv fn opus_silk(mut d: OpusDecoder, mut w: OpusWork, mut r: OpusRange, p: OpusPacket, n: u64) {
+priv fn opus_silk(mut d: OpusDecoder, mut w: OpusWork, mut r: OpusRange, p: OpusPacket, n: u64, fec: bool) {
     if d.prev_mode == .Celt { d.silk.reset() }
     let done: u64 = 0
     while done < n / d.downsample {
         done += d.silk.frame(
-            mut r, mut w.silk0[done..], mut w.silk1[done..], if done == 0 { .First } else { .Next }, d.stream_channels, p.silk_khz, n / 48,
+            mut r, mut w.silk0[done..], mut w.silk1[done..], if fec { if done == 0 { .FecFirst } else { .FecNext } } else if done == 0 { .First } else { .Next }, d.stream_channels, p.silk_khz, n / 48,
         )
     }
 }
@@ -268,7 +319,8 @@ priv fn opus_conceal(mut d: OpusDecoder, mut w: OpusWork, mut out0: [f32], mut o
     let at: u64 = 0
     while at < n {
         let left = n - at
-        let step: u64 = if left >= 960 { 960 } else if left >= 480 { 480 } else if mode == .Silk { left } else if left >= 240 { 240 } else { 120 }
+        let cap = if left < d.frame_size { left } else { d.frame_size }
+        let step: u64 = if cap >= 960 { 960 } else if cap >= 480 { 480 } else if mode == .Silk { cap } else if cap >= 240 { 240 } else { 120 }
         opus_conceal_step(mut d, mut w, mode, mut out0[at / d.downsample..(at + step) / d.downsample], mut out1[at / d.downsample..(at + step) / d.downsample], step)
         at += step
     }

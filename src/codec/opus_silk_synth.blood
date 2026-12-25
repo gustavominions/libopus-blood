@@ -129,12 +129,12 @@ priv fn silk_core(mut c: SilkChannel, mut k: SilkControl, mut out: [i16], q: [i1
 
 /// One channel frame: from the stream (`lost == false`) or concealed. Writes `frame_len` samples.
 @overflow(wrap)
-priv fn silk_frame(mut c: SilkChannel, mut r: OpusRange, mut out: [i16], lost: bool, coding: SilkCoding) {
+priv fn silk_frame(mut c: SilkChannel, mut r: OpusRange, mut out: [i16], lost: bool, fec: bool, coding: SilkCoding) {
     let n = c.frame_len
     let k = SilkControl {}
     if !lost {
         let q = [0i16; 320]
-        let active = c.vad[c.frames_decoded]
+        let active = fec || c.vad[c.frames_decoded]
         silk_read_indices(mut c, mut r, active, coding)
         silk_read_pulses(mut r, mut q, c.ix.signal_type, c.ix.quant_offset, n)
         k = silk_control(mut c, coding is .Conditional)
