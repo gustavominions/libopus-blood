@@ -1,0 +1,37 @@
+namespace opus
+@overflow(wrap)
+priv fn res_filter_hash(h0:u64,x:[i32]) -> u64 {
+    let h=h0
+    for v in x {h=(h^v.to_u32().to_u64())*1099511628211}
+    h
+}
+@overflow(wrap)
+pub fn main() -> u8 needs {std.sys.Stdio} fails {std.sys.IoError} {
+    let rates=[8000u64,12000,16000,24000,48000]
+    for trial in 0..240u64 {
+        let rate=rates[trial%5]
+        let ch=1+trial/5%2
+        let n=rate/50
+        let input=[0i32;1920]
+        let out=[0i32;1920]
+        let hp=[0i32;4]
+        let dc=[0i32;4]
+        let seed:u32=0x78d123a4+trial.to_u32()
+        let h:u64=14695981039346656037
+        for _ in 0..3u64 {
+            for i in 0..n*ch {seed=celt_rand(seed);input[i]=(seed>>8).to_i32()-8388608}
+            fixed_enc_hp24(input[..n*ch],mut out[..n*ch],60+(trial%90).to_i32(),mut hp,ch,rate)
+            h=res_filter_hash(res_filter_hash(h,out[..n*ch]),hp)
+            fixed_enc_dc24(input[..n*ch],mut out[..n*ch],mut dc,ch,rate)
+            h=res_filter_hash(res_filter_hash(h,out[..n*ch]),dc)
+            fixed_enc_gain_fade24(mut out[..n*ch],32767,12345,ch,rate)
+            h=res_filter_hash(h,out[..n*ch])
+            if ch==2 {
+                fixed_enc_stereo_fade24(mut out[..n*ch],16384,8192,rate)
+                h=res_filter_hash(h,out[..n*ch])
+            }
+        }
+        std.sys.Stdio.write_out(std.bytes.of_str("$trial $h\n"))?
+    }
+    0
+}

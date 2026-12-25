@@ -767,3 +767,14 @@ test "custom fixed res24 frame" {
         } else {assert false}
     } else {assert false}
 }
+
+test "fixed res24 input filters" {
+    let x=[1i32;160]
+    let y=[0i32;160]
+    let mem=[0i32;4]
+    fixed_enc_dc24(x,mut y,mut mem,1,16000)
+    assert y[0]==1
+    mem=[0;4]
+    fixed_enc_hp24(x,mut y,60,mut mem,1,16000)
+    for v in y {assert v==0}
+}

@@ -172,3 +172,64 @@ priv fn celt_fixed_preemphasis24(rate:u64,pcm:[i32],mut out:[i32],stride:u64,ups
     }
     m
 }
+
+@overflow(wrap)
+priv fn fixed_enc_dc24(x:[i32],mut y:[i32],mut mem:[i32;4],chans:u64,rate:u64) {
+    let sh=celt_fix_logi((rate/12).to_i32())
+    for c in 0..chans {
+        for i in 0..x.len()/chans {
+            let at=i*chans+c
+            let v=fix_limit(x[at],-16777215,16777215)<<6
+            let d=v-mem[2*c]
+            mem[2*c]+=celt_fix_pshr(d,sh)
+            y[at]=celt_fix_pshr(d,6)
+        }
+    }
+}
+
+@overflow(wrap)
+priv fn fixed_enc_hp24(x:[i32],mut y:[i32],cutoff:i32,mut mem:[i32;4],chans:u64,rate:u64) {
+    let fc=fix_mulbb(2471,cutoff)/(rate/1000).to_i32()
+    let r=(1<<28)-471*fc
+    let r22=r>>6
+    let a0=fix_mulww(r22,fix_mulww(fc,fc)-(2<<22))
+    let a1=fix_mulww(r22,r22)
+    let lo0=(-a0)&0x3fff
+    let hi0=(-a0)>>14
+    let lo1=(-a1)&0x3fff
+    let hi1=(-a1)>>14
+    for c in 0..chans {
+        for i in 0..x.len()/chans {
+            let at=i*chans+c
+            let v=opus_fixed_res16(x[at],true).to_i32()
+            let o=fix_mlawb(mem[2*c],r,v)<<2
+            let t=mem[2*c+1]+fix_round(fix_mulwb(o,lo0),14)
+            mem[2*c]=fix_mlawb(fix_mlawb(t,o,hi0),-2*r,v)
+            t=fix_round(fix_mulwb(o,lo1),14)
+            mem[2*c+1]=fix_mlawb(fix_mlawb(t,o,hi1),r,v)
+            y[at]=fix_sat16((o+16383)>>14).to_i32()<<8
+        }
+    }
+}
+
+@overflow(wrap)
+priv fn fixed_enc_gain_fade24(mut x:[i32],g0:i32,g1:i32,chans:u64,rate:u64) {
+    let step=48000/rate
+    for i in 0..x.len()/chans {
+        let g=fixed_enc_fade(i,step,g0,g1)
+        for c in 0..chans {x[i*chans+c]=celt_fix_mul16(g,x[i*chans+c])}
+    }
+}
+
+@overflow(wrap)
+priv fn fixed_enc_stereo_fade24(mut x:[i32],g0:i32,g1:i32,rate:u64) {
+    let a=32767-(if g0==16384 {32767} else {g0<<1})
+    let b=32767-(if g1==16384 {32767} else {g1<<1})
+    let step=48000/rate
+    for i in 0..x.len()/2 {
+        let g=fixed_enc_fade(i,step,a,b)
+        let d=celt_fix_mul16(g,(x[2*i]-x[2*i+1])>>1)
+        x[2*i]-=d
+        x[2*i+1]+=d
+    }
+}
