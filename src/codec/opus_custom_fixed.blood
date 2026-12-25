@@ -172,7 +172,7 @@ priv fn custom_fixed_encode_input(mut e:OpusCustomFixedEncoder,pcm:[i16],res:[i3
         let tmp=(e.mode.effective-e.codec.end)/2
         if tmp>7 {return .None}
         let base=(tmp<<5).to_u8()
-        if e.codec.qext||e.mode.rate==48000 && e.mode.short==120 {
+        if e.mode.qext||e.mode.rate==48000 && e.mode.short==120 {
             base=match tmp {0=>0xe0,1=>0xc0,2=>0xa0,4=>0x80,_=>return .None}
         }
         e.codec.end=e.mode.effective-2*tmp

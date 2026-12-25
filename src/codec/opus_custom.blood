@@ -210,7 +210,7 @@ pub fn OpusCustomEncoder.encode(mut e: OpusCustomEncoder, pcm: [f32], mut output
         let tmp=(e.mode.bands-e.end)/2
         if tmp>7 { return .None }
         let base:u8=(tmp<<5).to_u8()
-        if e.mode.standard||e.codec.qext {
+        if e.mode.standard||(!e.dynamic.is_empty()&&e.dynamic[0].mode.qext) {
             base=match tmp { 0=>0xe0,1=>0xc0,2=>0xa0,4=>0x80,_=>return .None }
         }
         e.end=e.mode.bands-2*tmp

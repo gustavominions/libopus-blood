@@ -1,0 +1,256 @@
+namespace opus
+
+// CELT-only 96 kHz encoder, including multi-frame Opus packets.
+priv struct Qext96Packet {
+    frames:[u8;7650]=[0;7650]
+    extensions:[u8;22950]=[0;22950]
+    sizes:[u64;6]=[0;6]
+    ext_sizes:[u64;6]=[0;6]
+    used:u64=0
+    extra:u64=0
+    count:u64=0
+    toc:u8=0
+}
+
+@overflow(wrap)
+priv fn qext96_save(mut p:Qext96Packet,packet:[u8]) -> bool {
+    let info=match opus_parse_packet(packet) {.Some(v)=>v,_=>return false}
+    if info.count!=1||info.mode!=.Celt||p.count==6 {return false}
+    let toc=packet[0]&0xfc
+    if p.count!=0&&toc!=p.toc {return false}
+    p.toc=toc
+    let len=info.size[0].to_u64()
+    if p.used+len>p.frames.len() {return false}
+    opus_copy_bytes(mut p.frames[p.used..p.used+len],packet[info.offset..info.offset+len])
+    p.sizes[p.count]=len
+    p.used+=len
+    let data=packet[info.consumed-info.padding..info.consumed]
+    if opus.packet.ExtensionIterator.new(data.len(),1) is .Some(it) {
+        if it.find(data,124) is .Some(ext) {
+            if p.extra+ext.len>p.extensions.len() {return false}
+            opus_copy_bytes(mut p.extensions[p.extra..p.extra+ext.len],data[ext.offset..ext.offset+ext.len])
+            p.ext_sizes[p.count]=ext.len
+            p.extra+=ext.len
+        }
+    }
+    p.count+=1
+    true
+}
+
+priv fn qext96_finish(p:Qext96Packet,limit:u64,pad:bool,mut out:[u8]) -> Option<u64> {
+    if p.count==0 {return .None}
+    if p.extra!=0 {
+        enc_pack_qext(p.toc,p.frames[..p.used],p.sizes[..p.count],limit,pad,mut out,p.extensions[..p.extra],p.ext_sizes[..p.count],[],0)
+    } else {enc_pack(p.toc,p.frames[..p.used],p.sizes[..p.count],limit,pad,mut out)}
+}
+
+@derive(Copy)
+priv struct Qext96Job {
+    part:u64
+    count:u64
+    limit:u64
+    frame_limit:u64
+    bitrate:i32
+    coded:u64
+    end:u64
+}
+
+@overflow(wrap)
+priv fn qext96_job(c:OpusConfig,n:u64,ch:u64,capacity:u64,qext:bool) -> Option<Qext96Job> {
+    if !(n==240||n==480||n==960||n==1920||n==3840||n==5760||n==7680||n==9600||n==11520) {return .None}
+    let part=std.num.min(n,1920)
+    let count=n/part
+    let cap=std.num.min(capacity,if qext {22956} else {7656})
+    let rate=match c.bitrate {
+        0=>(60*96000/n+96000*ch).to_i32()
+        -1=>1500000
+        _=>fix_limit(c.bitrate,500,750000*ch.to_i32())
+    }
+    let rate=fix_min(rate,(cap*8*96000/n).to_i32())
+    let limit=if c.vbr {cap} else {std.num.min(cap,std.num.max(1,((rate.to_i64()*n.to_i64()+384000)/768000).to_u64()))}
+    let coded=if c.channels==1 {1} else {ch}
+    let bw=fix_min(enc_bandwidth(c.bandwidth,4),enc_bandwidth(c.max_bandwidth,4))
+    let end=match bw {0=>13u64,1|2=>17u64,3=>19u64,_=>21u64}
+    let frame_cap=if qext {3826u64} else {1276u64}
+    let reserve=if count>1 {6*count+if qext {limit/254} else {0}} else {0}
+    let frame_limit=if limit>reserve {std.num.min(frame_cap,(limit-reserve)/count)} else {0}
+    .Some(Qext96Job {part,count,limit,frame_limit,bitrate:rate,coded,end})
+}
+
+@overflow(wrap)
+priv fn qext96_empty(j:Qext96Job,mut out:[u8],pad:bool) -> Option<u64> {
+    let bw=match j.end {13=>0,17=>2,19=>3,_=>4}
+    let toc=enc_toc(.Celt,j.part/240,bw,j.coded)
+    let sizes=[0u64;6]
+    enc_pack(toc,[],sizes[..j.count],j.limit,pad,mut out)
+}
+
+pub struct OpusQext96Encoder {
+    pub config:OpusConfig=OpusConfig {}
+    core:OpusCustomEncoder
+    dc:[f32;4]=[0.0;4]
+    depth:i32=24
+    prediction:bool=true
+    qext:bool=true
+    range:u32=0
+}
+
+pub fn OpusQext96Encoder.new(channels:u64) -> Option<OpusQext96Encoder> {
+    let core=OpusCustomEncoder.new_qext(96000,1920,channels)?
+    .Some(OpusQext96Encoder {core})
+}
+
+pub fn OpusQext96Encoder.sample_rate(e:OpusQext96Encoder) -> u64 {96000}
+pub fn OpusQext96Encoder.channels(e:OpusQext96Encoder) -> u64 {e.core.mode.channels}
+pub fn OpusQext96Encoder.lookahead(e:OpusQext96Encoder) -> u64 {240}
+pub fn OpusQext96Encoder.final_range(e:OpusQext96Encoder) -> u32 {e.range}
+pub fn OpusQext96Encoder.set_lsb_depth(mut e:OpusQext96Encoder,v:i32) -> bool {
+    if v<8||v>24 {return false}
+    e.depth=v
+    true
+}
+pub fn OpusQext96Encoder.set_prediction_disabled(mut e:OpusQext96Encoder,v:bool) {e.prediction=!v}
+pub fn OpusQext96Encoder.set_phase_inversion_disabled(mut e:OpusQext96Encoder,v:bool) {e.core.codec.no_inversion=v}
+pub fn OpusQext96Encoder.set_qext(mut e:OpusQext96Encoder,v:bool) {e.qext=v}
+pub fn OpusQext96Encoder.reset(mut e:OpusQext96Encoder) {
+    e.core.reset()
+    e.dc=[0.0;4]
+    e.range=0
+}
+
+@overflow(wrap)
+priv fn qext96_encode_float(mut e:OpusQext96Encoder,pcm:[f32],depth:i32,mut out:[u8]) -> Option<u64> {
+    let ch=e.channels()
+    if pcm.len()%ch!=0||out.is_empty() {return .None}
+    for v in pcm {if !v.is_finite() {return .None}}
+    let n=pcm.len()/ch
+    let j=qext96_job(e.config,n,ch,out.len(),e.qext)?
+    if j.frame_limit<3 {e.range=0;return qext96_empty(j,mut out,!e.config.vbr)}
+    let p=Qext96Packet {}
+    let input=[0.0f32;3840]
+    let packet=[0u8;3826]
+    e.core.codec.bitrate=fix_max(501,j.bitrate)
+    e.core.codec.vbr=e.config.vbr
+    e.core.codec.constrained=e.config.constrained
+    e.core.codec.complexity=fix_limit(e.config.complexity,0,10)
+    e.core.codec.loss=fix_limit(e.config.loss,0,100)
+    e.core.codec.lsb=fix_min(e.depth,depth)
+    e.core.codec.prediction=if e.prediction {2} else {0}
+    e.core.codec.qext=e.qext
+    e.core.coded=j.coded
+    e.core.end=j.end
+    for f in 0..j.count {
+        let at=f*j.part*ch
+        let len=j.part*ch
+        enc_no_dc(pcm[at..at+len],mut input[..len],mut e.dc,ch,96000)
+        let bytes=e.core.encode(input[..len],mut packet[..j.frame_limit])?
+        if !qext96_save(mut p,packet[..bytes]) {return .None}
+    }
+    let bytes=qext96_finish(p,j.limit,!e.config.vbr,mut out)?
+    e.range=e.core.final_range()
+    .Some(bytes)
+}
+
+pub fn OpusQext96Encoder.encode_float(mut e:OpusQext96Encoder,pcm:[f32],mut out:[u8]) -> Option<u64> {
+    qext96_encode_float(mut e,pcm,24,mut out)
+}
+pub fn OpusQext96Encoder.encode(mut e:OpusQext96Encoder,pcm:[i16],mut out:[u8]) -> Option<u64> {
+    if pcm.len()>23040 {return .None}
+    let x=Vec.filled(pcm.len(),0.0f32)
+    for i in 0..pcm.len() {x[i]=pcm[i].to_f32()/32768.0}
+    qext96_encode_float(mut e,x,16,mut out)
+}
+pub fn OpusQext96Encoder.encode24(mut e:OpusQext96Encoder,pcm:[i32],mut out:[u8]) -> Option<u64> {
+    if pcm.len()>23040 {return .None}
+    let x=Vec.filled(pcm.len(),0.0f32)
+    for i in 0..pcm.len() {x[i]=pcm[i].to_f32()/8388608.0}
+    qext96_encode_float(mut e,x,24,mut out)
+}
+
+pub struct OpusFixedQext96Encoder {
+    pub config:OpusConfig=OpusConfig {}
+    core:OpusCustomFixedEncoder
+    dc:[i32;4]=[0;4]
+    depth:i32=24
+    prediction:bool=true
+    qext:bool=true
+    res24:bool
+    range:u32=0
+}
+
+pub fn OpusFixedQext96Encoder.new(channels:u64,res24:bool) -> Option<OpusFixedQext96Encoder> {
+    let core=OpusCustomFixedEncoder.new_qext(96000,1920,channels)?
+    .Some(OpusFixedQext96Encoder {core,res24})
+}
+
+pub fn OpusFixedQext96Encoder.sample_rate(e:OpusFixedQext96Encoder) -> u64 {96000}
+pub fn OpusFixedQext96Encoder.channels(e:OpusFixedQext96Encoder) -> u64 {e.core.descriptor.channels}
+pub fn OpusFixedQext96Encoder.lookahead(e:OpusFixedQext96Encoder) -> u64 {240}
+pub fn OpusFixedQext96Encoder.final_range(e:OpusFixedQext96Encoder) -> u32 {e.range}
+pub fn OpusFixedQext96Encoder.set_lsb_depth(mut e:OpusFixedQext96Encoder,v:i32) -> bool {
+    if v<8||v>24 {return false}
+    e.depth=v
+    true
+}
+pub fn OpusFixedQext96Encoder.set_prediction_disabled(mut e:OpusFixedQext96Encoder,v:bool) {e.prediction=!v}
+pub fn OpusFixedQext96Encoder.set_phase_inversion_disabled(mut e:OpusFixedQext96Encoder,v:bool) {e.core.codec.no_inversion=v}
+pub fn OpusFixedQext96Encoder.set_qext(mut e:OpusFixedQext96Encoder,v:bool) {e.qext=v}
+pub fn OpusFixedQext96Encoder.reset(mut e:OpusFixedQext96Encoder) {
+    e.core.reset()
+    e.dc=[0;4]
+    e.range=0
+}
+
+@overflow(wrap)
+priv fn fixed_qext96_encode(mut e:OpusFixedQext96Encoder,pcm:[i16],res:[i32],samples:u64,depth:i32,mut out:[u8]) -> Option<u64> {
+    let ch=e.channels()
+    if samples%ch!=0||out.is_empty() {return .None}
+    let j=qext96_job(e.config,samples/ch,ch,out.len(),e.qext)?
+    if j.frame_limit<3 {e.range=0;return qext96_empty(j,mut out,!e.config.vbr)}
+    let p=Qext96Packet {}
+    let input=[0i16;3840]
+    let input24=[0i32;3840]
+    let packet=[0u8;3826]
+    e.core.codec.bitrate=fix_max(501,j.bitrate)
+    e.core.codec.vbr=e.config.vbr
+    e.core.codec.constrained=e.config.constrained
+    e.core.codec.complexity=fix_limit(e.config.complexity,0,10)
+    e.core.codec.loss=fix_limit(e.config.loss,0,100)
+    e.core.codec.lsb=fix_min(e.depth,depth)
+    e.core.codec.prediction=if e.prediction {2} else {0}
+    e.core.codec.qext=e.qext
+    e.core.codec.coded=j.coded
+    e.core.codec.end=j.end
+    for f in 0..j.count {
+        let at=f*j.part*ch
+        let len=j.part*ch
+        let bytes:u64=0
+        if e.res24 {
+            if res.is_empty() {
+                let source=[0i32;3840]
+                for i in 0..len {source[i]=pcm[at+i].to_i32()<<8}
+                fixed_enc_dc24(source[..len],mut input24[..len],mut e.dc,ch,96000)
+            } else {fixed_enc_dc24(res[at..at+len],mut input24[..len],mut e.dc,ch,96000)}
+            bytes=e.core.encode24(input24[..len],mut packet[..j.frame_limit])?
+        } else {
+            if pcm.is_empty() {
+                let source=[0i16;3840]
+                for i in 0..len {source[i]=opus_fixed_res16(res[at+i],true)}
+                fixed_enc_dc(source[..len],mut input[..len],mut e.dc,ch,96000)
+            } else {fixed_enc_dc(pcm[at..at+len],mut input[..len],mut e.dc,ch,96000)}
+            bytes=e.core.encode(input[..len],mut packet[..j.frame_limit])?
+        }
+        if !qext96_save(mut p,packet[..bytes]) {return .None}
+    }
+    let bytes=qext96_finish(p,j.limit,!e.config.vbr,mut out)?
+    e.range=e.core.final_range()
+    .Some(bytes)
+}
+
+pub fn OpusFixedQext96Encoder.encode(mut e:OpusFixedQext96Encoder,pcm:[i16],mut out:[u8]) -> Option<u64> {
+    fixed_qext96_encode(mut e,pcm,[],pcm.len(),16,mut out)
+}
+pub fn OpusFixedQext96Encoder.encode24(mut e:OpusFixedQext96Encoder,pcm:[i32],mut out:[u8]) -> Option<u64> {
+    for v in pcm {if v < -16777216||v>16777216 {return .None}}
+    fixed_qext96_encode(mut e,[],pcm,pcm.len(),24,mut out)
+}

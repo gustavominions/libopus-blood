@@ -60,7 +60,7 @@ priv fn celt_dynamic_encode_frame(
     let tell0 = r.tell()
     let tell0_frac = if tell0 == 1 { 1 } else { r.tell_frac() }
     let filled = (tell0 + 4) >> 3
-    let max_bytes:i32=if mode.qext {3825} else {1275}
+    let max_bytes:i32=if s.qext {3825} else {1275}
     let bytes = fix_min(limit.to_i32(),max_bytes)
     r.shrink(bytes.to_u64())
     let rate: i32 = 0
@@ -333,7 +333,7 @@ priv fn celt_dynamic_encode_frame(
     }
 
     let qext_bytes:i32=0
-    if mode.qext&&!silence {
+    if s.qext&&!silence {
         let offset=ch*80000*n.to_i32()/(8*fs)
         qext_bytes=fix_max(bytes-1275,fix_max(0,(bytes-offset)*4/5))
         let pad=(qext_bytes+253)/254

@@ -5,13 +5,21 @@
 #include <string.h>
 #include "opus.h"
 
+#ifdef SOURCE96
+#define PCM_SAMPLES 23040
+#define EXPECTED_PACKETS 576
+#else
+#define PCM_SAMPLES 11520
+#define EXPECTED_PACKETS 2240
+#endif
+
 int main(void)
 {
     OpusDecoder *dec=NULL;
     unsigned id,last=0,rate,ch,n,range,ext,total=0,exts=0,max_packet=0;
     char hex[45913];
     unsigned char buf[22956];
-    float pcm[11520];
+    float pcm[PCM_SAMPLES];
     while(scanf("%u %u %u %u %u %u %45912s",&id,&rate,&ch,&n,&range,&ext,hex)==7) {
         int err;
         if(id!=last) {
@@ -38,5 +46,5 @@ int main(void)
     }
     if(dec)opus_decoder_destroy(dec);
     printf("%u packets %u qext extensions max packet %u\n",total,exts,max_packet);
-    return total!=2240||exts==0;
+    return total!=EXPECTED_PACKETS||exts==0;
 }

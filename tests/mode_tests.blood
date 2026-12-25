@@ -1177,3 +1177,50 @@ test "96k qext packet loss and recovery" {
         } else {assert false}
     } else {assert false}
 }
+
+test "96k opus encoder repacks long frames" {
+    if OpusQext96Encoder.new(2) is .Some(e) {
+        e.config.bitrate=1024000
+        e.config.vbr=false
+        let pcm=[0.0f32;23040]
+        let seed:u32=45
+        for i in 0..pcm.len() {seed=celt_rand(seed);pcm[i]=((seed>>16).to_i32()-32768).to_f32()/65536.0}
+        let packet=[0u8;22956]
+        if e.encode_float(pcm,mut packet) is .Some(n) {
+            assert n==15360
+            if opus_parse_packet(packet[..n]) is .Some(info) {assert info.count==6} else {assert false}
+            if OpusQext96Decoder.new(2) is .Some(d) {
+                assert d.decode_float(packet[..n],mut pcm)==.Some(11520)
+                assert d.final_range()==e.final_range()
+            } else {assert false}
+        } else {assert false}
+        e.set_qext(false)
+        e.config.bitrate=80000
+        e.config.bandwidth=.Narrow
+        if e.encode_float(pcm[..3840],mut packet) is .Some(n) {
+            if opus_parse_packet(packet[..n]) is .Some(info) {
+                assert info.end_band==13
+                assert info.padding==0
+            } else {assert false}
+        } else {assert false}
+    } else {assert false}
+}
+
+test "fixed 96k opus encoder repacks long frames" {
+    if OpusFixedQext96Encoder.new(2,true) is .Some(e) {
+        e.config.bitrate=1024000
+        e.config.vbr=false
+        let pcm=[0i32;23040]
+        let seed:u32=45
+        for i in 0..pcm.len() {seed=celt_rand(seed);pcm[i]=((seed>>8).to_i32()-8388608)/2}
+        let packet=[0u8;22956]
+        if e.encode24(pcm,mut packet) is .Some(n) {
+            assert n==15360
+            if opus_parse_packet(packet[..n]) is .Some(info) {assert info.count==6} else {assert false}
+            if OpusFixedQext96Decoder.new(2,true) is .Some(d) {
+                assert d.decode24(packet[..n],mut pcm)==.Some(11520)
+                assert d.final_range()==e.final_range()
+            } else {assert false}
+        } else {assert false}
+    } else {assert false}
+}

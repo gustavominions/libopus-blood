@@ -4,6 +4,14 @@
 #include <string.h>
 #include "opus.h"
 
+#ifdef SOURCE96
+#define PCM_SAMPLES 23040
+#define EXPECTED_PACKETS 576
+#else
+#define PCM_SAMPLES 11520
+#define EXPECTED_PACKETS 2240
+#endif
+
 int main(void)
 {
     OpusDecoder *dec=NULL;
@@ -16,9 +24,9 @@ int main(void)
     char hex[45913];
     unsigned char buf[22956];
 #ifdef ENABLE_RES24
-    int32_t pcm[11520];
+    int32_t pcm[PCM_SAMPLES];
 #else
-    int16_t pcm[11520];
+    int16_t pcm[PCM_SAMPLES];
 #endif
     while(scanf("%u %u %u %u %u %u %llu %45912s",&id,&rate,&ch,&n,&range,&ext,&expected,hex)==8) {
         int err;
@@ -97,5 +105,5 @@ int main(void)
     if(enc)opus_encoder_destroy(enc);
     printf("%u fixed packets %u qext extensions max packet %u, pcm exact\n",total,exts,max_packet);
     printf("native encode comparison: %u exact packets, %u equal ranges, %u equal sizes\n",exact,ranges,sizes);
-    return total!=2240||exts==0;
+    return total!=EXPECTED_PACKETS||exts==0;
 }
