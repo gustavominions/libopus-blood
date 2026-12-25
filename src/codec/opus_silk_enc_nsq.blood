@@ -343,6 +343,31 @@ priv fn nsq_copy(mut k: SilkEncScratch, to: u64, from: u64, i: u64) {
     k.paths[to].cost = k.paths[from].cost
 }
 
+@inline(always)
+@overflow(wrap)
+priv fn nsq_lpc_predict(x:[i32],a:[i32;16],at:u64,order:u64) -> i32 {
+    let sum=(order>>1).to_i32()
+    sum=fix_mlawb(sum,x[at],a[0])
+    sum=fix_mlawb(sum,x[at-1],a[1])
+    sum=fix_mlawb(sum,x[at-2],a[2])
+    sum=fix_mlawb(sum,x[at-3],a[3])
+    sum=fix_mlawb(sum,x[at-4],a[4])
+    sum=fix_mlawb(sum,x[at-5],a[5])
+    sum=fix_mlawb(sum,x[at-6],a[6])
+    sum=fix_mlawb(sum,x[at-7],a[7])
+    sum=fix_mlawb(sum,x[at-8],a[8])
+    sum=fix_mlawb(sum,x[at-9],a[9])
+    if order==16 {
+        sum=fix_mlawb(sum,x[at-10],a[10])
+        sum=fix_mlawb(sum,x[at-11],a[11])
+        sum=fix_mlawb(sum,x[at-12],a[12])
+        sum=fix_mlawb(sum,x[at-13],a[13])
+        sum=fix_mlawb(sum,x[at-14],a[14])
+        sum=fix_mlawb(sum,x[at-15],a[15])
+    }
+    sum
+}
+
 /// Extends one path by a sample in the two best ways.
 @inline(always)
 @overflow(wrap)
@@ -350,9 +375,7 @@ priv fn nsq_path(
     mut p: NsqPath, mut a: NsqSample, mut b: NsqSample, t: NsqFilters, i: u64, slot: u64, x: i32, ltp: i32, long: i32
 ) {
     p.seed = fix_rand(p.seed)
-    let lpc = (t.order >> 1).to_i32()
-    for j in 0..t.order { lpc = fix_mlawb(lpc, p.lpc[15 + i - j], t.lpc[j]) }
-    lpc = lpc << 4
+    let lpc=nsq_lpc_predict(p.lpc,t.lpc,15+i,t.order)<<4
 
     // Warped noise feedback.
     let n = t.shape_order

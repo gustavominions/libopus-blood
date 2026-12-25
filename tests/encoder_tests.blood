@@ -330,3 +330,19 @@ test "rotation carries preserve scalar steps" {
         }
     }
 }
+
+test "unrolled silk prediction matches scalar" {
+    let seed:u32=0x4217a19b
+    let x=[0i32;96]
+    let a=[0i32;16]
+    for order in [10u64,16] {
+        for t in 0..512u64 {
+            for i in 0..x.len() {seed=celt_rand(seed);x[i]=seed.to_i32()}
+            for i in 0..order {seed=celt_rand(seed);a[i]=seed.to_i16().to_i32()}
+            let at=15+t%81
+            let sum=(order>>1).to_i32()
+            for j in 0..order {sum=fix_mlawb(sum,x[at-j],a[j])}
+            assert nsq_lpc_predict(x,a,at,order)==sum
+        }
+    }
+}
