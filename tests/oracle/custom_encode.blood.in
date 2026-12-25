@@ -1,0 +1,46 @@
+namespace opus
+
+@overflow(wrap)
+pub fn main() -> u8 needs { std.sys.Stdio } fails { std.sys.IoError } {
+    for n in [120u64,240,480,960] {
+        for ch in [1u64,2] {
+            for signalling in [false,true] {
+                for vbr in [false,true] {
+                    if OpusCustomMode.new(n,ch) is .Some(m) {
+                        let e = OpusCustomEncoder.new(m)
+                        e.set_signalling(signalling)
+                        e.set_vbr(vbr)
+                        e.set_bitrate(64000*ch.to_i32())
+                        let s: u64 = if signalling { 1 } else { 0 }
+                        let v: u64 = if vbr { 1 } else { 0 }
+                        std.sys.Stdio.write_out(std.bytes.of_str("$n $ch $s $v\n"))?
+                        let seed: u32 = 0x316d9c0f
+                        let pcm = Vec.filled(n*ch,0i16)
+                        let pcm24 = Vec.filled(n*ch,0i32)
+                        let x = Vec.filled(n*ch,0.0f32)
+                        let packet = [0u8; 1276]
+                        for format in 0..3 {
+                            for i in 0..n*ch {
+                                seed ^= seed<<13
+                                seed ^= seed>>17
+                                seed ^= seed<<5
+                                pcm[i] = (((seed&65535).to_i32()-32768)/4).to_i16()
+                                pcm24[i] = pcm[i].to_i32()*256+((seed>>16)&255).to_i32()
+                                x[i] = pcm24[i].to_f32()/8388608.0
+                            }
+                            let result = match format { 0 => e.encode16(pcm,mut packet), 1 => e.encode24(pcm24,mut packet), _ => e.encode(x,mut packet) }
+                            if result is .Some(size) {
+                                let b = std.bytes.Bytes.with_capacity(size*2)
+                                for byte in packet[..size] { b.push_hex(byte.to_u64(),2,.Lower) }
+                                let hex = std.text.from_utf8_lossy(b.view_of())
+                                let range = e.final_range()
+                                std.sys.Stdio.write_out(std.bytes.of_str("$range $hex\n"))?
+                            } else { return 1 }
+                        }
+                    } else { return 2 }
+                }
+            }
+        }
+    }
+    0
+}

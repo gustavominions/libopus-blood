@@ -12,7 +12,7 @@ test "opus multistream maps two mono streams" {
     assert multistream_roundtrip()
 }
 
-test "opus custom celt mode encodes raw frames" {
+test "opus custom celt mode encodes signalled frames" {
     assert custom_roundtrip()
 }
 

@@ -1,6 +1,5 @@
 namespace opus
 
-/// celt mode at 48 khz, with frame sizes from 2.5 to 20 ms.
 @derive(Copy)
 pub struct OpusCustomMode {
     frame_size: u64
@@ -11,52 +10,212 @@ pub struct OpusCustomEncoder {
     mode: OpusCustomMode
     codec: CeltEncoder
     scratch: CeltEncScratch
+    signalling: bool = true
+    coded: u64
+    start: u64 = 0
+    end: u64 = 21
 }
 
 pub struct OpusCustomDecoder {
     mode: OpusCustomMode
     codec: CeltDecoder
     scratch: CeltScratch
+    signalling: bool = true
+    coded: u64
+    start: u64 = 0
+    end: u64 = 21
+    complexity: i32 = 0
+    error: bool = false
 }
+
+priv fn custom_frame(n: u64) -> bool { n == 120 || n == 240 || n == 480 || n == 960 }
 
 pub fn OpusCustomMode.new(frame_size: u64, channels: u64) -> Option<OpusCustomMode> {
-    if channels != 1 && channels != 2 { return .None }
-    match frame_size {
-        120 | 240 | 480 | 960 => .Some(OpusCustomMode { frame_size, channels })
-        _ => .None
-    }
+    OpusCustomMode.new_rate(48000,frame_size,channels)
 }
 
+pub fn OpusCustomMode.new_rate(rate: u64, frame_size: u64, channels: u64) -> Option<OpusCustomMode> {
+    if rate != 48000 || (channels != 1 && channels != 2) || !custom_frame(frame_size) { return .None }
+    .Some(OpusCustomMode { frame_size, channels })
+}
+
+pub fn OpusCustomMode.sample_rate(m: OpusCustomMode) -> u64 { 48000 }
+pub fn OpusCustomMode.frame_size(m: OpusCustomMode) -> u64 { m.frame_size }
+pub fn OpusCustomMode.channels(m: OpusCustomMode) -> u64 { m.channels }
+
 pub fn OpusCustomEncoder.new(mode: OpusCustomMode) -> OpusCustomEncoder {
-    OpusCustomEncoder { mode, codec: CeltEncoder.new(mode.channels), scratch: CeltEncScratch.new() }
+    let codec = CeltEncoder.new(mode.channels)
+    codec.complexity = 5
+    codec.lsb = 24
+    OpusCustomEncoder { mode, codec, scratch: CeltEncScratch.new(), coded: mode.channels }
 }
 
 pub fn OpusCustomDecoder.new(mode: OpusCustomMode) -> OpusCustomDecoder {
-    OpusCustomDecoder { mode, codec: CeltDecoder.new(mode.channels), scratch: CeltScratch {} }
+    OpusCustomDecoder { mode, codec: CeltDecoder.new(mode.channels), scratch: CeltScratch {}, coded: mode.channels }
+}
+
+pub fn OpusCustomEncoder.set_signalling(mut e: OpusCustomEncoder, value: bool) { e.signalling = value }
+pub fn OpusCustomDecoder.set_signalling(mut d: OpusCustomDecoder, value: bool) { d.signalling = value }
+pub fn OpusCustomEncoder.final_range(e: OpusCustomEncoder) -> u32 { e.codec.s.rng }
+pub fn OpusCustomDecoder.final_range(d: OpusCustomDecoder) -> u32 { d.codec.rng }
+pub fn OpusCustomEncoder.reset(mut e: OpusCustomEncoder) { e.codec.reset() }
+pub fn OpusCustomDecoder.reset(mut d: OpusCustomDecoder) { d.codec.reset(); d.error = false }
+pub fn OpusCustomDecoder.lookahead(d: OpusCustomDecoder) -> u64 { 120 }
+pub fn OpusCustomDecoder.pitch(d: OpusCustomDecoder) -> u64 { d.codec.comb.period }
+
+pub fn OpusCustomEncoder.set_bitrate(mut e: OpusCustomEncoder, value: i32) -> bool {
+    if value != -1 && value <= 500 { return false }
+    e.codec.bitrate = fix_min(value,750000*e.mode.channels.to_i32())
+    true
+}
+pub fn OpusCustomEncoder.set_vbr(mut e: OpusCustomEncoder, value: bool) { e.codec.vbr = value }
+pub fn OpusCustomEncoder.set_vbr_constraint(mut e: OpusCustomEncoder, value: bool) { e.codec.constrained = value }
+pub fn OpusCustomEncoder.set_complexity(mut e: OpusCustomEncoder, value: i32) -> bool {
+    if value < 0 || value > 10 { return false }
+    e.codec.complexity = value
+    true
+}
+pub fn OpusCustomDecoder.set_complexity(mut d: OpusCustomDecoder, value: i32) -> bool {
+    if value < 0 || value > 10 { return false }
+    d.complexity = value
+    true
+}
+pub fn OpusCustomDecoder.complexity(d: OpusCustomDecoder) -> i32 { d.complexity }
+pub fn OpusCustomEncoder.set_prediction(mut e: OpusCustomEncoder, value: i32) -> bool {
+    if value < 0 || value > 2 { return false }
+    e.codec.prediction = value
+    true
+}
+pub fn OpusCustomEncoder.set_packet_loss(mut e: OpusCustomEncoder, value: i32) -> bool {
+    if value < 0 || value > 100 { return false }
+    e.codec.loss = value
+    true
+}
+pub fn OpusCustomEncoder.set_lsb_depth(mut e: OpusCustomEncoder, value: i32) -> bool {
+    if value < 8 || value > 24 { return false }
+    e.codec.lsb = value
+    true
+}
+pub fn OpusCustomEncoder.lsb_depth(e: OpusCustomEncoder) -> i32 { e.codec.lsb }
+pub fn OpusCustomEncoder.set_phase_inversion_disabled(mut e: OpusCustomEncoder, value: bool) { e.codec.no_inversion = value }
+pub fn OpusCustomDecoder.set_phase_inversion_disabled(mut d: OpusCustomDecoder, value: bool) { d.codec.no_inversion = value }
+pub fn OpusCustomEncoder.phase_inversion_disabled(e: OpusCustomEncoder) -> bool { e.codec.no_inversion }
+pub fn OpusCustomDecoder.phase_inversion_disabled(d: OpusCustomDecoder) -> bool { d.codec.no_inversion }
+pub fn OpusCustomEncoder.set_channels(mut e: OpusCustomEncoder, value: u64) -> bool {
+    if value == 0 || value > e.mode.channels { return false }
+    e.coded = value
+    true
+}
+pub fn OpusCustomDecoder.set_channels(mut d: OpusCustomDecoder, value: u64) -> bool {
+    if value == 0 || value > 2 { return false }
+    d.coded = value
+    true
+}
+pub fn OpusCustomEncoder.set_bands(mut e: OpusCustomEncoder, start: u64, end: u64) -> bool {
+    if start >= end || end > 21 { return false }
+    e.start = start
+    e.end = end
+    true
+}
+pub fn OpusCustomDecoder.set_bands(mut d: OpusCustomDecoder, start: u64, end: u64) -> bool {
+    if start >= end || end > 21 { return false }
+    d.start = start
+    d.end = end
+    true
+}
+pub fn OpusCustomDecoder.get_and_clear_error(mut d: OpusCustomDecoder) -> bool {
+    let error = d.error
+    d.error = false
+    error
 }
 
 @overflow(wrap)
 pub fn OpusCustomEncoder.encode(mut e: OpusCustomEncoder, pcm: [f32], mut output: [u8]) -> Option<u64> {
-    if pcm.len() != e.mode.frame_size * e.mode.channels || output.len() == 0 { return .None }
-    let limit = if output.len() < 1275 { output.len() } else { 1275 }
+    if pcm.len() % e.mode.channels != 0 { return .None }
+    let n = pcm.len()/e.mode.channels
+    let header: u64 = if e.signalling { 1 } else { 0 }
+    if !custom_frame(n) || output.len() < 2+header { return .None }
+    for v in pcm { if !v.is_finite() { return .None } }
+    if e.signalling {
+        let tmp = (21-e.end)/2
+        let base: u8 = match tmp { 0 => 0xe0, 1 => 0xc0, 2 => 0xa0, 4 => 0x80, _ => return .None }
+        let lm: u8 = match n { 120 => 0, 240 => 1, 480 => 2, _ => 3 }
+        output[0] = base | (lm<<3) | (if e.coded==2 { 4u8 } else { 0u8 })
+        e.end = 21-2*tmp
+    }
+    let limit = std.num.min(output.len()-header,1275)
+    e.codec.signalling = e.signalling
     let range = OpusRangeEnc.new(limit)
-    let bytes = e.codec.frame(mut e.scratch, mut range, pcm, e.mode.frame_size, limit, e.mode.channels, 0, 21)
+    let bytes = e.codec.frame(mut e.scratch, mut range, pcm, n, limit, e.coded, e.start, e.end)
     let encoded = range.output()
-    for i in 0..bytes { output[i] = encoded[i] }
-    .Some(bytes)
+    for i in 0..bytes { output[header+i] = encoded[i] }
+    .Some(bytes+header)
+}
+
+pub fn OpusCustomEncoder.encode16(mut e: OpusCustomEncoder, pcm: [i16], mut output: [u8]) -> Option<u64> {
+    if pcm.len()>1920 { return .None }
+    let x = [0.0f32; 1920]
+    for i in 0..pcm.len() { x[i] = pcm[i].to_f32()/32768.0 }
+    e.encode(x[..pcm.len()],mut output)
+}
+pub fn OpusCustomEncoder.encode24(mut e: OpusCustomEncoder, pcm: [i32], mut output: [u8]) -> Option<u64> {
+    if pcm.len()>1920 { return .None }
+    let x = [0.0f32; 1920]
+    for i in 0..pcm.len() { x[i] = pcm[i].to_f32()/8388608.0 }
+    e.encode(x[..pcm.len()],mut output)
 }
 
 @overflow(wrap)
-pub fn OpusCustomDecoder.decode(mut d: OpusCustomDecoder, packet: [u8], mut pcm: [f32]) -> Option<u64> {
-    let n = d.mode.frame_size
-    if packet.len() == 0 || pcm.len() < n * d.mode.channels { return .None }
-    let range = OpusRange.new(packet)
+priv fn custom_decode(mut d: OpusCustomDecoder, packet: [u8], mut pcm: [f32], requested: u64) -> Option<u64> {
+    let n = requested
+    let offset: u64 = 0
+    let bytes = packet.len()
+    if d.signalling && bytes != 0 {
+        let p = opus_parse_packet(packet)?
+        if p.mode != .Celt || p.count != 1 { return .None }
+        n = p.frame
+        if n > requested || pcm.len() < n*d.mode.channels { return .None }
+        offset = p.offset
+        bytes = p.size[0].to_u64()
+        d.end = p.end_band
+        d.coded = p.channels
+    }
+    if !custom_frame(n) || bytes>1275 || pcm.len()<n*d.mode.channels || d.start>=d.end { return .None }
+    let range = OpusRange.new(packet[offset..offset+bytes])
     let left = [0.0f32; 960]
     let right = [0.0f32; 960]
-    if !d.codec.frame(mut d.scratch, mut range, packet.len(), mut left[..n], mut right[..n], n, d.mode.channels, 0, 21) { return .None }
-    for i in 0..n {
-        pcm[i * d.mode.channels] = left[i]
-        if d.mode.channels == 2 { pcm[2 * i + 1] = right[i] }
+    if !d.codec.frame(mut d.scratch, mut range, bytes, mut left[..n], mut right[..n], n, d.coded, d.start, d.end) {
+        d.error = true
+        return .None
     }
+    for i in 0..n {
+        pcm[i*d.mode.channels] = left[i]
+        if d.mode.channels==2 { pcm[2*i+1] = right[i] }
+    }
+    .Some(n)
+}
+
+pub fn OpusCustomDecoder.decode(mut d: OpusCustomDecoder, packet: [u8], mut pcm: [f32]) -> Option<u64> {
+    let n = if d.signalling && packet.len()!=0 { std.num.min(pcm.len()/d.mode.channels,960) } else { d.mode.frame_size }
+    custom_decode(mut d, packet, mut pcm, n)
+}
+
+pub fn OpusCustomDecoder.decode_frame(mut d: OpusCustomDecoder, packet: [u8], samples: u64, mut pcm: [f32]) -> Option<u64> {
+    custom_decode(mut d, packet, mut pcm, samples)
+}
+
+pub fn OpusCustomDecoder.conceal(mut d: OpusCustomDecoder, samples: u64, mut pcm: [f32]) -> Option<u64> {
+    custom_decode(mut d, [], mut pcm, samples)
+}
+pub fn OpusCustomDecoder.decode16(mut d: OpusCustomDecoder, packet: [u8], mut pcm: [i16]) -> Option<u64> {
+    let x = [0.0f32; 1920]
+    let n = d.decode(packet,mut x[..std.num.min(1920,pcm.len())])?
+    for i in 0..n*d.mode.channels { pcm[i] = opus_to_i16(x[i]).to_i16() }
+    .Some(n)
+}
+pub fn OpusCustomDecoder.decode24(mut d: OpusCustomDecoder, packet: [u8], mut pcm: [i32]) -> Option<u64> {
+    let x = [0.0f32; 1920]
+    let n = d.decode(packet,mut x[..std.num.min(1920,pcm.len())])?
+    for i in 0..n*d.mode.channels { pcm[i] = opus_to_i24(x[i]) }
     .Some(n)
 }

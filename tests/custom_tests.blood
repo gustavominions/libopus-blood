@@ -1,0 +1,44 @@
+namespace opus
+
+test "custom controls and variable frames" {
+    assert OpusCustomMode.new_rate(44100,480,1) is .None
+    assert OpusCustomMode.new(100,1) is .None
+    assert OpusCustomMode.new(480,3) is .None
+    if OpusCustomMode.new(960,2) is .Some(m) {
+        assert m.sample_rate()==48000
+        let e = OpusCustomEncoder.new(m)
+        let d = OpusCustomDecoder.new(m)
+        assert d.lookahead()==120
+        assert !e.set_bitrate(500)
+        assert !e.set_complexity(11)
+        assert !e.set_lsb_depth(25)
+        assert !e.set_packet_loss(-1)
+        assert !e.set_prediction(3)
+        assert !e.set_channels(3)
+        assert e.set_bitrate(128000)
+        assert e.set_channels(1)
+        assert e.set_lsb_depth(16)
+        e.set_phase_inversion_disabled(true)
+        assert d.set_complexity(7)
+        let pcm = [0i16; 1920]
+        let out = [0i16; 1920]
+        let packet = [0u8; 1276]
+        for n in [120u64,240,480,960] {
+            for i in 0..n*2 { pcm[i] = ((i*26729%16384).to_i32()-8192).to_i16() }
+            if e.encode16(pcm[..n*2],mut packet) is .Some(size) {
+                assert (packet[0]&0x84)==0x80
+                if d.decode16(packet[..size],mut out) is .Some(got) { assert got==n } else { assert false }
+                assert e.final_range()==d.final_range()
+            } else { assert false }
+        }
+        assert d.decode16([0u8,0,0],mut out) is .None
+        assert e.encode16(pcm,mut packet[..1]) is .None
+        e.reset()
+        d.reset()
+        assert e.final_range()==0
+        assert d.final_range()==0
+        assert e.lsb_depth()==16
+        assert e.phase_inversion_disabled()
+        assert d.complexity()==7
+    } else { assert false }
+}

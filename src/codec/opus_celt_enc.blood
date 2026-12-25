@@ -20,6 +20,7 @@ pub struct CeltEncoder {
     lsb: i32 = 16
     no_inversion: bool = false
     lfe: bool = false
+    signalling: bool = false
     has_mask: bool = false
     mask: [f32; 42] = [0.0; 42]
     /// 0: every frame on its own, 1: no prefilter, 2: everything.
@@ -364,12 +365,12 @@ pub fn CeltEncoder.frame(
     let rate: i32 = 0
     let effective: i32 = 0
     if s.vbr && s.bitrate != CELT_NO_LIMIT {
-        rate = (s.bitrate * n.to_i32() + 3000) / 6000
+        rate = (s.bitrate * n.to_i32() + 3000) / 6000 - if s.signalling { 64 } else { 0 }
         effective = rate >> 6
     } else {
         if s.bitrate != CELT_NO_LIMIT {
             let bits = s.bitrate * n.to_i32() + if tell0 > 1 { tell0 * 48000 } else { 0 }
-            bytes = fix_max(2, fix_min(bytes, (bits + 192000) / 384000))
+            bytes = fix_max(2, fix_min(bytes, (bits + 192000) / 384000 - if s.signalling { 1 } else { 0 }))
             r.shrink(bytes.to_u64())
         }
         effective = bytes - filled
