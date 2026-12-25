@@ -170,7 +170,7 @@ priv fn celt_mode_new(rate: u64, frame: u64) -> Option<CeltMode> {
     let window=Vec.with_capacity<f32>(overlap)
     for i in 0..overlap {
         let s=std.f64.sin(1.5707963267948966*(i.to_f64()+0.5)/overlap.to_f64())
-        window.push(std.f64.sin(1.5707963267948966*s*s).to_f32())
+        window.push(if rate==48000&&short==120&&lm==3 {CELT_WINDOW120[i]} else {std.f64.sin(1.5707963267948966*s*s).to_f32()})
     }
     let preemph:[f32; 4]=if rate<12000 { [0.3500061035,-0.1799926758,0.2719968125,3.6765136719] }
         else if rate<24000 { [0.6000061035,-0.1799926758,0.4424998650,2.2598876953] }
@@ -216,7 +216,7 @@ priv fn celt_mode_new_qext(rate:u64,frame:u64) -> Option<CeltMode> {
     m.window=Vec.with_capacity<f32>(m.overlap)
     for i in 0..m.overlap {
         let q=std.f64.sin(1.5707963267948966*(i.to_f64()+0.5)/m.overlap.to_f64())
-        m.window.push(std.f64.sin(1.5707963267948966*q*q).to_f32())
+        m.window.push(if m.short==240&&m.max_lm==3 {CELT_NATIVE_WINDOW240[i]} else {std.f64.sin(1.5707963267948966*q*q).to_f32()})
     }
     m.preemph=[0.92300415,0.22000122,1.5128347,0.66101074]
     .Some(m)

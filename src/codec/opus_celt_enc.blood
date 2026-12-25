@@ -84,45 +84,46 @@ pub fn CeltEncoder.reset(mut s: CeltEncoder) {
 /// Forward MDCT: `half + 120` samples of `x` to `half` coefficients written to `out` from `first` with step `stride`.
 @overflow(wrap)
 priv fn celt_mdct(mut f: CeltFft, x: [f32], half: u64, mut out: [f32], first: u64, stride: u64) {
-    let n = half / 2
-    let trig = 1920 - 2 * half
-    let t0 = CELT_MDCT_TWIDDLES960[trig..trig + n]
-    let t1 = CELT_MDCT_TWIDDLES960[trig + n..trig + 2 * n]
-    let scale = 1.0 / n.to_f32()
-    for i in 0..n {
-        let p = 60 + 2 * i
-        let q = half + 59 - 2 * i
-        let re = x[q]
-        let im = x[p]
-        if i < 30 {
-            let w1 = CELT_WINDOW120[60 + 2 * i]
-            let w2 = CELT_WINDOW120[59 - 2 * i]
-            re = w2 * x[p + half] + w1 * re
-            im = w1 * im - w2 * x[q - half]
-        } else if i >= n - 30 {
-            let k = 2 * (i + 30 - n)
-            let w1 = CELT_WINDOW120[k]
-            let w2 = CELT_WINDOW120[119 - k]
-            re = w2 * re - w1 * x[p - half]
-            im = w2 * im + w1 * x[q + half]
-        }
-        f.re[i] = scale * (re * t0[i] - im * t1[i])
-        f.im[i] = scale * (im * t0[i] + re * t1[i])
-    }
-    if fft_run(mut f, n) {
-        celt_mdct_unfold(f.re2, f.im2, t0, t1, mut out, first, stride, half)
-    } else {
-        celt_mdct_unfold(f.re, f.im, t0, t1, mut out, first, stride, half)
-    }
+    celt_mdct_mode(mut f,x,half,mut out,first,stride,false)
 }
 
-@inline
 @overflow(wrap)
-priv fn celt_mdct_unfold(re: [f32], im: [f32], t0: [f32], t1: [f32], mut out: [f32], first: u64, stride: u64, half: u64) {
-    let last = first + stride * (half - 1)
-    for i in 0..t0.len() {
-        out[first + 2 * stride * i] = im[i] * t1[i] - re[i] * t0[i]
-        out[last - 2 * stride * i] = re[i] * t1[i] + im[i] * t0[i]
+priv fn celt_mdct_mode(mut f:CeltFft,x:[f32],half:u64,mut out:[f32],first:u64,stride:u64,qext:bool) {
+    let n=half/2
+    let trig=1920-2*half
+    let t=CELT_NATIVE_MDCT960[trig..trig+half]
+    let scale=1.0/n.to_f32()
+    for i in 0..n {
+        let p=60+2*i
+        let q=half+59-2*i
+        let re=x[q]
+        let im=x[p]
+        if i<30 {
+            let w1=CELT_WINDOW120[60+2*i]
+            let w2=CELT_WINDOW120[59-2*i]
+            re=x[p+half]*w2+re*w1
+            im=im*w1-x[q-half]*w2
+        } else if i>=n-30 {
+            let j=2*(i+30-n)
+            let w1=CELT_WINDOW120[j]
+            let w2=CELT_WINDOW120[119-j]
+            re=-(x[p-half]*w1)+re*w2
+            im=im*w2+x[q+half]*w1
+        }
+        let r=re*t[2*i+1]-im*t[2*i]
+        let v=im*t[2*i+1]+re*t[2*i]
+        if !qext {r*=scale;v*=scale}
+        f.re[i]=r
+        f.im[i]=v
+    }
+    celt_float_fft_standard(mut f,n)
+    let last=first+stride*(half-1)
+    for i in 0..n {
+        let t0=t[2*i]
+        let t1=t[2*i+1]
+        if qext {t0*=scale;t1*=scale}
+        out[first+2*stride*i]=f.im2[i]*t0-f.re2[i]*t1
+        out[last-2*stride*i]=f.re2[i]*t0+f.im2[i]*t1
     }
 }
 
@@ -132,7 +133,7 @@ priv fn enc_spectrum(s: CeltEncoder, mut k: CeltEncScratch, short: bool, coded: 
     let blocks = if short { 1u64 << lm } else { 1 }
     let half = n / blocks
     for c in 0..s.chans {
-        for b in 0..blocks { celt_mdct(mut k.fft, k.x[c * ENC_IN + b * half..], half, mut k.freq, c * n + b, blocks) }
+        for b in 0..blocks { celt_mdct_mode(mut k.fft,k.x[c*ENC_IN+b*half..],half,mut k.freq,c*n+b,blocks,s.qext) }
     }
     if s.chans == 2 && coded == 1 { for i in 0..n { k.freq[i] = 0.5 * k.freq[i] + 0.5 * k.freq[n + i] } }
     if s.upsample == 1 { return }

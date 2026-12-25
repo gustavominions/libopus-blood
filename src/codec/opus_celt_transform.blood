@@ -2,82 +2,92 @@
 namespace opus
 
 priv struct CeltTransform {
-    size: u64 = 0
-    re: [f32; 1024] = [0.0; 1024]
-    im: [f32; 1024] = [0.0; 1024]
-    re2: [f32; 1024] = [0.0; 1024]
-    im2: [f32; 1024] = [0.0; 1024]
-    wr: [f32; 1024] = [0.0; 1024]
-    wi: [f32; 1024] = [0.0; 1024]
-    cos: [f32; 1024] = [0.0; 1024]
-    sin: [f32; 1024] = [0.0; 1024]
+    size:u64=0
+    base:u64=0
+    profile:u64=0
+    levels:u64=0
+    factors:[u64;20]=[0;20]
+    reverse:[u64;1024]=[0;1024]
+    twiddle:[f32;2048]=[0.0;2048]
+    rotation:[f32;2048]=[0.0;2048]
+    data:[CeltFloatComplex;1024]=[CeltFloatComplex {};1024]
 }
 
 @overflow(wrap)
-priv fn celt_transform_prepare(mut k: CeltTransform, n: u64) {
-    if k.size==n { return }
-    k.size=n
-    for i in 0..n {
-        let phase = -6.283185307179586*i.to_f64()/n.to_f64()
-        k.wr[i]=std.f64.cos(phase).to_f32()
-        k.wi[i]=std.f64.sin(phase).to_f32()
-        let theta=1.5707963267948966*(i.to_f64()+0.125)/n.to_f64()
-        k.cos[i]=std.f64.cos(theta).to_f32()
-        k.sin[i]=std.f64.sin(theta).to_f32()
-    }
-}
-
-// Mixed radix Stockham pass, with the radix restricted to the factors CELT accepts.
-@overflow(wrap)
-priv fn celt_transform_pass(re: [f32], im: [f32], mut yr: [f32], mut yi: [f32], wr: [f32], wi: [f32], n: u64, s: u64, radix: u64) {
-    let m=n/(s*radix)
-    let q=s*m
-    for g in 0..m {
-        for j in 0..s {
-            for r in 0..radix {
-                let ar:f32=0.0
-                let ai:f32=0.0
-                for p in 0..radix {
-                    let at=s*g+j+p*q
-                    let w=(p*r*(n/radix))%n
-                    ar+=re[at]*wr[w]-im[at]*wi[w]
-                    ai+=re[at]*wi[w]+im[at]*wr[w]
-                }
-                let w=(r*g*s)%n
-                let to=radix*s*g+r*s+j
-                yr[to]=ar*wr[w]-ai*wi[w]
-                yi[to]=ar*wi[w]+ai*wr[w]
+priv fn celt_transform_prepare(mut k:CeltTransform,mode:CeltMode,lm:u64) {
+    let n=(mode.short<<lm)/2
+    let base=(mode.short<<mode.max_lm)/2
+    let profile:u64=if mode.rate==48000&&mode.short==120&&base==480 {1}
+        else if mode.rate==96000&&mode.short==240&&base==960&&mode.qext {2}
+        else {0}
+    if k.size==n&&k.base==base&&k.profile==profile {return}
+    if k.base!=base||k.profile!=profile {
+        if profile==1 {opus_copy(mut k.twiddle[..2*base],CELT_NATIVE_FFT480)}
+        else if profile==2 {opus_copy(mut k.twiddle[..2*base],CELT_NATIVE_FFT960)}
+        else {
+            let step=-6.2831853071795864769/base.to_f64()
+            for i in 0..base {
+                let phase=step*i.to_f64()
+                k.twiddle[2*i]=std.f64.cos(phase).to_f32()
+                k.twiddle[2*i+1]=std.f64.sin(phase).to_f32()
             }
         }
     }
+    k.size=n
+    k.base=base
+    k.profile=profile
+    let offset=4*(base-n)
+    if profile==1 {opus_copy(mut k.rotation[..2*n],CELT_NATIVE_MDCT960[offset..offset+2*n])}
+    else if profile==2 {opus_copy(mut k.rotation[..2*n],CELT_NATIVE_MDCT1920[offset..offset+2*n])}
+    else {
+        for i in 0..n {
+            let phase=6.283185307179586*(i.to_f64()+0.125)/(4*n).to_f64()
+            k.rotation[2*i]=-std.f64.sin(phase).to_f32()
+            k.rotation[2*i+1]=std.f64.cos(phase).to_f32()
+        }
+    }
+    let value=n
+    let p:u64=4
+    k.levels=0
+    loop {
+        while value%p!=0 {
+            p=match p {4=>2,2=>3,_=>p+2}
+            if p*p>value {p=value}
+        }
+        value/=p
+        k.factors[2*k.levels]=p
+        if p==2&&k.levels>1 {k.factors[2*k.levels]=4;k.factors[2]=2}
+        k.levels+=1
+        if value<=1 {break}
+    }
+    for i in 0..k.levels/2 {
+        let a=2*i
+        let b=2*(k.levels-1-i)
+        let tmp=k.factors[a]
+        k.factors[a]=k.factors[b]
+        k.factors[b]=tmp
+    }
+    value=n
+    for i in 0..k.levels {value/=k.factors[2*i];k.factors[2*i+1]=value}
+    for i in 0..n {
+        let v=i
+        let index:u64=0
+        for j in 0..k.levels {
+            index+=(v%k.factors[2*j])*k.factors[2*j+1]
+            v/=k.factors[2*j]
+        }
+        k.reverse[i]=index
+    }
 }
 
 @overflow(wrap)
-priv fn celt_transform_fft(mut k: CeltTransform, n: u64) {
-    let s:u64=1
-    let alt=false
-    while s<n {
-        let left=n/s
-        let p:u64=if left%4==0 { 4 } else if left%2==0 { 2 } else if left%3==0 { 3 } else { 5 }
-        if alt { celt_transform_pass(k.re2,k.im2,mut k.re,mut k.im,k.wr,k.wi,n,s,p) }
-        else { celt_transform_pass(k.re,k.im,mut k.re2,mut k.im2,k.wr,k.wi,n,s,p) }
-        alt=!alt
-        s*=p
-    }
-    if alt {
-        opus_copy(mut k.re[..n],k.re2[..n])
-        opus_copy(mut k.im[..n],k.im2[..n])
-    }
-}
-
-@overflow(wrap)
-priv fn celt_transform_forward(mode: CeltMode, mut k: CeltTransform, x: [f32], lm: u64, mut out: [f32]) -> bool {
-    if lm>mode.max_lm { return false }
+priv fn celt_transform_forward(mode:CeltMode,mut k:CeltTransform,x:[f32],lm:u64,mut out:[f32]) -> bool {
+    if lm>mode.max_lm {return false}
     let half=mode.short<<lm
     let n=half/2
     let ov=mode.overlap
-    if x.len()<half+ov || out.len()<half { return false }
-    celt_transform_prepare(mut k,n)
+    if x.len()<half+ov||out.len()<half {return false}
+    celt_transform_prepare(mut k,mode,lm)
     let scale=1.0/n.to_f32()
     for i in 0..n {
         let p=ov/2+2*i
@@ -87,44 +97,54 @@ priv fn celt_transform_forward(mode: CeltMode, mut k: CeltTransform, x: [f32], l
         if i<ov/4 {
             let w1=mode.window[ov/2+2*i]
             let w2=mode.window[ov/2-1-2*i]
-            re=w2*x[p+half]+w1*re
-            im=w1*im-w2*x[q-half]
+            re=x[p+half]*w2+re*w1
+            im=im*w1-x[q-half]*w2
         } else if i>=n-ov/4 {
-            let at=2*(i+ov/4-n)
-            let w1=mode.window[at]
-            let w2=mode.window[ov-1-at]
-            re=w2*re-w1*x[p-half]
-            im=w2*im+w1*x[q+half]
+            let a=2*(i+ov/4-n)
+            let w1=mode.window[a]
+            let w2=mode.window[ov-1-a]
+            re=-(x[p-half]*w1)+re*w2
+            im=im*w2+x[q+half]*w1
         }
-        k.re[i]=scale*(re*k.cos[i]+im*k.sin[i])
-        k.im[i]=scale*(im*k.cos[i]-re*k.sin[i])
+        let t0=k.rotation[2*i]
+        let t1=k.rotation[2*i+1]
+        let r=re*t1-im*t0
+        let v=im*t1+re*t0
+        if !mode.qext {r*=scale;v*=scale}
+        k.data[k.reverse[i]]=CeltFloatComplex {r,i:v}
     }
-    celt_transform_fft(mut k,n)
+    celt_float_fft_impl(mut k.data,n,k.twiddle[..2*k.base],k.factors[..2*k.levels])
     for i in 0..n {
-        out[2*i]=-k.im[i]*k.sin[i]-k.re[i]*k.cos[i]
-        out[half-1-2*i]=-k.re[i]*k.sin[i]+k.im[i]*k.cos[i]
+        let t0=k.rotation[2*i]
+        let t1=k.rotation[2*i+1]
+        if mode.qext {t0*=scale;t1*=scale}
+        out[2*i]=k.data[i].i*t0-k.data[i].r*t1
+        out[half-1-2*i]=k.data[i].r*t0+k.data[i].i*t1
     }
     true
 }
 
 @overflow(wrap)
-priv fn celt_transform_backward(mode: CeltMode, mut k: CeltTransform, x: [f32], lm: u64, mut out: [f32]) -> bool {
-    if lm>mode.max_lm { return false }
+priv fn celt_transform_backward(mode:CeltMode,mut k:CeltTransform,x:[f32],lm:u64,mut out:[f32]) -> bool {
+    if lm>mode.max_lm {return false}
     let half=mode.short<<lm
     let n=half/2
     let ov=mode.overlap
-    if x.len()<half || out.len()<half+ov/2 { return false }
-    celt_transform_prepare(mut k,n)
+    if x.len()<half||out.len()<half+ov/2 {return false}
+    celt_transform_prepare(mut k,mode,lm)
     for i in 0..n {
         let a=x[2*i]
         let b=x[half-1-2*i]
-        k.re[i]=a*k.cos[i]+b*k.sin[i]
-        k.im[i]=b*k.cos[i]-a*k.sin[i]
+        let t0=k.rotation[2*i]
+        let t1=k.rotation[2*i+1]
+        k.data[k.reverse[i]]=CeltFloatComplex {r:a*t1-b*t0,i:b*t1+a*t0}
     }
-    celt_transform_fft(mut k,n)
+    celt_float_fft_impl(mut k.data,n,k.twiddle[..2*k.base],k.factors[..2*k.levels])
     for i in 0..n {
-        out[ov/2+2*i]=k.im[i]*k.cos[i]-k.re[i]*k.sin[i]
-        out[ov/2+half-1-2*i]=-k.im[i]*k.sin[i]-k.re[i]*k.cos[i]
+        let t0=k.rotation[2*i]
+        let t1=k.rotation[2*i+1]
+        out[ov/2+2*i]=k.data[i].i*t1+k.data[i].r*t0
+        out[ov/2+half-1-2*i]=k.data[i].i*t0-k.data[i].r*t1
     }
     for i in 0..ov/2 {
         let j=ov-1-i

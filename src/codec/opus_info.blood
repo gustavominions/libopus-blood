@@ -141,11 +141,11 @@ priv fn info_step(mut s: InfoState, mut k: InfoScratch, pcm: [f32], chans: u64, 
         s.ring[slot] = s.ring[(slot + INFO_RING - 1) % INFO_RING]
         return
     }
-    let _ = fft_run(mut k.fft, 480)
     for i in 0..480u64 {
-        k.fft.re2[i] = k.fft.re2[i] * (1.0 / 480.0)
-        k.fft.im2[i] = k.fft.im2[i] * (1.0 / 480.0)
+        k.fft.re[i]*=1.0/480.0
+        k.fft.im[i]*=1.0/480.0
     }
+    celt_float_fft_standard(mut k.fft,480)
     s.ring[slot] = info_measure(mut s, mut k, hp, rate)
 }
 
