@@ -16,6 +16,7 @@ priv struct CeltBandView {
     layout:u64=1024
     // the native 48k decoder reuses its last audible band as folding scratch.
     scratch_at:u64=0xffff_ffff
+    scratch_until:u64=2
     bands: [i16]
     logn: [i16]
     cache_index: [i16]
@@ -698,7 +699,7 @@ priv fn celt_band_ext(mode: CeltBandView,
     let fill = fill0
     let low = low0
     if low != CELT_NONE && (join > 0 || ((per & 1) == 0 && tf < 0) || blocks0 > 1) {
-        let copy=if c.band<2&&mode.scratch_at!=CELT_NONE {mode.scratch_at} else {4*mode.layout}
+        let copy=if c.band<mode.scratch_until&&mode.scratch_at!=CELT_NONE {mode.scratch_at} else {4*mode.layout}
         w.copy_within(copy,low,n)
         low=copy
     }

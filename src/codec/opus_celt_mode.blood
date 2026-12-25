@@ -4,6 +4,7 @@
 namespace opus
 
 priv struct CeltMode {
+    qext:bool=false
     rate: u64
     max_lm: u64
     short: u64
@@ -202,16 +203,25 @@ priv fn celt_mode_new(rate: u64, frame: u64) -> Option<CeltMode> {
 
 @overflow(wrap)
 priv fn celt_mode_new_qext(rate:u64,frame:u64) -> Option<CeltMode> {
-    if rate!=96000||!(frame==240||frame==480||frame==960||frame==1920) {return celt_mode_new(rate,frame)}
-    let m=celt_mode_new(48000,960)?
+    if rate!=96000||!(frame==180||frame==240||frame==360||frame==480||frame==720||frame==960||frame==1440||frame==1920) {
+        let m=celt_mode_new(rate,frame)?
+        m.qext=true
+        return .Some(m)
+    }
+    let m=celt_mode_new(48000,if frame==240||frame==480||frame==960||frame==1920 {960} else {frame/2})?
     m.rate=96000
-    m.short=240
-    m.overlap=240
-    m.window=Vec.with_capacity<f32>(240)
-    for i in 0..240u64 {
-        let q=std.f64.sin(1.5707963267948966*(i.to_f64()+0.5)/240.0)
+    m.qext=true
+    m.short*=2
+    m.overlap=m.short&~3u64
+    m.window=Vec.with_capacity<f32>(m.overlap)
+    for i in 0..m.overlap {
+        let q=std.f64.sin(1.5707963267948966*(i.to_f64()+0.5)/m.overlap.to_f64())
         m.window.push(std.f64.sin(1.5707963267948966*q*q).to_f32())
     }
     m.preemph=[0.92300415,0.22000122,1.5128347,0.66101074]
     .Some(m)
 }
+
+priv fn celt_mode_qscale(m:CeltMode) -> u64 {if m.qext&&m.rate==96000&&(m.short==180||m.short==240) {2} else {1}}
+priv fn celt_mode_history(m:CeltMode) -> u64 {2048*celt_mode_qscale(m)}
+priv fn celt_mode_layout(m:CeltMode) -> u64 {if m.qext {2048} else {1024}}

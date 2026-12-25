@@ -22,21 +22,22 @@ priv struct CeltDynamicDecoder {
     comb_old: CeltComb = CeltComb {}
     preemph: [f32;2] = [0.0;2]
     energy: [f32;50] = [0.0;50]
+    qext_energy:[f32;28]=[0.0;28]
     log1: [f32;50] = [-28.0;50]
     log2: [f32;50] = [-28.0;50]
     floor: [f32;50] = [0.0;50]
 }
 
 priv struct CeltDynamicScratch {
-    w: [f32;4512] = [0.0;4512]
+    w: [f32;8608] = [0.0;8608]
     pitch: [f32;1024] = [0.0;1024]
     synthesis: CeltSynthesisScratch = CeltSynthesisScratch {}
-    left: [f32;1536] = [0.0;1536]
-    right: [f32;1536] = [0.0;1536]
+    left: [f32;2160] = [0.0;2160]
+    right: [f32;2160] = [0.0;2160]
 }
 
 priv fn celt_dynamic_decoder_new(mode: CeltMode,chans: u64) -> CeltDynamicDecoder {
-    CeltDynamicDecoder { chans, no_inversion:chans==1, coded:chans, end:mode.effective, mem:Vec.filled(chans*(CELT_HISTORY+mode.overlap),0.0f32) }
+    CeltDynamicDecoder { chans, no_inversion:chans==1, coded:chans, end:mode.effective, mem:Vec.filled(chans*(celt_mode_history(mode)+mode.overlap),0.0f32) }
 }
 
 priv fn celt_dynamic_reset(mut s: CeltDynamicDecoder) {
@@ -52,6 +53,7 @@ priv fn celt_dynamic_reset(mut s: CeltDynamicDecoder) {
     s.preemph=[0.0;2]
     s.lpc=[0.0;48]
     s.energy=[0.0;50]
+    s.qext_energy=[0.0;28]
     s.log1=[-28.0;50]
     s.log2=[-28.0;50]
     s.floor=[0.0;50]
@@ -98,8 +100,36 @@ priv fn celt_comb_qext96(mut x:[f32],at:u64,n:u64,a:CeltComb,b:CeltComb,window:[
     if b.gain!=0.0 {for i in fade..n {x[at+i]+=celt_comb_qext_tap(x,at+i,b)}}
 }
 
+priv fn celt_comb_dynamic(mut x:[f32],at:u64,n:u64,a:CeltComb,b:CeltComb,mode:CeltMode) {
+    if celt_mode_qscale(mode)==2 {celt_comb_qext96(mut x,at,n,a,b,mode.window)}
+    else {celt_comb_mode(mut x,at,n,a,b,mode.window)}
+}
+
 @overflow(wrap)
 priv fn celt_dynamic_packet(mut s: CeltDynamicDecoder,mode: CeltMode,mut k: CeltDynamicScratch,packet: [u8],requested: u64,mut out0: [f32],mut out1: [f32]) -> Option<u64> {
+    if mode.qext&&s.signalling&&!packet.is_empty() {
+        let p=opus_parse_packet(packet)?
+        if p.mode!=.Celt||p.count!=1 {return .None}
+        let n=mode.short<<((packet[0]>>3)&3).to_u64()
+        if n>requested||n>(mode.short<<mode.max_lm) {return .None}
+        let top=(packet[0]>>5).to_u64()
+        let b=match top {4=>4u64,5=>2,6=>1,_=>0}
+        s.end=if 2*b>=mode.effective {1} else {mode.effective-2*b}
+        s.coded=p.channels
+        let padding=packet[p.consumed-p.padding..p.consumed]
+        let off:u64=0
+        let len:u64=0
+        if opus.packet.ExtensionIterator.new(padding.len(),1) is .Some(it) {
+            if it.find(padding,124) is .Some(ext) {if ext.len<=12000 {off=ext.offset;len=ext.len}}
+        }
+        let r=OpusRange.new(packet[p.offset..p.offset+p.size[0].to_u64()])
+        if !celt_dynamic_decode_ext(mut s,mode,mut k,mut r,p.size[0].to_u64(),mut out0,mut out1,n,s.coded,s.start,s.end,padding[off..off+len]) {
+            s.error=true
+            return .None
+        }
+        if r.error {s.error=true}
+        return .Some(n)
+    }
     let n=requested
     let offset:u64=0
     let bytes=packet.len()
@@ -162,6 +192,12 @@ priv fn celt_dynamic_decode(
     start: u64,
     end: u64,
 ) -> bool {
+    celt_dynamic_decode_ext(mut s,mode,mut k,mut r,bytes,mut out0,mut out1,n,chans,start,end,[])
+}
+
+@overflow(wrap)
+priv fn celt_dynamic_decode_ext(mut s:CeltDynamicDecoder,mode:CeltMode,mut k:CeltDynamicScratch,mut r:OpusRange,
+    bytes:u64,mut out0:[f32],mut out1:[f32],n:u64,chans:u64,start:u64,end:u64,payload:[u8]) -> bool {
     let lm:u64=0
     while lm<=mode.max_lm && (mode.short<<lm)!=n { lm+=1 }
     let stride=mode.bands.len()-1
@@ -238,20 +274,73 @@ priv fn celt_dynamic_decode(
     celt_fine_energy_mode(mut r, mut s.energy, start, end, a.fine, chans,stride)
 
     let band = CeltBand { intensity: a.intensity, spread, seed: s.rng, no_inversion: s.no_inversion }
-    let view=CeltBandView { bands:mode.bands, logn:mode.logn, cache_index:mode.cache_index, cache_bits:mode.cache_bits }
-    let masks = celt_all_bands_mode(view,mut band, mut r, mut k.w, start, end, chans, a, tf, transient, (total << 3) - anti, lm)
-    let refill = anti > 0 && r.bits(1) != 0
-    celt_final_energy_mode(mut r, mut s.energy, start, end, a, total - r.tell(), chans,stride)
+    let layout=celt_mode_layout(mode)
+    let view=CeltBandView {bands:mode.bands,logn:mode.logn,cache_index:mode.cache_index,cache_bits:mode.cache_bits,layout}
+    let q=QextBandDec {r:OpusRange.new(payload),enabled:mode.qext,total:(payload.len()*64).to_i32()}
+    let has_payload=mode.qext&&!payload.is_empty()
+    let high_end:u64=0
+    let masks=[0u8;50]
+    if has_payload {
+        let intensity:u64=0
+        let dual=false
+        let supported=mode.short*48000==90*mode.rate||mode.short*48000==120*mode.rate
+        let hb=if mode.short*48000==90*mode.rate {QEXT_BANDS_180} else {QEXT_BANDS_240}
+        let hl=if mode.short*48000==90*mode.rate {QEXT_LOGN_180} else {QEXT_LOGN_240}
+        if end==stride&&supported {
+            high_end=if q.r.bit_logp(1) {14} else {2}
+            if chans==2 {
+                intensity=q.r.uint((high_end+1).to_u32()).to_u64()
+                if intensity!=0 {dual=q.r.bit_logp(1)}
+            }
+            let intra=q.r.tell()+3<=(payload.len()*8).to_i32()&&q.r.bit_logp(3)
+            celt_coarse_energy_mode(mut q.r,mut s.qext_energy,0,high_end,intra,chans,lm,14)
+        }
+        let extra=qext_decode_allocation(mode,QextRateSpec {start,end,high:high_end,chans,lm,total:q.total-q.r.tell_frac()-1},mut q.r)
+        qext_fine_decode(mut q.r,mut s.energy,start,end,stride,chans,extra.fine[..stride],a.fine)
+        masks=celt_all_bands_mode_ext(view,mut band,mut r,mut k.w,start,end,chans,a,tf,transient,(total<<3)-anti,lm,mut q,extra.pulses[..stride],cap)
+        if high_end!=0 {
+            let scratch_at=if celt_mode_qscale(mode)==1&&high_end>2 {hb[1].to_u64()<<lm} else {CELT_NONE}
+            let hv=if mode.short*48000==90*mode.rate {
+                CeltBandView {bands:hb,logn:hl,cache_index:QEXT180_CACHE_INDEX,cache_bits:QEXT180_CACHE_BITS,layout,scratch_at}
+            } else {CeltBandView {bands:hb,logn:hl,cache_index:QEXT_CACHE_INDEX50,cache_bits:QEXT_CACHE_BITS50,layout,scratch_at}}
+            let alloc=CeltAlloc {coded:high_end,intensity,dual,balance:q.total-q.r.tell_frac()}
+            for i in 0..high_end {
+                alloc.pulses[i]=extra.pulses[stride+i]
+                alloc.balance-=extra.pulses[stride+i]+chans.to_i32()*extra.fine[stride+i]*8
+            }
+            qext_fine_decode(mut q.r,mut s.qext_energy,0,high_end,14,chans,extra.fine[stride..],[])
+            let dummy=QextBandDec {r:OpusRange.new([]),enabled:true,highband:true}
+            band.intensity=intensity
+            if mode.short==180&&celt_mode_qscale(mode)==2&&chans==2 {
+                // the 90-sample mode's folding scratch can cross into the right spectrum.
+                let contiguous=[0.0f32;8608]
+                for c in 0..chans {opus_copy(mut contiguous[c*n..(c+1)*n],k.w[c*layout..c*layout+n])}
+                hv.layout=n
+                hv.scratch_at=hb[13].to_u64()<<lm
+                hv.scratch_until=high_end-1
+                let _=celt_all_bands_mode_ext(hv,mut band,mut q.r,mut contiguous,0,high_end,chans,alloc,[0i32;25],transient,q.total,lm,mut dummy,[],[])
+                for c in 0..chans {opus_copy(mut k.w[c*layout..c*layout+n],contiguous[c*n..(c+1)*n])}
+            } else {let _=celt_all_bands_mode_ext(hv,mut band,mut q.r,mut k.w,0,high_end,chans,alloc,[0i32;25],transient,q.total,lm,mut dummy,[],[])}
+            if celt_mode_qscale(mode)==1 {high_end=2}
+        }
+    } else if mode.qext {
+        masks=celt_all_bands_mode_ext(view,mut band,mut r,mut k.w,start,end,chans,a,tf,transient,(total<<3)-anti,lm,mut q,[],cap)
+    } else {masks=celt_all_bands_mode(view,mut band,mut r,mut k.w,start,end,chans,a,tf,transient,(total<<3)-anti,lm)}
+    let refill=anti>0&&r.bits(1)!=0
+    if has_payload {
+        let discard=s.energy
+        celt_final_energy_mode(mut r,mut discard,start,end,a,total-r.tell(),chans,stride)
+    } else {celt_final_energy_mode(mut r,mut s.energy,start,end,a,total-r.tell(),chans,stride)}
     if refill { celt_dynamic_anti_collapse(s,mode, mut k.w, masks, lm, chans, start, end, a, band.seed) }
     if silence { for i in 0..chans * stride { s.energy[i] = -28.0 } }
 
-    if !celt_dynamic_synthesis(mut s,mode,mut k,n,lm,chans,start,end,transient,silence) { return false }
-    let size=CELT_HISTORY+mode.overlap
-    let at=CELT_HISTORY-n
+    if !celt_dynamic_synthesis_ext(mut s,mode,mut k,n,lm,chans,start,end,transient,silence,high_end) { return false }
+    let size=celt_mode_history(mode)+mode.overlap
+    let at=celt_mode_history(mode)-n
     for c in 0..s.chans {
         let pos=c*size+at
-        celt_comb_mode(mut s.mem,pos,mode.short,s.comb_old,s.comb,mode.window)
-        if lm!=0 { celt_comb_mode(mut s.mem,pos+mode.short,n-mode.short,s.comb,comb,mode.window) }
+        celt_comb_dynamic(mut s.mem,pos,mode.short,s.comb_old,s.comb,mode)
+        if lm!=0 { celt_comb_dynamic(mut s.mem,pos+mode.short,n-mode.short,s.comb,comb,mode) }
     }
     s.comb_old = if lm != 0 { comb } else { s.comb }
     s.comb = comb
@@ -276,11 +365,11 @@ priv fn celt_dynamic_decode(
             s.log2[c * stride + i] = -28.0
         }
     }
-    s.rng = r.rng
+    s.rng=if has_payload {r.rng^q.r.rng} else {r.rng}
     celt_dynamic_output(mut s,mode,mut out0,mut out1,n)
     s.lost=0
     s.fold=false
-    r.tell() <= total
+    r.tell()<=total&&(!has_payload||q.r.tell()<=(payload.len()*8).to_i32())
 }
 
 @overflow(wrap)
@@ -306,7 +395,7 @@ priv fn celt_dynamic_anti_collapse(
             let g = 2.0 * celt_exp2(-diff)
             if lm == 3 { g *= 1.41421356 }
             g = std.f32.min(thresh, g) * norm
-            let x = c * CELT_RIGHT + (mode.bands[i].to_u64() << lm)
+            let x = c * celt_mode_layout(mode) + (mode.bands[i].to_u64() << lm)
             let touched = false
             for b in 0..1u64 << lm {
                 if (masks[i * chans + c].to_u32() & (1u32 << b.to_u32())) != 0 { continue }
@@ -323,14 +412,19 @@ priv fn celt_dynamic_anti_collapse(
 
 @overflow(wrap)
 priv fn celt_dynamic_synthesis(mut s: CeltDynamicDecoder,mode: CeltMode,mut k: CeltDynamicScratch,n: u64,lm: u64,chans: u64,start: u64,end: u64,transient: bool,silence: bool) -> bool {
-    let size=CELT_HISTORY+mode.overlap
-    let at=CELT_HISTORY-n
+    celt_dynamic_synthesis_ext(mut s,mode,mut k,n,lm,chans,start,end,transient,silence,0)
+}
+
+@overflow(wrap)
+priv fn celt_dynamic_synthesis_ext(mut s:CeltDynamicDecoder,mode:CeltMode,mut k:CeltDynamicScratch,n:u64,lm:u64,chans:u64,start:u64,end:u64,transient:bool,silence:bool,high_end:u64) -> bool {
+    let size=celt_mode_history(mode)+mode.overlap
+    let at=celt_mode_history(mode)-n
     for c in 0..s.chans { s.mem.copy_within(c*size,c*size+n,size-n) }
     if s.fold { celt_dynamic_fold(mut s,mode,n) }
     let tail=mode.overlap/2
     opus_copy(mut k.left[..tail],s.mem[at..at+tail])
     if s.chans==2 { opus_copy(mut k.right[..tail],s.mem[size+at..size+at+tail]) }
-    if !celt_synthesis_mode(mode,mut k.synthesis,k.w,s.energy,start,std.num.min(end,mode.effective),chans,s.chans,transient,lm,1,silence,mut k.left,mut k.right) { return false }
+    if !celt_synthesis_mode_ext(mode,mut k.synthesis,k.w,s.energy,start,std.num.min(end,mode.effective),chans,s.chans,transient,lm,1,silence,mut k.left,mut k.right,s.qext_energy,high_end) { return false }
     opus_copy(mut s.mem[at..at+n+tail],k.left[..n+tail])
     if s.chans==2 { opus_copy(mut s.mem[size+at..size+at+n+tail],k.right[..n+tail]) }
     true
@@ -338,24 +432,24 @@ priv fn celt_dynamic_synthesis(mut s: CeltDynamicDecoder,mode: CeltMode,mut k: C
 
 @overflow(wrap)
 priv fn celt_dynamic_output(mut s: CeltDynamicDecoder,mode: CeltMode,mut out0: [f32],mut out1: [f32],n: u64) {
-    let size=CELT_HISTORY+mode.overlap
-    let at=CELT_HISTORY-n
-    s.preemph[0]=celt_deemphasis_mode(mode,s.mem[at..CELT_HISTORY],mut out0[..n],s.preemph[0])
-    if s.chans==2 { s.preemph[1]=celt_deemphasis_mode(mode,s.mem[size+at..size+CELT_HISTORY],mut out1[..n],s.preemph[1]) }
+    let size=celt_mode_history(mode)+mode.overlap
+    let at=celt_mode_history(mode)-n
+    s.preemph[0]=celt_deemphasis_mode(mode,s.mem[at..celt_mode_history(mode)],mut out0[..n],s.preemph[0])
+    if s.chans==2 { s.preemph[1]=celt_deemphasis_mode(mode,s.mem[size+at..size+celt_mode_history(mode)],mut out1[..n],s.preemph[1]) }
 }
 
 @overflow(wrap)
 priv fn celt_dynamic_conceal(mut s: CeltDynamicDecoder,mode: CeltMode,mut k: CeltDynamicScratch,n: u64,lm: u64,start: u64,end: u64) -> bool {
-    let size=CELT_HISTORY+mode.overlap
+    let size=celt_mode_history(mode)+mode.overlap
     let stride=mode.bands.len()-1
-    if s.lost>=40 || start!=0 || s.plc_noise {
+    if s.lost>=40 || start!=0 || s.plc_noise||celt_mode_qscale(mode)==2 {
         let decay=(1u64<<lm).to_f32()*0.0625
         if s.lost==0 || s.fold { decay+=std.f32.max(1.0,fix_min(160,s.lost).to_f32()*0.0625) }
         let seed=s.rng
         for c in 0..s.chans {
             for i in start..end { let b=c*stride+i; s.energy[b]=std.f32.max(s.floor[b],s.energy[b]-decay) }
             for i in start..std.num.min(end,mode.effective) {
-                let at=c*CELT_RIGHT+(mode.bands[i].to_u64()<<lm)
+                let at=c*celt_mode_layout(mode)+(mode.bands[i].to_u64()<<lm)
                 let len=(mode.bands[i+1]-mode.bands[i]).to_u64()<<lm
                 for j in at..at+len { seed=celt_rand(seed); k.w[j]=(seed.to_i32()>>20).to_f32() }
                 celt_renormalise(mut k.w[at..at+len],1.0)
@@ -364,9 +458,9 @@ priv fn celt_dynamic_conceal(mut s: CeltDynamicDecoder,mode: CeltMode,mut k: Cel
         s.rng=seed
         if !celt_dynamic_synthesis(mut s,mode,mut k,n,lm,s.chans,start,end,false,false) { return false }
         for c in 0..s.chans {
-            let at=c*size+CELT_HISTORY-n
-            celt_comb_mode(mut s.mem,at,mode.short,s.comb_old,s.comb,mode.window)
-            if lm!=0 { celt_comb_mode(mut s.mem,at+mode.short,n-mode.short,s.comb,s.comb,mode.window) }
+            let at=c*size+celt_mode_history(mode)-n
+            celt_comb_dynamic(mut s.mem,at,mode.short,s.comb_old,s.comb,mode)
+            if lm!=0 { celt_comb_dynamic(mut s.mem,at+mode.short,n-mode.short,s.comb,s.comb,mode) }
         }
         s.comb_old=s.comb
         s.fold=false
@@ -387,12 +481,12 @@ priv fn celt_dynamic_conceal(mut s: CeltDynamicDecoder,mode: CeltMode,mut k: Cel
 @overflow(wrap)
 priv fn celt_dynamic_repeat(mut s: CeltDynamicDecoder,mode: CeltMode, mut w: [f32], c: u64, n: u64, fade: f32) {
     let overlap=mode.overlap
-    let base=c*(CELT_HISTORY+overlap)
+    let base=c*(celt_mode_history(mode)+overlap)
     let pitch = s.plc_pitch
     let len = if 2 * pitch > 1024 { 2 * pitch } else { 1024 }
     let end = len + 24
     let exc = 1464u64
-    opus_copy(mut w[..end], s.mem[base + CELT_HISTORY - end..base + CELT_HISTORY])
+    opus_copy(mut w[..end], s.mem[base + celt_mode_history(mode) - end..base + celt_mode_history(mode)])
     if !s.fold {
         for i in 0..1024u64 { w[exc + i] = w[end - 1024 + i] }
         for i in 0..overlap {
@@ -425,9 +519,9 @@ priv fn celt_dynamic_repeat(mut s: CeltDynamicDecoder,mode: CeltMode, mut w: [f3
     pitch *= periods
     let from = len - pitch
     let old = [0.0f32;512]
-    if s.lost == 0 { opus_copy(mut old[..overlap/2], s.mem[base+CELT_HISTORY..base+CELT_HISTORY+overlap/2]) }
-    let to = base + CELT_HISTORY - n
-    s.mem.copy_within(base, base + n, CELT_HISTORY - n)
+    if s.lost == 0 { opus_copy(mut old[..overlap/2], s.mem[base+celt_mode_history(mode)..base+celt_mode_history(mode)+overlap/2]) }
+    let to = base + celt_mode_history(mode) - n
+    s.mem.copy_within(base, base + n, celt_mode_history(mode) - n)
     let total = n + overlap
     let gain = fade * decay
     let s1: f32 = 0.0
@@ -473,7 +567,7 @@ priv fn celt_dynamic_fold(mut s: CeltDynamicDecoder,mode: CeltMode,n: u64) {
     let overlap=mode.overlap
     let comb=CeltComb { period:s.comb.period,gain:-s.comb.gain,tapset:s.comb.tapset }
     for c in 0..s.chans {
-        let at=c*(CELT_HISTORY+overlap)+CELT_HISTORY-n
+        let at=c*(celt_mode_history(mode)+overlap)+celt_mode_history(mode)-n
         let tmp=[0.0f32;1024]
         for i in 0..overlap { tmp[i]=s.mem[at+i]+celt_tap_mode(s.mem,at+i,comb) }
         for i in 0..overlap/2 { s.mem[at+i]=mode.window[i]*tmp[overlap-1-i]+mode.window[overlap-1-i]*tmp[i] }

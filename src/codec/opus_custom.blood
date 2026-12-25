@@ -97,6 +97,15 @@ pub fn OpusCustomDecoder.new(mode: OpusCustomMode) -> OpusCustomDecoder {
     OpusCustomDecoder { mode,codec,scratch,dynamic,coded:mode.channels,end:mode.bands }
 }
 
+pub fn OpusCustomDecoder.new_qext(rate:u64,frame_size:u64,channels:u64) -> Option<OpusCustomDecoder> {
+    if channels<1||channels>2 {return .None}
+    let m=celt_mode_new_qext(rate,frame_size)?
+    let mode=OpusCustomMode {frame_size,channels,rate,short:m.short,max_lm:m.max_lm,overlap:m.overlap,bands:m.effective,standard:false}
+    let dynamic=Vec.new<CustomDynamicDecoder>()
+    dynamic.push(CustomDynamicDecoder {codec:celt_dynamic_decoder_new(m,channels),mode:m})
+    .Some(OpusCustomDecoder {mode,codec:Vec.new<CeltDecoder>(),scratch:Vec.new<CeltScratch>(),dynamic,coded:channels,end:mode.bands})
+}
+
 pub fn OpusCustomEncoder.set_signalling(mut e: OpusCustomEncoder, value: bool) { e.signalling = value }
 pub fn OpusCustomDecoder.set_signalling(mut d: OpusCustomDecoder, value: bool) { d.signalling = value }
 pub fn OpusCustomEncoder.final_range(e: OpusCustomEncoder) -> u32 { e.codec.s.rng }
@@ -221,8 +230,8 @@ pub fn OpusCustomEncoder.encode24(mut e: OpusCustomEncoder, pcm: [i32], mut outp
 @overflow(wrap)
 priv fn custom_decode(mut d: OpusCustomDecoder, packet: [u8], mut pcm: [f32], requested: u64) -> Option<u64> {
     if !d.mode.standard {
-        let left=[0.0f32;1024]
-        let right=[0.0f32;1024]
+        let left=[0.0f32;1920]
+        let right=[0.0f32;1920]
         if (!d.signalling || packet.len()==0) && requested>pcm.len()/d.mode.channels { return .None }
         let cap=std.num.min(requested,pcm.len()/d.mode.channels)
         d.dynamic[0].codec.signalling=d.signalling
@@ -282,14 +291,14 @@ pub fn OpusCustomDecoder.conceal(mut d: OpusCustomDecoder, samples: u64, mut pcm
     custom_decode(mut d, [], mut pcm, samples)
 }
 pub fn OpusCustomDecoder.decode16(mut d: OpusCustomDecoder, packet: [u8], mut pcm: [i16]) -> Option<u64> {
-    let x = [0.0f32;2048]
-    let n = d.decode(packet,mut x[..std.num.min(2048,pcm.len())])?
+    let x = [0.0f32;3840]
+    let n = d.decode(packet,mut x[..std.num.min(3840,pcm.len())])?
     for i in 0..n*d.mode.channels { pcm[i] = opus_to_i16(x[i]).to_i16() }
     .Some(n)
 }
 pub fn OpusCustomDecoder.decode24(mut d: OpusCustomDecoder, packet: [u8], mut pcm: [i32]) -> Option<u64> {
-    let x = [0.0f32;2048]
-    let n = d.decode(packet,mut x[..std.num.min(2048,pcm.len())])?
+    let x = [0.0f32;3840]
+    let n = d.decode(packet,mut x[..std.num.min(3840,pcm.len())])?
     for i in 0..n*d.mode.channels { pcm[i] = opus_to_i24(x[i]) }
     .Some(n)
 }

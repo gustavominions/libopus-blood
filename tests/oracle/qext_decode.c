@@ -17,10 +17,14 @@ int main(void)
 #else
     const int scale = 1;
 #endif
+#ifdef OUTPUT96
+    int rates[] = {96000};
+#else
     int rates[] = {8000, 12000, 16000, 24000, 48000};
+#endif
     int frame[] = {120, 240, 480, 960, 1920, 2880};
     int id = 0;
-    for (int ri = 0; ri < 5; ++ri)
+    for (int ri = 0; ri < (int)(sizeof(rates)/sizeof(rates[0])); ++ri)
     for (int ch = 1; ch <= 2; ++ch)
     for (int f = 0; f < 6; ++f)
     for (int b = 0; b < 3; ++b) {
@@ -29,13 +33,13 @@ int main(void)
         OpusDecoder *dec = opus_decoder_create(rate, ch, &err);
 #ifdef FIXED_POINT
 # ifdef ENABLE_RES24
-        int32_t pcm[11520], decoded[5760];
+        int32_t pcm[11520], decoded[11520];
 # else
-        int16_t pcm[11520], decoded16[5760];
-        int32_t decoded[5760];
+        int16_t pcm[11520], decoded16[11520];
+        int32_t decoded[11520];
 # endif
 #else
-        float pcm[11520], decoded[5760];
+        float pcm[11520], decoded[11520];
 #endif
         unsigned char packet[16000];
         if (!enc || !dec) return 1;

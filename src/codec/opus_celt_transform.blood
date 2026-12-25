@@ -138,24 +138,45 @@ priv fn celt_transform_backward(mode: CeltMode, mut k: CeltTransform, x: [f32], 
 
 priv struct CeltSynthesisScratch {
     transform: CeltTransform = CeltTransform {}
-    freq: [f32; 1024] = [0.0; 1024]
-    freq2: [f32; 1024] = [0.0; 1024]
-    block: [f32; 1024] = [0.0; 1024]
+    freq: [f32; 2048] = [0.0; 2048]
+    freq2: [f32; 2048] = [0.0; 2048]
+    block: [f32; 2048] = [0.0; 2048]
 }
 
 @overflow(wrap)
 priv fn celt_synthesis_mode(mode: CeltMode, mut k: CeltSynthesisScratch, x: [f32], energy: [f32],
     start: u64, end: u64, coded: u64, channels: u64, transient: bool, lm: u64,
     downsample: u64, silence: bool, mut out0: [f32], mut out1: [f32]) -> bool {
+    celt_synthesis_mode_ext(mode,mut k,x,energy,start,end,coded,channels,transient,lm,downsample,silence,mut out0,mut out1,[],0)
+}
+
+@overflow(wrap)
+priv fn celt_synthesis_mode_ext(mode:CeltMode,mut k:CeltSynthesisScratch,x:[f32],energy:[f32],
+    start:u64,end:u64,coded:u64,channels:u64,transient:bool,lm:u64,downsample:u64,silence:bool,
+    mut out0:[f32],mut out1:[f32],highlog:[f32],high_end:u64) -> bool {
     if lm>mode.max_lm || coded==0 || coded>2 || channels==0 || channels>2 || downsample==0 { return false }
     let n=mode.short<<lm
     let stride=mode.bands.len()-1
-    if start>=end || end>mode.effective || x.len()<n+(coded-1)*CELT_RIGHT || energy.len()<coded*stride { return false }
+    let layout=celt_mode_layout(mode)
+    if start>=end || end>mode.effective || x.len()<n+(coded-1)*layout || energy.len()<coded*stride { return false }
     if out0.len()<n+mode.overlap/2 || (channels==2 && out1.len()<n+mode.overlap/2) { return false }
     celt_denormalise_mode(mode.bands,x[..n],mut k.freq,energy[..stride],start,end,lm,n,silence)
     if coded==2 {
-        celt_denormalise_mode(mode.bands,x[CELT_RIGHT..CELT_RIGHT+n],mut k.freq2,energy[stride..2*stride],start,end,lm,n,silence)
-        if channels==1 { for i in 0..n { k.freq[i]=0.5*k.freq[i]+0.5*k.freq2[i] } }
+        celt_denormalise_mode(mode.bands,x[layout..layout+n],mut k.freq2,energy[stride..2*stride],start,end,lm,n,silence)
+    }
+    if high_end>0&&!silence {
+        let bands=if mode.short*48000==90*mode.rate {QEXT_BANDS_180} else {QEXT_BANDS_240}
+        for i in 0..high_end {
+            let g=celt_exp2(std.f32.min(32.0,highlog[i]+CELT_EMEANS[i]))
+            let g2=celt_exp2(std.f32.min(32.0,highlog[14+i]+CELT_EMEANS[i]))
+            for j in bands[i].to_u64()<<lm..bands[i+1].to_u64()<<lm {
+                k.freq[j]=x[j]*g
+                if coded==2 {k.freq2[j]=x[layout+j]*g2}
+            }
+        }
+    }
+    if coded==2&&channels==1 {
+        for i in 0..n {k.freq[i]=0.5*k.freq[i]+0.5*k.freq2[i]}
     }
     if downsample>1 {
         opus_zero(mut k.freq[n/downsample..n])

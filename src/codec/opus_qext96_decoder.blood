@@ -1,0 +1,82 @@
+namespace opus
+
+// CELT-only 96 kHz decoder.
+pub struct OpusQext96Decoder {
+    mode:CeltMode
+    celt:CeltDynamicDecoder
+    scratch:CeltDynamicScratch=CeltDynamicScratch {}
+    duration:u64=0
+    range:u32=0
+}
+
+pub fn OpusQext96Decoder.new(channels:u64) -> Option<OpusQext96Decoder> {
+    if channels<1||channels>2 {return .None}
+    let mode=celt_mode_new_qext(96000,1920)?
+    let celt=celt_dynamic_decoder_new(mode,channels)
+    celt.signalling=false
+    .Some(OpusQext96Decoder {mode,celt})
+}
+
+pub fn OpusQext96Decoder.reset(mut d:OpusQext96Decoder) {
+    celt_dynamic_reset(mut d.celt)
+    d.duration=0
+    d.range=0
+}
+
+pub fn OpusQext96Decoder.final_range(d:OpusQext96Decoder) -> u32 {d.range}
+pub fn OpusQext96Decoder.last_packet_duration(d:OpusQext96Decoder) -> u64 {d.duration}
+pub fn OpusQext96Decoder.channels(d:OpusQext96Decoder) -> u64 {d.celt.chans}
+pub fn OpusQext96Decoder.sample_rate(d:OpusQext96Decoder) -> u64 {96000}
+pub fn OpusQext96Decoder.pitch(d:OpusQext96Decoder) -> u64 {d.celt.comb.period*2}
+pub fn OpusQext96Decoder.set_phase_inversion_disabled(mut d:OpusQext96Decoder,value:bool) {d.celt.no_inversion=value}
+
+@overflow(wrap)
+pub fn OpusQext96Decoder.decode_float(mut d:OpusQext96Decoder,packet:[u8],mut pcm:[f32]) -> Option<u64> {
+    let p=opus_parse_packet(packet)?
+    if p.mode!=.Celt {return .None}
+    let n=2*p.frame
+    let count=n*p.count
+    let ch=d.celt.chans
+    if count*ch>pcm.len() {return .None}
+    let padding=packet[p.consumed-p.padding..p.consumed]
+    let offsets=[0u64;48]
+    let lengths=[0u64;48]
+    if opus.packet.ExtensionIterator.new(padding.len(),p.count) is .Some(iter) {
+        while iter.find(padding,124) is .Some(ext) {
+            if ext.frame<p.count&&ext.len<=12000&&lengths[ext.frame]==0 {offsets[ext.frame]=ext.offset;lengths[ext.frame]=ext.len}
+        }
+    }
+    let left=[0.0f32;1920]
+    let right=[0.0f32;1920]
+    let at=p.offset
+    d.celt.coded=p.channels
+    d.celt.end=p.end_band
+    for i in 0..p.count {
+        let bytes=p.size[i].to_u64()
+        let r=OpusRange.new(packet[at..at+bytes])
+        let ext=padding[offsets[i]..offsets[i]+lengths[i]]
+        if !celt_dynamic_decode_ext(mut d.celt,d.mode,mut d.scratch,mut r,bytes,mut left,mut right,n,p.channels,0,p.end_band,ext) {return .None}
+        for j in 0..n {
+            pcm[(i*n+j)*ch]=left[j]
+            if ch==2 {pcm[(i*n+j)*ch+1]=right[j]}
+        }
+        d.range=if bytes<=1 {0} else {d.celt.rng}
+        at+=bytes
+    }
+    d.duration=count
+    .Some(count)
+}
+
+pub fn OpusQext96Decoder.decode16(mut d:OpusQext96Decoder,packet:[u8],mut pcm:[i16]) -> Option<u64> {
+    let x=Vec.filled(std.num.min(pcm.len(),23040),0.0f32)
+    let n=d.decode_float(packet,mut x)?
+    for i in 0..n*d.celt.chans {pcm[i]=opus_to_i16(x[i]).to_i16()}
+    .Some(n)
+}
+
+pub fn OpusQext96Decoder.decode24(mut d:OpusQext96Decoder,packet:[u8],mut pcm:[i32]) -> Option<u64> {
+    let x=Vec.filled(std.num.min(pcm.len(),23040),0.0f32)
+    let n=d.decode_float(packet,mut x)?
+    for i in 0..n*d.celt.chans {pcm[i]=opus_to_i24(x[i])}
+    .Some(n)
+}
