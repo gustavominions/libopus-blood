@@ -12,10 +12,10 @@ priv fn shape_autocorrelation(mut out: [f32; 25], x: [f32], warping: f32, order:
         let a = first
         let i: u64 = 0
         while i < order {
-            let b = state[i] + w * (state[i + 1] - a)
+            let b = state[i] + w * state[i + 1] - w * a
             state[i] = a
             sum[i] = sum[i] + first * a
-            a = state[i + 1] + w * (state[i + 2] - b)
+            a = state[i + 1] + w * state[i + 2] - w * b
             state[i + 1] = b
             sum[i + 1] = sum[i + 1] + first * b
             i += 2
@@ -62,7 +62,7 @@ priv fn shape_limit(mut a: [f32; 24], w: f32, warped: bool, order: u64) {
     }
 }
 
-priv fn shape_sigmoid(x: f32) -> f32 { 1.0 / (1.0 + (-x).exp()) }
+priv fn shape_sigmoid(x: f32) -> f32 { (1.0f64 / (1.0f64 + (-x).to_f64().exp())).to_f32() }
 
 @overflow(wrap)
 priv fn senc_shape_noise(mut c: SilkEncChannel, mut f: SilkEncFrame, mut k: SilkEncScratch) {
@@ -104,8 +104,8 @@ priv fn senc_shape_noise(mut c: SilkEncChannel, mut f: SilkEncFrame, mut k: Silk
     let flat = fs * 3
     let slope = (win - flat) / 2
     let order = c.shape_order
-    let gain_mult = (-0.16 * snr).exp2()
-    let gain_add: f32 = 1.2483305
+    let gain_mult = (-0.16f32 * snr).to_f64().exp2().to_f32()
+    let gain_add: f32 = 1.2483306
     for s in 0..c.subframes {
         let at = c.ltp_mem - c.la_shape + s * c.subfr_len
         flp_sine_window(mut k.window[..slope], c.x[at..at + slope], false)
@@ -165,7 +165,7 @@ priv fn senc_process_gains(mut c: SilkEncChannel, mut f: SilkEncFrame, coding: S
         let s = 1.0 - 0.5 * shape_sigmoid(0.25 * (f.ltp_gain - 12.0))
         for i in 0..c.subframes { f.gains[i] *= s }
     }
-    let inv = (0.33 * (21.0 - c.snr_q7.to_f32() / 128.0)).exp2() / c.subfr_len.to_f32()
+    let inv = (0.33f32 * (21.0 - c.snr_q7.to_f32() / 128.0)).to_f64().exp2().to_f32() / c.subfr_len.to_f32()
     for i in 0..c.subframes {
         let g = std.f32.min((f.gains[i] * f.gains[i] + f.residual[i] * inv).sqrt(), 32767.0)
         f.wanted[i] = (g * 65536.0).to_i32()
