@@ -17,6 +17,7 @@ pub struct OpusDecoder {
     decode_gain: i32 = 0
     gain_scale: f32 = 1.0
     complexity: i32 = 0
+    ignore_extensions: bool = false
     silk_pitch: i32 = 0
     last_duration: u64 = 0
     bandwidth: OpusBandwidth = .Auto
@@ -91,6 +92,7 @@ pub fn OpusDecoder.reset(mut d: OpusDecoder) {
     let gain = d.decode_gain
     let scale = d.gain_scale
     let complexity = d.complexity
+    let ignore_extensions=d.ignore_extensions
     let inversion = d.celt.no_inversion
     let pitch = d.silk_pitch
     let neural=d.celt.neural
@@ -103,6 +105,7 @@ pub fn OpusDecoder.reset(mut d: OpusDecoder) {
     d.decode_gain = gain
     d.gain_scale = scale
     d.complexity = complexity
+    d.ignore_extensions=ignore_extensions
     d.silk.lace=lace
     d.silk.nolace=nolace
     d.silk.bwe=bwe
@@ -162,6 +165,9 @@ pub fn OpusDecoder.load_osce_model(mut d:OpusDecoder,w:NeuralWeights) -> bool {
 pub fn OpusDecoder.set_osce_bwe(mut d:OpusDecoder,enabled:bool) {d.silk.bwe_enabled=enabled}
 
 pub fn OpusDecoder.osce_bwe(d:OpusDecoder) -> bool {d.silk.bwe_enabled}
+
+pub fn OpusDecoder.set_ignore_extensions(mut d:OpusDecoder,v:bool) {d.ignore_extensions=v}
+pub fn OpusDecoder.ignore_extensions(d:OpusDecoder) -> bool {d.ignore_extensions}
 
 pub fn OpusDecoder.set_phase_inversion_disabled(mut d: OpusDecoder, disabled: bool) {
     d.celt.no_inversion = disabled
@@ -325,7 +331,7 @@ priv fn opus_run_packet(mut d: OpusDecoder, mut k: OpusScratch, packet: [u8], p:
     let padding=packet[p.consumed-p.padding..p.consumed]
     let ext_offsets=[0u64;48]
     let ext_sizes=[0u64;48]
-    if !padding.is_empty() {
+    if !d.ignore_extensions&&!padding.is_empty() {
         if opus.packet.ExtensionIterator.new(padding.len(),p.count) is .Some(iter0) {
             let iter=iter0
             while iter.find(padding,124) is .Some(ext) {

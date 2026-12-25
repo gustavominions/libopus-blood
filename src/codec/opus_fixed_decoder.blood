@@ -14,6 +14,7 @@ pub struct OpusFixedDecoder {
     silk:SilkDecoder
     decode_gain:i32=0
     complexity:i32=0
+    ignore_extensions:bool=false
     silk_pitch:i32=0
     last_duration:u64=0
     bandwidth:OpusBandwidth=.Auto
@@ -99,6 +100,8 @@ pub fn OpusFixedDecoder.set_complexity(mut d:OpusFixedDecoder,v:i32) -> bool {
     d.complexity=v
     true
 }
+pub fn OpusFixedDecoder.set_ignore_extensions(mut d:OpusFixedDecoder,v:bool) {d.ignore_extensions=v}
+pub fn OpusFixedDecoder.ignore_extensions(d:OpusFixedDecoder) -> bool {d.ignore_extensions}
 pub fn OpusFixedDecoder.set_phase_inversion_disabled(mut d:OpusFixedDecoder,v:bool) {d.celt.no_inversion=v}
 pub fn OpusFixedDecoder.phase_inversion_disabled(d:OpusFixedDecoder) -> bool {d.celt.no_inversion}
 pub fn OpusFixedDecoder.final_range(d:OpusFixedDecoder) -> u32 {d.range}
@@ -125,7 +128,7 @@ priv fn opus_fixed_decode_packet(mut d:OpusFixedDecoder,mut k:OpusFixedScratch,p
     let padding=packet[p.consumed-p.padding..p.consumed]
     let ext_offsets=[0u64;48]
     let ext_sizes=[0u64;48]
-    if !padding.is_empty() {
+    if !d.ignore_extensions&&!padding.is_empty() {
         if opus.packet.ExtensionIterator.new(padding.len(),p.count) is .Some(iter0) {
             let iter=iter0
             while iter.find(padding,124) is .Some(ext) {

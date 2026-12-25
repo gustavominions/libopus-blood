@@ -227,3 +227,32 @@ test "opus 24 bit concealment and controls survive reset" {
     assert decoder.phase_inversion_disabled()
     assert decoder.last_packet_duration() == 0
 }
+
+test "ignore extensions control survives stream reset" {
+    let d=OpusDecoder.new(1)
+    assert !d.ignore_extensions()
+    d.set_ignore_extensions(true)
+    d.reset()
+    assert d.ignore_extensions()
+    if OpusFixedDecoder.new(1) is .Some(f) {
+        assert !f.ignore_extensions()
+        f.set_ignore_extensions(true)
+        f.reset()
+        assert f.ignore_extensions()
+    } else {assert false}
+    if OpusMultiDecoder.new(2,2,0,[0u8,1]) is .Some(m) {
+        assert !m.ignore_extensions()
+        m.set_ignore_extensions(true)
+        m.reset()
+        assert m.ignore_extensions()
+        for dec in m.decoders {assert dec.ignore_extensions()}
+        m.set_ignore_extensions(false)
+        for dec in m.decoders {assert !dec.ignore_extensions()}
+    } else {assert false}
+    if OpusProjectionDecoder.new(4) is .Some(p) {
+        assert !p.ignore_extensions()
+        p.set_ignore_extensions(true)
+        p.reset()
+        assert p.ignore_extensions()
+    } else {assert false}
+}

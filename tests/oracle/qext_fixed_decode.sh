@@ -17,6 +17,7 @@ if [ "${RES24:-1}" = 1 ]; then
 fi
 make -s -C "$tmp/native" -f Makefile.unix -j"${JOBS:-4}" FIXED_POINT=1 CDEFINES="$defs" libopus.a
 if [ "${SOURCE96:-0}" = 1 ]; then flags="$flags -DSOURCE96"; fi
+if [ "${IGNORE_EXTENSIONS:-0}" = 1 ]; then flags="$flags -DIGNORE_EXTENSIONS"; fi
 cc -O2 $flags -DUSE_ALLOCA -DENABLE_OPUS_CUSTOM_API -DCUSTOM_MODES -I"$tmp/native/include" -I"$tmp/native/celt" "$test_dir/qext_decode.c" "$tmp/native/libopus.a" -lm -o "$tmp/oracle"
 cp "$root/package.blood" "$tmp/blood/"
 cp -R "$root/src" "$tmp/blood/"
@@ -26,5 +27,6 @@ else
     sed 's/let res24=true/let res24=false/' "$test_dir/qext_fixed_decode.blood.in" > "$tmp/blood/main.blood"
 fi
 cd "$tmp/blood"
+if [ "${IGNORE_EXTENSIONS:-0}" = 1 ]; then sed -i 's/let test_ignore=false/let test_ignore=true/' main.blood; fi
 "$tmp/oracle" > records.bin
 blood run --release opus.main

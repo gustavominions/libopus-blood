@@ -88,6 +88,9 @@ pub fn OpusProjectionDecoder.set_complexity(mut d: OpusProjectionDecoder, value:
 pub fn OpusProjectionDecoder.phase_inversion_disabled(d: OpusProjectionDecoder) -> bool { d.decoder.phase_inversion_disabled() }
 pub fn OpusProjectionDecoder.set_phase_inversion_disabled(mut d: OpusProjectionDecoder, disabled: bool) { d.decoder.set_phase_inversion_disabled(disabled) }
 
+pub fn OpusProjectionDecoder.set_ignore_extensions(mut d:OpusProjectionDecoder,v:bool) {d.decoder.set_ignore_extensions(v)}
+pub fn OpusProjectionDecoder.ignore_extensions(d:OpusProjectionDecoder) -> bool {d.decoder.ignore_extensions()}
+
 pub fn OpusProjectionDecoder.decode(mut d: OpusProjectionDecoder, packet: [u8], mut pcm: [i16]) -> Option<u64> {
     let n = opus_multi_run(mut d.decoder, packet, pcm.len() / d.matrix.rows, 0, true)?
     project_write16(d, n, mut pcm)

@@ -6,6 +6,7 @@ pub struct OpusQext96Decoder {
     celt:CeltDynamicDecoder
     scratch:CeltDynamicScratch=CeltDynamicScratch {}
     started:bool=false
+    ignore_extensions:bool=false
     duration:u64=0
     range:u32=0
 }
@@ -30,6 +31,8 @@ pub fn OpusQext96Decoder.last_packet_duration(d:OpusQext96Decoder) -> u64 {d.dur
 pub fn OpusQext96Decoder.channels(d:OpusQext96Decoder) -> u64 {d.celt.chans}
 pub fn OpusQext96Decoder.sample_rate(d:OpusQext96Decoder) -> u64 {96000}
 pub fn OpusQext96Decoder.pitch(d:OpusQext96Decoder) -> u64 {d.celt.comb.period}
+pub fn OpusQext96Decoder.set_ignore_extensions(mut d:OpusQext96Decoder,v:bool) {d.ignore_extensions=v}
+pub fn OpusQext96Decoder.ignore_extensions(d:OpusQext96Decoder) -> bool {d.ignore_extensions}
 pub fn OpusQext96Decoder.set_phase_inversion_disabled(mut d:OpusQext96Decoder,value:bool) {d.celt.no_inversion=value}
 
 @overflow(wrap)
@@ -40,7 +43,7 @@ pub fn OpusQext96Decoder.decode_float(mut d:OpusQext96Decoder,packet:[u8],mut pc
     let count=n*p.count
     let ch=d.celt.chans
     if count*ch>pcm.len() {return .None}
-    let padding=packet[p.consumed-p.padding..p.consumed]
+    let padding=packet[p.consumed-(if d.ignore_extensions {0u64} else {p.padding})..p.consumed]
     let offsets=[0u64;48]
     let lengths=[0u64;48]
     if opus.packet.ExtensionIterator.new(padding.len(),p.count) is .Some(iter) {
@@ -93,6 +96,7 @@ pub struct OpusFixedQext96Decoder {
     scratch:CeltFixedDecoderScratch=CeltFixedDecoderScratch {}
     res24:bool
     started:bool=false
+    ignore_extensions:bool=false
     duration:u64=0
     range:u32=0
 }
@@ -118,6 +122,8 @@ pub fn OpusFixedQext96Decoder.last_packet_duration(d:OpusFixedQext96Decoder) -> 
 pub fn OpusFixedQext96Decoder.channels(d:OpusFixedQext96Decoder) -> u64 {d.celt.chans}
 pub fn OpusFixedQext96Decoder.sample_rate(d:OpusFixedQext96Decoder) -> u64 {96000}
 pub fn OpusFixedQext96Decoder.pitch(d:OpusFixedQext96Decoder) -> u64 {d.celt.comb.period}
+pub fn OpusFixedQext96Decoder.set_ignore_extensions(mut d:OpusFixedQext96Decoder,v:bool) {d.ignore_extensions=v}
+pub fn OpusFixedQext96Decoder.ignore_extensions(d:OpusFixedQext96Decoder) -> bool {d.ignore_extensions}
 pub fn OpusFixedQext96Decoder.set_phase_inversion_disabled(mut d:OpusFixedQext96Decoder,value:bool) {d.celt.no_inversion=value}
 
 @overflow(wrap)
@@ -128,7 +134,7 @@ priv fn fixed_qext96_decode(mut d:OpusFixedQext96Decoder,packet:[u8],mut pcm:[i3
     let count=n*p.count
     let ch=d.celt.chans
     if count*ch>pcm.len() {return .None}
-    let padding=packet[p.consumed-p.padding..p.consumed]
+    let padding=packet[p.consumed-(if d.ignore_extensions {0u64} else {p.padding})..p.consumed]
     let offsets=[0u64;48]
     let lengths=[0u64;48]
     if opus.packet.ExtensionIterator.new(padding.len(),p.count) is .Some(iter) {

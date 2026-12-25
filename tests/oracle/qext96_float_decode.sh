@@ -13,6 +13,7 @@ make -s -C "$tmp/native" -f Makefile.unix -j"${JOBS:-4}" CDEFINES='ENABLE_QEXT E
 for source in 48 96; do
     flags=''
     if [ "$source" = 96 ]; then flags='-DSOURCE96'; fi
+    if [ "${IGNORE_EXTENSIONS:-0}" = 1 ]; then flags="$flags -DIGNORE_EXTENSIONS"; fi
     cc -O2 -DENABLE_QEXT -DOUTPUT96 $flags -I"$tmp/native/include" "$test_dir/qext_decode.c" "$tmp/native/libopus.a" -lm -o "$tmp/source$source"
 done
 cc -O2 -DENABLE_QEXT -I"$tmp/native/include" "$test_dir/qext_custom_decode.c" "$tmp/native/libopus.a" -lm -o "$tmp/custom"
@@ -20,6 +21,7 @@ cp "$root/package.blood" "$tmp/blood/"
 cp -R "$root/src" "$tmp/blood/"
 cd "$tmp/blood"
 cp "$test_dir/qext96_decode.blood.in" main.blood
+if [ "${IGNORE_EXTENSIONS:-0}" = 1 ]; then sed -i 's/let test_ignore=false/let test_ignore=true/' main.blood; fi
 for source in 48 96; do
     "$tmp/source$source" > records.bin
     blood run --release opus.main

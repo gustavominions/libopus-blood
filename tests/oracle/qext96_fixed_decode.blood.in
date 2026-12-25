@@ -2,6 +2,7 @@ namespace opus
 @overflow(wrap)
 pub fn main() -> u8 needs {std.sys.Stdio,std.sys.Fs} fails {std.sys.IoError} {
     let res24=true
+    let test_ignore=false
     let records=std.sys.Fs.read("records.bin")?
     let d=match OpusFixedQext96Decoder.new(1,res24) {.Some(v)=>v,_=>return 1}
     let pcm=[0i32;11520]
@@ -25,6 +26,13 @@ pub fn main() -> u8 needs {std.sys.Stdio,std.sys.Fs} fails {std.sys.IoError} {
         let p=records[at..at+len]
         at+=len
         if id!=last {d=match OpusFixedQext96Decoder.new(ch,res24) {.Some(v)=>v,_=>return 2};last=id}
+        if test_ignore {
+            let t=count%6
+            let ignore=t==1||t==2||t==3
+            d.set_ignore_extensions(ignore)
+            if t==3 {d.reset()}
+            if d.ignore_extensions()!=ignore {return 6}
+        }
         let parsed=match opus_parse_packet(p) {.Some(v)=>v,_=>return 3}
         let padding=p[parsed.consumed-parsed.padding..parsed.consumed]
         if opus.packet.ExtensionIterator.new(padding.len(),parsed.count) is .Some(v) {

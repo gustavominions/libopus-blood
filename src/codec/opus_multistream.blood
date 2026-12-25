@@ -504,6 +504,11 @@ pub fn OpusMultiDecoder.set_phase_inversion_disabled(mut d: OpusMultiDecoder, di
     for stream in 0..d.streams { d.decoders[stream].set_phase_inversion_disabled(disabled) }
 }
 
+pub fn OpusMultiDecoder.set_ignore_extensions(mut d:OpusMultiDecoder,v:bool) {
+    for stream in 0..d.streams {d.decoders[stream].set_ignore_extensions(v)}
+}
+pub fn OpusMultiDecoder.ignore_extensions(d:OpusMultiDecoder) -> bool {d.decoders[0].ignore_extensions()}
+
 pub fn OpusMultiDecoder.final_range(d: OpusMultiDecoder) -> u32 {
     let range: u32 = 0
     for dec in d.decoders { range ^= dec.final_range() }

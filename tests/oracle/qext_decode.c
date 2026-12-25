@@ -59,6 +59,15 @@ int main(void)
 #else
             int lost=0;
 #endif
+#ifdef IGNORE_EXTENSIONS
+            int ignore = t == 1 || t == 2 || t == 3;
+            int value;
+            if (opus_decoder_ctl(dec, OPUS_SET_IGNORE_EXTENSIONS(ignore)) != OPUS_OK) return 6;
+            if (t == 3) opus_decoder_ctl(dec, OPUS_RESET_STATE);
+            if (opus_decoder_ctl(dec, OPUS_GET_IGNORE_EXTENSIONS(&value)) != OPUS_OK || value != ignore) return 7;
+#else
+            int ignore = 0;
+#endif
             opus_uint32 range, enc_range;
             for (int i = 0; i < scale*n*ch; ++i) {
                 seed = seed*1664525u+1013904223u;
@@ -95,7 +104,7 @@ int main(void)
 #endif
             opus_encoder_ctl(enc, OPUS_GET_FINAL_RANGE(&enc_range));
             opus_decoder_ctl(dec, OPUS_GET_FINAL_RANGE(&range));
-            if (!lost && range != enc_range) return 5;
+            if (!lost && !ignore && range != enc_range) return 5;
             put32(id); put32(rate); put32(ch); put32(out); put32(len); put32(range);
             fwrite(packet, 1, len, stdout);
             fwrite(decoded, sizeof(*decoded), out*ch, stdout);
