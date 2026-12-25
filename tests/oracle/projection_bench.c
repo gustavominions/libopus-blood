@@ -1,0 +1,67 @@
+#include <stdio.h>
+#include <stdlib.h>
+#include <stdint.h>
+#include <string.h>
+#include <inttypes.h>
+#include "opus_projection.h"
+
+int main(int argc,char **argv)
+{
+    if(argc!=4)return 1;
+    if(strcmp(argv[1],"large")&&strcmp(argv[1],"medium")&&strcmp(argv[1],"small"))return 1;
+    if(strcmp(argv[2],"encode")&&strcmp(argv[2],"decode"))return 1;
+    if(strcmp(argv[3],"16")&&strcmp(argv[3],"24")&&strcmp(argv[3],"float"))return 1;
+    int ch=!strcmp(argv[1],"large")?169:!strcmp(argv[1],"medium")?36:4;
+    int decode=!strcmp(argv[2],"decode"),is_float=!strcmp(argv[3],"float"),is24=!strcmp(argv[3],"24");
+    int streams,coupled,err,size,sz=ch*960,cap=ch*1276;
+    OpusProjectionEncoder *e=opus_projection_ambisonics_encoder_create(48000,ch,3,&streams,&coupled,OPUS_APPLICATION_RESTRICTED_LOWDELAY,&err);
+    if(!e||err)return 2;
+    if(opus_projection_encoder_ctl(e,OPUS_SET_COMPLEXITY(6))||
+       opus_projection_encoder_ctl(e,OPUS_SET_BITRATE(ch*32000))||
+       opus_projection_encoder_ctl(e,OPUS_SET_VBR(0))||
+       opus_projection_encoder_ctl(e,OPUS_PROJECTION_GET_DEMIXING_MATRIX_SIZE(&size)))return 2;
+    unsigned char *matrix=malloc(size),*packet=malloc(cap),*out=malloc(cap);
+    if(!matrix||!packet||!out)return 2;
+    if(opus_projection_encoder_ctl(e,OPUS_PROJECTION_GET_DEMIXING_MATRIX(matrix,size)))return 2;
+    OpusProjectionDecoder *d=opus_projection_decoder_create(48000,ch,streams,coupled,matrix,size,&err);
+    if(!d||err)return 2;
+    int16_t *pcm=malloc(sz*sizeof(*pcm)),*pcmout=malloc(sz*sizeof(*pcmout));
+    float *f=malloc(sz*sizeof(*f)),*fout=malloc(sz*sizeof(*fout));
+    int32_t *r=malloc(sz*sizeof(*r)),*rout=malloc(sz*sizeof(*rout));
+    if(!pcm||!pcmout||!f||!fout||!r||!rout)return 2;
+    uint32_t seed=0x7319c421;
+    for(int i=0;i<sz;i++){
+        seed=seed*1664525u+1013904223u;
+        pcm[i]=(int16_t)(seed>>16)>>3;
+        f[i]=pcm[i]*(1.0f/32768.0f);
+        r[i]=pcm[i]*256;
+    }
+    int len=opus_projection_encode(e,pcm,960,packet,cap);
+    if(len<=0)return 3;
+    uint64_t h=0;uint32_t range;
+    int reps=ch==169?32:ch==36?128:512;
+    for(int i=0;i<reps;i++){
+        if(decode){
+            int used=is_float?opus_projection_decode_float(d,packet,len,fout,960,0):
+                is24?opus_projection_decode24(d,packet,len,rout,960,0):opus_projection_decode(d,packet,len,pcmout,960,0);
+            if(used!=960||opus_projection_decoder_ctl(d,OPUS_GET_FINAL_RANGE(&range)))return 4;
+            h+=(uint64_t)used+range;
+            for(int j=0;j<ch;j++){
+                uint32_t bits;
+                if(is_float){memcpy(&bits,&fout[j],4);h+=bits;}
+                else if(is24)h+=(uint32_t)rout[j];
+                else h+=(uint16_t)pcmout[j];
+            }
+        } else {
+            int used=is_float?opus_projection_encode_float(e,f,960,out,cap):
+                is24?opus_projection_encode24(e,r,960,out,cap):opus_projection_encode(e,pcm,960,out,cap);
+            if(used<=0||opus_projection_encoder_ctl(e,OPUS_GET_FINAL_RANGE(&range)))return 5;
+            h+=(uint64_t)used+range;
+            for(int j=0;j<used;j++)h+=out[j];
+        }
+    }
+    printf("%" PRIu64 "\n",h);
+    opus_projection_encoder_destroy(e);
+    opus_projection_decoder_destroy(d);
+    free(matrix);free(packet);free(out);free(pcm);free(pcmout);free(f);free(fout);free(r);free(rout);
+}
