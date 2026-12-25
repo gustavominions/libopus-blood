@@ -1,0 +1,52 @@
+namespace opus
+@overflow(wrap)
+pub fn main() -> u8 needs {std.sys.Stdio} fails {std.sys.IoError} {
+    let sizes=[2u64,4,6,8,10,12,16,24,32,40,48,64,80,128,208]
+    for trial in 0..4096u64 {
+        let n=sizes[trial/2%15]
+        let bits=(2+trial/30%13).to_u32()
+        let k:u64=if n==2 {1+trial/13%128} else if n<=8 {1+trial/17%12} else {1+trial/17%3}
+        let blocks=if n%4==0&&trial/11%2==1 {4u64} else if trial/7%2==1 {2u64} else {1u64}
+        let spread=(trial/3%4).to_i32()
+        let cubic=trial/4%2==1
+        let res:u32=if trial%31==0 {0} else {bits}
+        let seed:u32=0x77ea6b42+trial.to_u32()
+        let x=[0.0f32;208]
+        let xi=[0i32;208]
+        for i in 0..n {seed=celt_rand(seed);let a=((seed>>16).to_i32()-32768)*128;xi[i]=a;x[i]=a.to_f32()/16777216.0}
+        let r=OpusRangeEnc.new(512)
+        let ext=OpusRangeEnc.new(512)
+        let mask:u32=0
+        if trial%2==0 {
+            mask=if cubic {qext_cubic_encode(mut ext,mut x[..n],res,blocks,0.75,true)}
+                else {qext_quantise(mut r,mut ext,mut x[..n],k,spread,blocks,0.75,true,bits)}
+        } else {
+            mask=if cubic {qext_cubic_encode_fixed(mut ext,mut xi[..n],res,blocks,1610612736,true)}
+                else {qext_quantise_fixed(mut r,mut ext,mut xi[..n],k,spread,blocks,1610612736,true,bits)}
+        }
+        let h:u64=14695981039346656037
+        h=(h^mask.to_u64())*1099511628211
+        let hshape=h
+        if trial%2==0 {for v in x[..n] {hshape=(hshape^v.to_bits().to_u64())*1099511628211}}
+        else {for v in xi[..n] {hshape=(hshape^v.to_u32().to_u64())*1099511628211}}
+        r.finish();ext.finish()
+        for v in r.output() {h=(h^v.to_u64())*1099511628211}
+        for v in ext.output() {h=(h^v.to_u64())*1099511628211}
+        let d=OpusRange.new(r.output())
+        let ex=OpusRange.new(ext.output())
+        let mask2:u32=0
+        if trial%2==0 {
+            mask2=if cubic {qext_cubic_decode(mut ex,mut x[..n],res,blocks,0.75)}
+                else {qext_unquantise(mut d,mut ex,mut x[..n],k,spread,blocks,0.75,bits)}
+        } else {
+            mask2=if cubic {qext_cubic_decode_fixed(mut ex,mut xi[..n],res,blocks,1610612736)}
+                else {qext_unquantise_fixed(mut d,mut ex,mut xi[..n],k,spread,blocks,1610612736,bits)}
+        }
+        let hd:u64=14695981039346656037
+        hd=(hd^mask2.to_u64())*1099511628211
+        if trial%2==0 {for v in x[..n] {hd=(hd^v.to_bits().to_u64())*1099511628211}}
+        else {for v in xi[..n] {hd=(hd^v.to_u32().to_u64())*1099511628211}}
+        std.sys.Stdio.write_out(std.bytes.of_str("$trial $h $hshape $hd\n"))?
+    }
+    0
+}

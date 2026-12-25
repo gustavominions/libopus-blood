@@ -822,3 +822,13 @@ test "qext depth entropy" {
     prev=0
     for v in values {assert qext_depth_decode(mut d,mut prev)==v}
 }
+
+test "qext cubic zero resolution" {
+    let r=OpusRangeEnc.new(8)
+    let x=[0.25f32,-0.25,0.1,-0.1]
+    assert qext_cubic_encode(mut r,mut x,0,1,1.0,true)==0
+    for v in x {assert v==0.0}
+    let xi=[100i32,-100,300,-300]
+    assert qext_cubic_encode_fixed(mut r,mut xi,1,2,2147483647,true)==0
+    for v in xi {assert v==0}
+}

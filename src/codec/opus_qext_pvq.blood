@@ -1,0 +1,353 @@
+// Copyright (c) 2007-2008 CSIRO; Xiph.Org Foundation. See LICENSE.CELT.
+namespace opus
+
+@overflow(wrap)
+priv fn qext_rotate(mut x:[f32],blocks:u64,k:u64,spread:i32,encode:bool) {
+    let n=x.len()
+    if spread==0||2*k>=n {return}
+    let factor:u64=match spread {1=>15,2=>10,_=>5}
+    let gain=n.to_f32()/(n+factor*k).to_f32()
+    let theta=0.5*gain*gain
+    let c=std.f64.cos(1.5707963267948966*theta.to_f64()).to_f32()
+    let s=std.f64.cos(1.5707963267948966*(1.0f32-theta).to_f64()).to_f32()
+    let stride:u64=0
+    if n>=8*blocks {stride=1;while (stride*stride+stride)*blocks+(blocks>>2)<n {stride+=1}}
+    let len=n/blocks
+    for b in 0..blocks {
+        let i=b*len
+        if encode {
+            celt_rotate_pass(mut x[i..i+len],1,c,-s)
+            if stride>0 {celt_rotate_pass(mut x[i..i+len],stride,s,-c)}
+        } else {
+            if stride>0 {celt_rotate_pass(mut x[i..i+len],stride,s,c)}
+            celt_rotate_pass(mut x[i..i+len],1,c,s)
+        }
+    }
+}
+
+@overflow(wrap)
+priv fn qext_refine_encode(mut r:OpusRangeEnc,v:i32,up:i32,bits:u32,entropy:bool) {
+    let large=fix_abs(v)>up/2&&v!=up/2+1
+    r.bit_logp(large,if entropy {3} else {1})
+    if large {r.bits(if v<0 {1} else {0},1);r.bits((fix_abs(v)-up/2-1).to_u32(),bits-1)}
+    else {r.bits((v+up/2).to_u32(),bits)}
+}
+@overflow(wrap)
+priv fn qext_refine_decode(mut r:OpusRange,up:i32,bits:u32,entropy:bool) -> i32 {
+    if r.bit_logp(if entropy {3} else {1}) {
+        let sign=r.bits(1)!=0
+        let v=r.bits(bits-1).to_i32()+up/2+1
+        if sign {-v} else {v}
+    } else {r.bits(bits).to_i32()-up/2}
+}
+
+@overflow(wrap)
+priv fn qext_round_float(x:[f32],mut y:[i32],base:[i32],k:i32,up:i32,margin:i32,first:bool) -> bool {
+    let round=[0.0f32;208]
+    let sum:i32=0
+    for i in 0..x.len() {
+        let v=k.to_f32()*x[i]
+        let iy=(v.to_f64()+0.5).floor().to_i32()
+        y[i]=if first {iy} else {fix_limit(iy,up*base[i]-up+1,up*base[i]+up-1)}
+        round[i]=v-iy.to_f32()
+        sum+=y[i]
+    }
+    if fix_abs(sum-k)>32 {return false}
+    let dir:i32=if sum<k {1} else {-1}
+    while sum!=k {
+        let value=-1000000.0f32*dir.to_f32()
+        let at:u64=0
+        for i in 0..x.len() {
+            if (round[i]-value)*dir.to_f32()>0.0&&(first||fix_abs(y[i]-up*base[i])<margin-1)&&!(dir<0&&y[i]==0) {value=round[i];at=i}
+        }
+        y[at]+=dir
+        round[at]-=dir.to_f32()
+        sum+=dir
+    }
+    true
+}
+
+@overflow(wrap)
+priv fn qext_round_fixed(x:[i32],mut y:[i32],base:[i32],k:i32,up:i32,margin:i32,first:bool) -> bool {
+    let round=[0i32;208]
+    let sum:i32=0
+    for i in 0..x.len() {
+        let v=celt_fix_q31(k<<8,x[i])
+        let iy=(v+64)>>7
+        y[i]=if first {iy} else {fix_limit(iy,up*base[i]-up+1,up*base[i]+up-1)}
+        round[i]=v-(iy<<7)
+        sum+=y[i]
+    }
+    if fix_abs(sum-k)>32 {return false}
+    let dir:i32=if sum<k {1} else {-1}
+    while sum!=k {
+        let value=-1000000*dir
+        let at:u64=0
+        for i in 0..x.len() {
+            if (round[i]-value)*dir>0&&(first||fix_abs(y[i]-up*base[i])<margin-1)&&!(dir<0&&y[i]==0) {value=round[i];at=i}
+        }
+        y[at]+=dir
+        round[at]-=dir<<15
+        sum+=dir
+    }
+    true
+}
+
+@overflow(wrap)
+priv fn qext_search_float(x:[f32],mut iy:[i32],mut high:[i32],mut refine:[i32],k:i32,up:i32) {
+    let n=x.len()
+    let sum:f32=0.0
+    for v in x {sum+=v.abs()}
+    if n==2 {
+        if sum<1.0e-15 {iy[0]=k;iy[1]=0;high[0]=up*k;high[1]=0;refine[0]=0;return}
+        let r=1.0/sum
+        iy[0]=(0.5+k.to_f32()*x[0]*r).floor().to_i32()
+        high[0]=(0.5+(up*k).to_f32()*x[0]*r).floor().to_i32()
+        high[0]=fix_limit(high[0],up*iy[0]-(up-1)/2,up*iy[0]+(up-1)/2)
+        refine[0]=high[0]-up*iy[0]
+        iy[1]=k-fix_abs(iy[0])
+        high[1]=up*k-fix_abs(high[0])
+        if x[1]<0.0 {iy[1]=-iy[1];high[1]=-high[1];refine[0]=-refine[0]}
+        return
+    }
+    let tmp=[0.0f32;208]
+    let failed=sum<1.0e-15
+    if !failed {
+        let r=1.0/sum
+        for i in 0..n {tmp[i]=x[i].abs()*r}
+        failed=!qext_round_float(tmp[..n],mut iy,[],k,1,k+1,true)
+        if !failed {failed=!qext_round_float(tmp[..n],mut high,iy,up*k,up,up,false)}
+    }
+    if failed {
+        for i in 0..n {iy[i]=if i==0 {k} else {0};high[i]=if i==0 {up*k} else {0}}
+    }
+    for i in 0..n {
+        if x[i]<0.0 {iy[i]=-iy[i];high[i]=-high[i]}
+        refine[i]=high[i]-up*iy[i]
+    }
+}
+
+@overflow(wrap)
+priv fn qext_search_fixed(x:[i32],mut iy:[i32],mut high:[i32],mut refine:[i32],k:i32,up:i32) {
+    let n=x.len()
+    let sum:i32=0
+    for v in x {sum+=fix_abs(v)}
+    if n==2 {
+        if sum<1 {iy[0]=k;iy[1]=0;high[0]=up*k;high[1]=0;refine[0]=0;return}
+        let shift=30-celt_fix_logi(sum)
+        let r=celt_fix_rcp32(sum<<shift)
+        let x0=celt_fix_q31(x[0]<<shift,r)
+        iy[0]=celt_fix_pshr(celt_fix_q31(k<<8,x0),7)
+        high[0]=celt_fix_pshr(celt_fix_q31((up*k)<<8,x0),7)
+        high[0]=fix_limit(high[0],up*iy[0]-(up-1)/2,up*iy[0]+(up-1)/2)
+        refine[0]=high[0]-up*iy[0]
+        iy[1]=k-fix_abs(iy[0]);high[1]=up*k-fix_abs(high[0])
+        if x[1]<0 {iy[1]=-iy[1];high[1]=-high[1];refine[0]=-refine[0]}
+        return
+    }
+    let tmp=[0i32;208]
+    let failed=sum<1
+    if !failed {
+        let shift=30-celt_fix_logi(sum)
+        let r=celt_fix_rcp32(sum<<shift)
+        for i in 0..n {tmp[i]=celt_fix_q31(fix_abs(x[i])<<shift,r)}
+        failed=!qext_round_fixed(tmp[..n],mut iy,[],k,1,k+1,true)
+        if !failed {failed=!qext_round_fixed(tmp[..n],mut high,iy,up*k,up,up,false)}
+    }
+    if failed {for i in 0..n {iy[i]=if i==0 {k} else {0};high[i]=if i==0 {up*k} else {0}}}
+    for i in 0..n {
+        if x[i]<0 {iy[i]=-iy[i];high[i]=-high[i]}
+        refine[i]=high[i]-up*iy[i]
+    }
+}
+
+@overflow(wrap)
+priv fn qext_pvq_write(mut r:OpusRangeEnc,mut ext:OpusRangeEnc,iy:[i32],high:[i32],refine:[i32],k:u64,bits:u32,up:i32) {
+    shape_write_pulses(mut r,iy,k)
+    let n=iy.len()
+    if n==2 {ext.uint((refine[0]+(up-1)/2).to_u32(),up.to_u32());return}
+    let entropy=(ext.s.storage*8).to_i32()-ext.tell()>(n.to_i32()-1)*(bits.to_i32()+3)+1
+    for i in 0..n-1 {qext_refine_encode(mut ext,refine[i],up,bits,entropy)}
+    if iy[n-1]==0 {ext.bits(if high[n-1]<0 {1} else {0},1)}
+}
+
+@overflow(wrap)
+priv fn qext_pvq_read(mut r:OpusRange,mut ext:OpusRange,mut iy:[i32],k:u64,bits:u32,up:i32) {
+    let _=celt_read_pulses_int(mut r,mut iy,k)
+    let n=iy.len()
+    if n==2 {
+        let refine=ext.uint(up.to_u32()).to_i32()-(up-1)/2
+        iy[0]*=up;iy[1]*=up
+        if iy[1]==0 {
+            iy[1]=if iy[0]>0 {-refine} else {refine}
+            iy[0]+=if refine.to_i64()*iy[0].to_i64()>0 {-refine} else {refine}
+        } else if iy[1]>0 {
+            iy[0]+=refine;iy[1]-=refine*if iy[0]>0 {1} else {-1}
+        } else {
+            iy[0]-=refine;iy[1]-=refine*if iy[0]>0 {1} else {-1}
+        }
+        return
+    }
+    let entropy=(ext.storage*8).to_i32()-ext.tell()>(n.to_i32()-1)*(bits.to_i32()+3)+1
+    let refine=[0i32;208]
+    for i in 0..n-1 {refine[i]=qext_refine_decode(mut ext,up,bits,entropy)}
+    let sign=if iy[n-1]==0 {ext.bits(1)!=0} else {iy[n-1]<0}
+    iy[n-1]=up*k.to_i32()
+    for i in 0..n-1 {
+        iy[i]=iy[i]*up+refine[i]
+        iy[n-1]-=fix_abs(iy[i])
+    }
+    if sign {iy[n-1]=-iy[n-1]}
+}
+
+@overflow(wrap)
+priv fn qext_residual_float(iy:[i32],mut x:[f32],gain:f32) {
+    let yy:f32=0.0
+    for v in iy {yy+=v.to_f32()*v.to_f32()}
+    let g=(1.0f32/yy.to_f64().sqrt().to_f32())*gain
+    for i in 0..x.len() {x[i]=iy[i].to_f32()*g}
+}
+
+@overflow(wrap)
+priv fn qext_residual_fixed(iy:[i32],mut x:[i32],bits:u32,gain:i32) {
+    let shift=fix_max(0,bits.to_i32()-7)
+    let sum:i64=0
+    for v in iy {sum+=v.to_i64()*v.to_i64()}
+    let yy=((sum+((1i64<<(2*shift).to_i64())>>1))>>(2*shift).to_i64()).to_i32()
+    if shift==0 {celt_fixed_residual(iy,mut x,yy,gain);return}
+    let k=celt_fix_logi(yy)>>1
+    let t=celt_fix_shift(yy,2*(k-7)-15)
+    let g=celt_fix_q31(celt_fix_rsqrt32(t),gain)
+    let sh=CELT_NORM_SHIFT+1-k-shift
+    for i in 0..x.len() {x[i]=celt_fix_q31(g,if sh>=0 {iy[i]<<sh} else {celt_fix_pshr(iy[i],-sh)})}
+}
+
+@overflow(wrap)
+priv fn qext_quantise(mut r:OpusRangeEnc,mut ext:OpusRangeEnc,mut x:[f32],k:u64,spread:i32,blocks:u64,gain:f32,resynth:bool,bits:u32) -> u32 {
+    let n=x.len()
+    let iy=[0i32;208];let hi=[0i32;208];let refine=[0i32;208]
+    let up=(1i32<<bits.to_i32())-1
+    qext_rotate(mut x,blocks,k,spread,true)
+    qext_search_float(x,mut iy[..n],mut hi[..n],mut refine[..n],k.to_i32(),up)
+    qext_pvq_write(mut r,mut ext,iy[..n],hi[..n],refine[..n],k,bits,up)
+    if resynth {qext_residual_float(hi[..n],mut x,gain);qext_rotate(mut x,blocks,k,spread,false)}
+    celt_fixed_collapse(hi[..n],blocks)
+}
+
+@overflow(wrap)
+priv fn qext_unquantise(mut r:OpusRange,mut ext:OpusRange,mut x:[f32],k:u64,spread:i32,blocks:u64,gain:f32,bits:u32) -> u32 {
+    let iy=[0i32;208]
+    let n=x.len()
+    let up=(1i32<<bits.to_i32())-1
+    qext_pvq_read(mut r,mut ext,mut iy[..n],k,bits,up)
+    qext_residual_float(iy[..n],mut x,gain)
+    qext_rotate(mut x,blocks,k,spread,false)
+    celt_fixed_collapse(iy[..n],blocks)
+}
+
+@overflow(wrap)
+priv fn qext_quantise_fixed(mut r:OpusRangeEnc,mut ext:OpusRangeEnc,mut x:[i32],k:u64,spread:i32,blocks:u64,gain:i32,resynth:bool,bits:u32) -> u32 {
+    let n=x.len()
+    let iy=[0i32;208];let hi=[0i32;208];let refine=[0i32;208]
+    let up=(1i32<<bits.to_i32())-1
+    celt_fixed_rotate(mut x,blocks,k,spread,false)
+    qext_search_fixed(x,mut iy[..n],mut hi[..n],mut refine[..n],k.to_i32(),up)
+    qext_pvq_write(mut r,mut ext,iy[..n],hi[..n],refine[..n],k,bits,up)
+    if resynth {qext_residual_fixed(hi[..n],mut x,bits,gain);celt_fixed_rotate(mut x,blocks,k,spread,true)}
+    celt_fixed_collapse(hi[..n],blocks)
+}
+
+@overflow(wrap)
+priv fn qext_unquantise_fixed(mut r:OpusRange,mut ext:OpusRange,mut x:[i32],k:u64,spread:i32,blocks:u64,gain:i32,bits:u32) -> u32 {
+    let n=x.len()
+    let iy=[0i32;208]
+    qext_pvq_read(mut r,mut ext,mut iy[..n],k,bits,(1i32<<bits.to_i32())-1)
+    qext_residual_fixed(iy[..n],mut x,bits,gain)
+    celt_fixed_rotate(mut x,blocks,k,spread,true)
+    celt_fixed_collapse(iy[..n],blocks)
+}
+
+@overflow(wrap)
+priv fn qext_cubic_float(mut x:[f32],iy:[i32],k:i32,face:u64,sign:bool,gain:f32) {
+    let sum:f32=0.0
+    for i in 0..x.len() {
+        x[i]=if i==face {(if sign {-k} else {k}).to_f32()} else {(1+2*iy[i]-k).to_f32()}
+        sum+=x[i]*x[i]
+    }
+    let mag=(1.0/sum.to_f64().sqrt()).to_f32()
+    for i in 0..x.len() {x[i]*=mag*gain}
+}
+
+@overflow(wrap)
+priv fn qext_cubic_fixed(mut x:[i32],iy:[i32],k:i32,face:u64,sign:bool,gain:i32) {
+    let sum:i32=0
+    let sh=fix_max(celt_fix_logi(k)+celt_fix_logi(x.len().to_i32())/2-13,0)
+    for i in 0..x.len() {
+        x[i]=if i==face {if sign {-k} else {k}} else {1+2*iy[i]-k}
+        sum+=celt_fix_pshr(fix_mulbb(x[i],x[i]),2*sh)
+    }
+    let s=(29-celt_fix_logi(sum))>>1
+    let mag=celt_fix_rsqrt32(sum<<(2*s+1))
+    for i in 0..x.len() {x[i]=celt_fix_shift(celt_fix_mul16(x[i],celt_fix_q31(mag,gain)),sh-s+29-CELT_NORM_SHIFT)}
+}
+
+priv fn qext_cubic_encode(mut r:OpusRangeEnc,mut x:[f32],res:u32,blocks:u64,gain:f32,resynth:bool) -> u32 {
+    let k=(1i32<<res.to_i32())-if blocks==1 {0} else {1}
+    if k<=1 {if resynth {x.fill(0.0)};return 0}
+    let face:u64=0
+    let max:f32 = -1.0
+    for i in 0..x.len() {if x[i].abs()>max {max=x[i].abs();face=i}}
+    let sign=x[face]<0.0
+    r.uint(face.to_u32(),x.len().to_u32());r.bits(if sign {1} else {0},1)
+    let iy=[0i32;208]
+    let norm=0.5*k.to_f32()/(max+1.0e-15)
+    for i in 0..x.len() {
+        iy[i]=fix_min(k-1,((x[i]+max)*norm).floor().to_i32())
+        if i!=face {r.bits(iy[i].to_u32(),res)}
+    }
+    if resynth {qext_cubic_float(mut x,iy,k,face,sign,gain)}
+    (1u32<<blocks.to_u32())-1
+}
+
+priv fn qext_cubic_decode(mut r:OpusRange,mut x:[f32],res:u32,blocks:u64,gain:f32) -> u32 {
+    let k=(1i32<<res.to_i32())-if blocks==1 {0} else {1}
+    if k<=1 {x.fill(0.0);return 0}
+    let face=r.uint(x.len().to_u32()).to_u64()
+    let sign=r.bits(1)!=0
+    let iy=[0i32;208]
+    for i in 0..x.len() {if i!=face {iy[i]=r.bits(res).to_i32()}}
+    qext_cubic_float(mut x,iy,k,face,sign,gain)
+    (1u32<<blocks.to_u32())-1
+}
+
+@overflow(wrap)
+priv fn qext_cubic_encode_fixed(mut r:OpusRangeEnc,mut x:[i32],res:u32,blocks:u64,gain:i32,resynth:bool) -> u32 {
+    let k=(1i32<<res.to_i32())-if blocks==1 {0} else {1}
+    if k<=1 {if resynth {x.fill(0)};return 0}
+    let face:u64=0
+    let max:i32 = -1
+    for i in 0..x.len() {if fix_abs(x[i])>max {max=fix_abs(x[i]);face=i}}
+    let sign=x[face]<0
+    r.uint(face.to_u32(),x.len().to_u32());r.bits(if sign {1} else {0},1)
+    let iy=[0i32;208]
+    if max!=0 {
+        let sh=30-celt_fix_logi(max)
+        let norm=celt_fix_mul16(k,celt_fix_rcp32(max<<sh))
+        for i in 0..x.len() {iy[i]=fix_min(k-1,celt_fix_q31((x[i]+max)<<(sh-1),norm)>>15)}
+    }
+    for i in 0..x.len() {if i!=face {r.bits(iy[i].to_u32(),res)}}
+    if resynth {qext_cubic_fixed(mut x,iy,k,face,sign,gain)}
+    (1u32<<blocks.to_u32())-1
+}
+
+@overflow(wrap)
+priv fn qext_cubic_decode_fixed(mut r:OpusRange,mut x:[i32],res:u32,blocks:u64,gain:i32) -> u32 {
+    let k=(1i32<<res.to_i32())-if blocks==1 {0} else {1}
+    if k<=1 {x.fill(0);return 0}
+    let face=r.uint(x.len().to_u32()).to_u64()
+    let sign=r.bits(1)!=0
+    let iy=[0i32;208]
+    for i in 0..x.len() {if i!=face {iy[i]=r.bits(res).to_i32()}}
+    qext_cubic_fixed(mut x,iy,k,face,sign,gain)
+    (1u32<<blocks.to_u32())-1
+}
