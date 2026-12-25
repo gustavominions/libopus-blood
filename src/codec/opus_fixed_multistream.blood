@@ -229,6 +229,14 @@ pub fn OpusFixedMultiEncoder.new_surround_res24(rate:u64,channels:u64,family:u64
 }
 
 pub fn OpusFixedMultiEncoder.sample_rate(e: OpusFixedMultiEncoder) -> u64 { e.rate }
+pub fn OpusFixedMultiEncoder.bandwidth(e:OpusFixedMultiEncoder)->OpusBandwidth {e.encoders[0].bandwidth()}
+
+pub fn OpusFixedMultiEncoder.config(e:OpusFixedMultiEncoder)->OpusConfig {
+    let c=e.encoders[0].config()
+    c.bitrate=e.bitrate
+    c
+}
+
 
 pub fn OpusFixedMultiEncoder.bitrate(e: OpusFixedMultiEncoder) -> i32 {
     let rate: i32 = 0

@@ -264,3 +264,25 @@ test "multistream scratch reuses decoded storage" {
     assert d.pcm.cap()==cap
     assert fd.pcm.cap()==fixed_cap
 }
+
+test "multistream and projection encoder control queries" {
+    let e=match OpusMultiEncoder.new(48000,3,2,1,[0u8,1,2],.CeltOnly) {.Some(v)=>v,_=>{assert false;return}}
+    let fe=match OpusFixedMultiEncoder.new(48000,3,2,1,[0u8,1,2],.CeltOnly) {.Some(v)=>v,_=>{assert false;return}}
+    let p=match OpusProjectionEncoder.new(48000,4,.CeltOnly) {.Some(v)=>v,_=>{assert false;return}}
+    let fp=match OpusFixedProjectionEncoder.new(48000,4,.CeltOnly) {.Some(v)=>v,_=>{assert false;return}}
+    let c=OpusConfig {bitrate:96000,complexity:3,bandwidth:.Wide,max_bandwidth:.Wide,loss:7,vbr:false}
+    assert e.configure_checked(c)&&fe.configure_checked(c)&&p.configure_checked(c)&&fp.configure_checked(c)
+    for cfg in [e.config(),fe.config(),p.config(),fp.config()] {
+        assert cfg.bitrate==96000&&cfg.complexity==3&&cfg.bandwidth==.Wide&&cfg.max_bandwidth==.Wide&&cfg.loss==7&&!cfg.vbr
+    }
+    assert e.set_bitrate(128000)&&fe.set_bitrate(128000)&&p.set_bitrate(128000)&&fp.set_bitrate(128000)
+    assert e.config().bitrate==128000&&fe.config().bitrate==128000&&p.config().bitrate==128000&&fp.config().bitrate==128000
+    assert e.encode([0i16;2880]) is .Some(_)
+    assert fe.encode([0i16;2880]) is .Some(_)
+    assert p.encode([0i16;3840]) is .Some(_)
+    assert fp.encode([0i16;3840]) is .Some(_)
+    assert e.with_stream(0,{(mut s:OpusEncoder)->OpusBandwidth=>s.bandwidth()})==.Some(e.bandwidth())
+    assert fe.with_stream(0,{(mut s:OpusFixedEncoder)->OpusBandwidth=>s.bandwidth()})==.Some(fe.bandwidth())
+    assert p.with_stream(0,{(mut s:OpusEncoder)->OpusBandwidth=>s.bandwidth()})==.Some(p.bandwidth())
+    assert fp.with_stream(0,{(mut s:OpusFixedEncoder)->OpusBandwidth=>s.bandwidth()})==.Some(fp.bandwidth())
+}

@@ -141,6 +141,14 @@ pub fn OpusMultiDecoder.new_rate(rate: u64, channels: u64, streams: u64, coupled
 }
 
 pub fn OpusMultiEncoder.sample_rate(e: OpusMultiEncoder) -> u64 { e.rate }
+pub fn OpusMultiEncoder.bandwidth(e:OpusMultiEncoder)->OpusBandwidth {e.encoders[0].bandwidth()}
+
+pub fn OpusMultiEncoder.config(e:OpusMultiEncoder)->OpusConfig {
+    let c=e.encoders[0].config()
+    c.bitrate=e.bitrate
+    c
+}
+
 
 pub fn OpusMultiEncoder.bitrate(e: OpusMultiEncoder) -> i32 {
     let rate: i32 = 0
