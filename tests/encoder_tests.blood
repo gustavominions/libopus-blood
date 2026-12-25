@@ -257,3 +257,10 @@ test "float encoder preserves pcm headroom" {
         } else {assert false}
     } else {assert false}
 }
+
+test "celt quantizes empty and one sided splits" {
+    assert shape_angle_q30([0.0f32,0.0,0.0,0.0],0,2,2,false)==0
+    assert shape_angle_q30([0.0f32,0.0,0.0,0.0],0,2,2,true)==0
+    assert shape_angle_q30([1.0f32,0.0,0.0,0.0],0,2,2,false)==0
+    assert shape_angle_q30([0.0f32,0.0,1.0,0.0],0,2,2,false)==1073741824
+}
