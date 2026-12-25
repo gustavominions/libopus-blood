@@ -196,11 +196,7 @@ priv fn enc_dred_payload(mut e:OpusEncoder,limit:u64,used:u64) -> Option<Vec<u8>
     if left>1000 {left=1000}
     left-=(left+3)/255
     if left<10 {return .None}
-    if e.dred_state is .Some(original) {let s=original;
-        let p=s.payload(e.s.dred_q,chunks,left-2)
-        e.dred_state=.Some(s)
-        return p
-    }
+    if !e.dred_state.is_empty() {return e.dred_state[0].payload(e.s.dred_q,chunks,left-2)}
     .None
 }
 

@@ -88,7 +88,7 @@ pub struct OpusEncoder {
     celt96: Vec<CeltMode>
     analysis: InfoState = InfoState {}
     dred_model:Option<DredStreamModel>=.None
-    dred_state:Option<DredStreamState>=.None
+    dred_state:Vec<DredStreamState>=Vec.new<DredStreamState>()
     dred_duration:u64=0
     s: OpusEncState
 }
@@ -300,7 +300,8 @@ pub fn OpusEncoder.in_dtx(e: OpusEncoder) -> bool {
 pub fn OpusEncoder.load_dred_model(mut e:OpusEncoder,w:NeuralWeights) -> bool {
     if DredStreamModel.new(w) is .Some(m) {
         e.dred_model=.Some(m)
-        e.dred_state=DredStreamState.new(e.rate,e.channels)
+        e.dred_state.clear()
+        if DredStreamState.new(e.rate,e.channels) is .Some(s) {e.dred_state.push(s)}
         return true
     }
     false
@@ -310,7 +311,7 @@ pub fn OpusEncoder.set_dred_duration(mut e:OpusEncoder,duration:u64) -> bool {
     if duration>104 {return false}
     e.dred_duration=duration
     if duration==0 {
-        if e.dred_state is .Some(original) {let s=original;s.clear_history();e.dred_state=.Some(s)}
+        if !e.dred_state.is_empty() {e.dred_state[0].clear_history()}
     }
     true
 }
@@ -321,7 +322,7 @@ pub fn OpusEncoder.qext(e:OpusEncoder) -> bool {e.qext}
 pub fn OpusEncoder.dred_duration(e:OpusEncoder) -> u64 {e.dred_duration}
 
 pub fn OpusEncoder.reset(mut e: OpusEncoder) {
-    if e.dred_state is .Some(original) {let s=original;s.reset();e.dred_state=.Some(s)}
+    if !e.dred_state.is_empty() {e.dred_state[0].reset()}
     e.s = OpusEncState { stream_channels: e.channels }
     e.silk = SilkEncoder.new()
     e.control = SilkEncControl {}
@@ -1149,9 +1150,8 @@ priv fn enc_frame(
 
     if e.dred_duration>0 {
         if e.dred_model is .Some(m) {
-            if e.dred_state is .Some(original) {let s=original;
-                let _=dred_stream_update(mut s,m,k.pcm[new..end],ahead,active.to_u8())
-                e.dred_state=.Some(s)
+            if !e.dred_state.is_empty() {
+                let _=dred_stream_update(mut e.dred_state[0],m,k.pcm[new..end],ahead,active.to_u8())
             }
         }
     }
@@ -1171,10 +1171,8 @@ priv fn enc_frame(
         let used = e.silk.encode(mut e.control, mut k.silk, k.pcm16[..n * chans], mut k.range, 0, active)
         if active < 0 {
             active = if e.silk.ch[0].ix.signal_type != 0 { 1 } else { 0 }
-            if e.dred_state is .Some(original) {
-                let s=original
-                for i in 0..units {s.activity[i]=active.to_u8()}
-                e.dred_state=.Some(s)
+            if !e.dred_state.is_empty() {
+                for i in 0..units {e.dred_state[0].activity[i]=active.to_u8()}
             }
         }
         if e.s.mode == .Silk { bandwidth = match e.control.khz { 8 => 0, 12 => 1, _ => 2 } }
