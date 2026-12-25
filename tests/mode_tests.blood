@@ -605,3 +605,18 @@ test "neural weight validation" {
     data[12]=65
     assert NeuralWeights.new(data) is .None
 }
+
+test "fargan pitch bounds and reset" {
+    let features=[0.0f32;20]
+    features[18]=-12.0
+    assert fargan_period(features)==256
+    features[18]=12.0
+    assert fargan_period(features)==32
+    features[18]=-0.5
+    assert fargan_period(features)==128
+    let s=FarganState.new()
+    s.initialized=true
+    s.pitch[255]=1.0
+    s.reset()
+    assert !s.initialized && s.pitch[255]==0.0
+}

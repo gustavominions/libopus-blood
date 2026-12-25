@@ -1,0 +1,30 @@
+namespace opus
+@overflow(wrap)
+priv fn fargan_hash(h0:u64,x:[f32]) -> u64 {
+    let h=h0
+    for v in x {h=(h^v.to_bits().to_u64())*1099511628211}
+    h
+}
+@overflow(wrap)
+pub fn main() -> u8 needs {std.sys.Stdio,std.sys.Fs} fails {std.sys.IoError} {
+    let data=std.sys.Fs.read("weights_blob_fargan.bin")?
+    let weights=match NeuralWeights.new(data) {.Some(v)=>v,_=>return 1}
+    let m=match FarganModel.new(weights) {.Some(v)=>v,_=>return 2}
+    for trial in 0..128u64 {
+        let seed:u32=0x49371f13+trial.to_u32()
+        let s=FarganState.new()
+        let pcm=[0.0f32;320]
+        let features=[0.0f32;100]
+        for i in 0..320u64 {seed=celt_rand(seed);pcm[i]=((seed>>16).to_i32()-32768).to_f32()/131072.0}
+        for i in 0..100u64 {seed=celt_rand(seed);features[i]=((seed>>16).to_i32()-32768).to_f32()/16384.0}
+        if !s.continue_from(m,pcm,features) {return 3}
+        let h:u64=14695981039346656037
+        for i in 0..1+trial%8 {
+            for j in 0..20u64 {seed=celt_rand(seed);features[j]=((seed>>16).to_i32()-32768).to_f32()/16384.0}
+            if !s.synthesize(m,mut pcm[..160],features[..20]) {return 4}
+            h=fargan_hash(h,pcm[..160])
+        }
+        std.sys.Stdio.write_out(std.bytes.of_str("$trial $h\n"))?
+    }
+    0
+}

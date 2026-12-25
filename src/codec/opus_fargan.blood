@@ -1,0 +1,185 @@
+// Copyright (c) 2023 Amazon.
+// See LICENSE.
+namespace opus
+
+pub struct FarganModel {
+    cond_net_pembed:NeuralLinear
+    cond_net_fdense1:NeuralLinear
+    cond_net_fconv1:NeuralLinear
+    cond_net_fdense2:NeuralLinear
+    sig_net_cond_gain_dense:NeuralLinear
+    sig_net_fwc0_conv:NeuralLinear
+    sig_net_fwc0_glu_gate:NeuralLinear
+    sig_net_gru1_input:NeuralLinear
+    sig_net_gru1_recurrent:NeuralLinear
+    sig_net_gru2_input:NeuralLinear
+    sig_net_gru2_recurrent:NeuralLinear
+    sig_net_gru3_input:NeuralLinear
+    sig_net_gru3_recurrent:NeuralLinear
+    sig_net_gru1_glu_gate:NeuralLinear
+    sig_net_gru2_glu_gate:NeuralLinear
+    sig_net_gru3_glu_gate:NeuralLinear
+    sig_net_skip_glu_gate:NeuralLinear
+    sig_net_skip_dense:NeuralLinear
+    sig_net_sig_dense_out:NeuralLinear
+    sig_net_gain_dense_out:NeuralLinear
+}
+
+pub fn FarganModel.new(w:NeuralWeights) -> Option<FarganModel> {
+    .Some(FarganModel {
+        cond_net_pembed:neural_load_linear(w,NeuralLinearSpec {bias:"cond_net_pembed_bias", floats:"cond_net_pembed_weights_float", inputs:224, outputs:12})?,
+        cond_net_fdense1:neural_load_linear(w,NeuralLinearSpec {bias:"cond_net_fdense1_bias", floats:"cond_net_fdense1_weights_float", inputs:32, outputs:64})?,
+        cond_net_fconv1:neural_load_linear(w,NeuralLinearSpec {bias:"cond_net_fconv1_bias", subias:"cond_net_fconv1_subias", weights:"cond_net_fconv1_weights_int8", floats:"cond_net_fconv1_weights_float", scale:"cond_net_fconv1_scale", inputs:192, outputs:128})?,
+        cond_net_fdense2:neural_load_linear(w,NeuralLinearSpec {bias:"cond_net_fdense2_bias", subias:"cond_net_fdense2_subias", weights:"cond_net_fdense2_weights_int8", floats:"cond_net_fdense2_weights_float", scale:"cond_net_fdense2_scale", inputs:128, outputs:320})?,
+        sig_net_cond_gain_dense:neural_load_linear(w,NeuralLinearSpec {bias:"sig_net_cond_gain_dense_bias", floats:"sig_net_cond_gain_dense_weights_float", inputs:80, outputs:1})?,
+        sig_net_fwc0_conv:neural_load_linear(w,NeuralLinearSpec {bias:"sig_net_fwc0_conv_bias", subias:"sig_net_fwc0_conv_subias", weights:"sig_net_fwc0_conv_weights_int8", floats:"sig_net_fwc0_conv_weights_float", scale:"sig_net_fwc0_conv_scale", inputs:328, outputs:192})?,
+        sig_net_fwc0_glu_gate:neural_load_linear(w,NeuralLinearSpec {bias:"sig_net_fwc0_glu_gate_bias", subias:"sig_net_fwc0_glu_gate_subias", weights:"sig_net_fwc0_glu_gate_weights_int8", floats:"sig_net_fwc0_glu_gate_weights_float", scale:"sig_net_fwc0_glu_gate_scale", inputs:192, outputs:192})?,
+        sig_net_gru1_input:neural_load_linear(w,NeuralLinearSpec {subias:"sig_net_gru1_input_subias", weights:"sig_net_gru1_input_weights_int8", floats:"sig_net_gru1_input_weights_float", scale:"sig_net_gru1_input_scale", inputs:272, outputs:480})?,
+        sig_net_gru1_recurrent:neural_load_linear(w,NeuralLinearSpec {subias:"sig_net_gru1_recurrent_subias", weights:"sig_net_gru1_recurrent_weights_int8", floats:"sig_net_gru1_recurrent_weights_float", scale:"sig_net_gru1_recurrent_scale", inputs:160, outputs:480})?,
+        sig_net_gru2_input:neural_load_linear(w,NeuralLinearSpec {subias:"sig_net_gru2_input_subias", weights:"sig_net_gru2_input_weights_int8", floats:"sig_net_gru2_input_weights_float", scale:"sig_net_gru2_input_scale", inputs:240, outputs:384})?,
+        sig_net_gru2_recurrent:neural_load_linear(w,NeuralLinearSpec {subias:"sig_net_gru2_recurrent_subias", weights:"sig_net_gru2_recurrent_weights_int8", floats:"sig_net_gru2_recurrent_weights_float", scale:"sig_net_gru2_recurrent_scale", inputs:128, outputs:384})?,
+        sig_net_gru3_input:neural_load_linear(w,NeuralLinearSpec {subias:"sig_net_gru3_input_subias", weights:"sig_net_gru3_input_weights_int8", floats:"sig_net_gru3_input_weights_float", scale:"sig_net_gru3_input_scale", inputs:208, outputs:384})?,
+        sig_net_gru3_recurrent:neural_load_linear(w,NeuralLinearSpec {subias:"sig_net_gru3_recurrent_subias", weights:"sig_net_gru3_recurrent_weights_int8", floats:"sig_net_gru3_recurrent_weights_float", scale:"sig_net_gru3_recurrent_scale", inputs:128, outputs:384})?,
+        sig_net_gru1_glu_gate:neural_load_linear(w,NeuralLinearSpec {bias:"sig_net_gru1_glu_gate_bias", subias:"sig_net_gru1_glu_gate_subias", weights:"sig_net_gru1_glu_gate_weights_int8", floats:"sig_net_gru1_glu_gate_weights_float", scale:"sig_net_gru1_glu_gate_scale", inputs:160, outputs:160})?,
+        sig_net_gru2_glu_gate:neural_load_linear(w,NeuralLinearSpec {bias:"sig_net_gru2_glu_gate_bias", subias:"sig_net_gru2_glu_gate_subias", weights:"sig_net_gru2_glu_gate_weights_int8", floats:"sig_net_gru2_glu_gate_weights_float", scale:"sig_net_gru2_glu_gate_scale", inputs:128, outputs:128})?,
+        sig_net_gru3_glu_gate:neural_load_linear(w,NeuralLinearSpec {bias:"sig_net_gru3_glu_gate_bias", subias:"sig_net_gru3_glu_gate_subias", weights:"sig_net_gru3_glu_gate_weights_int8", floats:"sig_net_gru3_glu_gate_weights_float", scale:"sig_net_gru3_glu_gate_scale", inputs:128, outputs:128})?,
+        sig_net_skip_glu_gate:neural_load_linear(w,NeuralLinearSpec {bias:"sig_net_skip_glu_gate_bias", subias:"sig_net_skip_glu_gate_subias", weights:"sig_net_skip_glu_gate_weights_int8", floats:"sig_net_skip_glu_gate_weights_float", scale:"sig_net_skip_glu_gate_scale", inputs:128, outputs:128})?,
+        sig_net_skip_dense:neural_load_linear(w,NeuralLinearSpec {bias:"sig_net_skip_dense_bias", subias:"sig_net_skip_dense_subias", weights:"sig_net_skip_dense_weights_int8", floats:"sig_net_skip_dense_weights_float", scale:"sig_net_skip_dense_scale", inputs:688, outputs:128})?,
+        sig_net_sig_dense_out:neural_load_linear(w,NeuralLinearSpec {bias:"sig_net_sig_dense_out_bias", subias:"sig_net_sig_dense_out_subias", weights:"sig_net_sig_dense_out_weights_int8", floats:"sig_net_sig_dense_out_weights_float", scale:"sig_net_sig_dense_out_scale", inputs:128, outputs:40})?,
+        sig_net_gain_dense_out:neural_load_linear(w,NeuralLinearSpec {bias:"sig_net_gain_dense_out_bias", floats:"sig_net_gain_dense_out_weights_float", inputs:192, outputs:4})?,
+    })
+}
+
+pub struct FarganState {
+    initialized:bool=false
+    deemph:f32=0.0
+    pitch:[f32;256]=[0.0;256]
+    cond_mem:[f32;128]=[0.0;128]
+    fwc_mem:[f32;328]=[0.0;328]
+    gru1:[f32;160]=[0.0;160]
+    gru2:[f32;128]=[0.0;128]
+    gru3:[f32;128]=[0.0;128]
+    last_period:i32=0
+}
+
+pub fn FarganState.new() -> FarganState {FarganState {}}
+pub fn FarganState.reset(mut s:FarganState) {s=FarganState {}}
+
+priv fn fargan_period(features:[f32]) -> i32 {
+    let pitch=(features[18]+1.5).to_f64()
+    if pitch<=0.0 {return 256}
+    if pitch>=3.0 {return 32}
+    let period=(0.5+256.0/std.f64.pow(2.0,pitch)).floor().to_i32()
+    fix_limit(period,32,256)
+}
+
+priv fn fargan_cond(m:FarganModel,mut s:FarganState,mut cond:[f32],features:[f32],period:i32) {
+    let input=[0.0f32;32]
+    let conv=[0.0f32;64]
+    let hidden=[0.0f32;128]
+    let at=fix_limit(period-32,0,223).to_u64()*12
+    for i in 0..20u64 {input[i]=features[i]}
+    for i in 0..12u64 {input[20+i]=m.cond_net_pembed.floats[at+i]}
+    neural_dense(m.cond_net_fdense1,mut conv,input,.Tanh)
+    neural_conv1d(m.cond_net_fconv1,mut hidden,mut s.cond_mem,conv,1,.Tanh)
+    neural_dense(m.cond_net_fdense2,mut cond,hidden,.Tanh)
+}
+
+priv fn fargan_subframe(m:FarganModel,mut s:FarganState,mut pcm:[f32],cond:[f32],period:i32) {
+    let gain=[0.0f32;1]
+    neural_dense(m.sig_net_cond_gain_dense,mut gain,cond,.Linear)
+    let g=std.f64.exp(gain[0].to_f64()).to_f32()
+    let inv=1.0/(1.0e-5+g)
+    let pred=[0.0f32;44]
+    let prev=[0.0f32;40]
+    let pos=254-period
+    for i in 0..44u64 {
+        pred[i]=std.f32.min(1.0,std.f32.max(-1.0,inv*s.pitch[fix_max(0,pos).to_u64()]))
+        pos+=1
+        if pos==256 {pos-=period}
+    }
+    for i in 0..40u64 {prev[i]=std.f32.max(-1.0,std.f32.min(1.0,inv*s.pitch[216+i]))}
+    let input=[0.0f32;164]
+    for i in 0..80u64 {input[i]=cond[i]}
+    for i in 0..44u64 {input[80+i]=pred[i]}
+    for i in 0..40u64 {input[124+i]=prev[i]}
+    let conv=[0.0f32;192]
+    let g1=[0.0f32;272]
+    let g2=[0.0f32;240]
+    let g3=[0.0f32;208]
+    let gate=[0.0f32;4]
+    neural_conv1d(m.sig_net_fwc0_conv,mut conv,mut s.fwc_mem,input,1,.Tanh)
+    neural_glu(m.sig_net_fwc0_glu_gate,mut g1[..192],conv)
+    neural_dense(m.sig_net_gain_dense_out,mut gate,g1[..192],.Sigmoid)
+    for i in 0..40u64 {g1[192+i]=gate[0]*pred[i+2];g1[232+i]=prev[i]}
+    neural_gru(m.sig_net_gru1_input,m.sig_net_gru1_recurrent,mut s.gru1,g1)
+    neural_glu(m.sig_net_gru1_glu_gate,mut g2[..160],s.gru1)
+    for i in 0..40u64 {g2[160+i]=gate[1]*pred[i+2];g2[200+i]=prev[i]}
+    neural_gru(m.sig_net_gru2_input,m.sig_net_gru2_recurrent,mut s.gru2,g2)
+    neural_glu(m.sig_net_gru2_glu_gate,mut g3[..128],s.gru2)
+    for i in 0..40u64 {g3[128+i]=gate[2]*pred[i+2];g3[168+i]=prev[i]}
+    neural_gru(m.sig_net_gru3_input,m.sig_net_gru3_recurrent,mut s.gru3,g3)
+    let skip=[0.0f32;688]
+    neural_glu(m.sig_net_gru3_glu_gate,mut skip[288..416],s.gru3)
+    for i in 0..160u64 {skip[i]=g2[i]}
+    for i in 0..128u64 {skip[160+i]=g3[i]}
+    for i in 0..192u64 {skip[416+i]=g1[i]}
+    for i in 0..40u64 {skip[608+i]=gate[3]*pred[i+2];skip[648+i]=prev[i]}
+    let hidden=[0.0f32;128]
+    let gated=[0.0f32;128]
+    neural_dense(m.sig_net_skip_dense,mut hidden,skip,.Tanh)
+    neural_glu(m.sig_net_skip_glu_gate,mut gated,hidden)
+    neural_dense(m.sig_net_sig_dense_out,mut pcm[..40],gated,.Tanh)
+    for i in 0..40u64 {pcm[i]*=g}
+    for i in 0..216u64 {s.pitch[i]=s.pitch[40+i]}
+    for i in 0..40u64 {s.pitch[216+i]=pcm[i]}
+    for i in 0..40u64 {
+        pcm[i]+=0.85*s.deemph
+        s.deemph=pcm[i]
+    }
+}
+
+pub fn FarganState.continue_from(mut s:FarganState,m:FarganModel,pcm:[f32],features:[f32]) -> bool {
+    if pcm.len()!=320||features.len()!=100 {return false}
+    for v in pcm {if !v.is_finite() {return false}}
+    for v in features {if !v.is_finite() {return false}}
+    s.reset()
+    let cond=[0.0f32;320]
+    let period:i32=0
+    for i in 0..5u64 {
+        let v=features[20*i..20*(i+1)]
+        s.last_period=period
+        period=fargan_period(v)
+        fargan_cond(m,mut s,mut cond,v,period)
+    }
+    let x=[0.0f32;320]
+    for i in 1..320u64 {x[i]=pcm[i]-0.85*pcm[i-1]}
+    for i in 0..160u64 {s.pitch[96+i]=x[i]}
+    s.initialized=true
+    let dummy=[0.0f32;40]
+    for i in 0..4u64 {
+        fargan_subframe(m,mut s,mut dummy,cond[i*80..(i+1)*80],s.last_period)
+        for j in 0..40u64 {s.pitch[216+j]=x[160+40*i+j]}
+    }
+    s.deemph=pcm[319]
+    true
+}
+
+pub fn FarganState.synthesize(mut s:FarganState,m:FarganModel,mut pcm:[f32],features:[f32]) -> bool {
+    if !s.initialized||pcm.len()<160||features.len()!=20 {return false}
+    for v in features {if !v.is_finite() {return false}}
+    let period=fargan_period(features)
+    let cond=[0.0f32;320]
+    fargan_cond(m,mut s,mut cond,features,period)
+    for i in 0..4u64 {fargan_subframe(m,mut s,mut pcm[i*40..(i+1)*40],cond[i*80..(i+1)*80],s.last_period)}
+    s.last_period=period
+    true
+}
+
+pub fn FarganState.synthesize16(mut s:FarganState,m:FarganModel,mut pcm:[i16],features:[f32]) -> bool {
+    if pcm.len()<160 {return false}
+    let f=[0.0f32;160]
+    if !s.synthesize(m,mut f,features) {return false}
+    for i in 0..160u64 {pcm[i]=(0.5+std.f32.min(32767.0,std.f32.max(-32767.0,32768.0*f[i]))).floor().to_i16()}
+    true
+}
