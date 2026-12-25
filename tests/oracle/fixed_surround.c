@@ -1,0 +1,53 @@
+#include <stdio.h>
+#include <stdlib.h>
+#include <math.h>
+#include <stdint.h>
+#include "opus.h"
+#include "opus_custom.h"
+#include "opus_private.h"
+#include "modes.h"
+
+void surround_analysis(const CELTMode *, const void *, celt_glog *, opus_val32 *, opus_val32 *, int, int, int, int, opus_copy_channel_in_func, int);
+static void copy_pcm(opus_res *dst, int dst_stride, const void *pcm, int stride, int channel, int n, void *unused)
+{
+    const opus_int16 *src=pcm;
+    (void)unused;
+    for (int i=0;i<n;i++) dst[i*dst_stride]=INT16TORES(src[i*stride+channel]);
+}
+
+int main(void)
+{
+    int err, count=0;
+    
+    const CELTMode *mode=opus_custom_mode_create(48000,960,&err);
+    if (!mode || err) return 1;
+    int rates[]={8000,12000,16000,24000,48000}, durations[]={1,2,4,8,16,24,48};
+    for (int r=0;r<5;r++) for (int channels=3;channels<=8;channels++) for (int j=0;j<7;j++) {
+        int n=rates[r]*durations[j]/400;
+        opus_int16 *pcm=malloc(n*channels*sizeof(*pcm));
+        if (!pcm) return 2;
+        opus_val32 mem[960]={0},pre[8]={0}; celt_glog mask[168];
+        uint32_t seed=0x923a71ef;
+        for (int frame=0;frame<3;frame++) {
+            for (int i=0;i<n*channels;i++) {
+                seed^=seed<<13;
+                seed^=seed>>17;
+                seed^=seed<<5;
+                pcm[i]=frame==2?0:((int)(seed&65535)-32768)/(1+2*(i%channels));
+            }
+            surround_analysis(mode,pcm,mask,mem,pre,n,120,channels,rates[r],copy_pcm,0);
+            for (int i=0;i<channels*21;i++) {
+                int v;
+                if (scanf("%d",&v)!=1) return 3;
+                if (v!=mask[i]) {
+                    fprintf(stderr,"fixed surround %d %d %d %d %d: %d/%d\n",rates[r],channels,durations[j],frame,i,mask[i],v);
+                    return 4;
+                }
+            }
+            count+=channels*21;
+        }
+        free(pcm);
+    }
+    printf("%d fixed surround mask values match native exactly\n",count);
+    return 0;
+}

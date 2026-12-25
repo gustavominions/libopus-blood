@@ -547,3 +547,16 @@ test "fixed multistream and projection encoding" {
         } else {assert false}
     } else {assert false}
 }
+
+test "fixed surround analysis" {
+    if celt_mode_new(48000,960) is .Some(mode) {
+        if celt_fixed_mdct_new(mode) is .Some(m) {
+            let s=FixedSurroundState {}
+            let pcm=[0i16;960]
+            for i in 0..pcm.len() {pcm[i]=(((i*137)%1009).to_i32()-504).to_i16()}
+            fixed_surround_analysis(mut s,mode,m,6,8000,160,pcm)
+            for i in 0..21u64 {assert s.mask[105+i]==0}
+            assert s.mask[0]!=0
+        } else {assert false}
+    } else {assert false}
+}
