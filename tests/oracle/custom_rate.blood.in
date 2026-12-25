@@ -1,0 +1,46 @@
+namespace opus
+
+@overflow(wrap)
+pub fn main() -> u8 needs { std.sys.Stdio } fails { std.sys.IoError } {
+    for rate in [8000u64,12000,16000,22050,24000,32000,44100,48000,64000,96000] {
+        for frame in [40u64,60,80,90,120,128,160,180,240,256,320,360,480,512,640,720,960,1024] {
+            if celt_mode_new(rate,frame) is .Some(m) {
+                let view=CeltRateView { bands:m.bands, allocation:m.allocation, logn:m.logn }
+                for lm in 0..m.max_lm+1 {
+                    for ch in [1u64,2] {
+                        let end=m.effective
+                        let cap=celt_mode_caps(m,lm,ch)
+                        for budget in [64i32,320,1200,6000] {
+                            let start:u64=if budget==320 { 2 } else { 0 }
+                            let offsets=[0i32;25]
+                            if budget==1200 { offsets[start+2]=48 }
+                            let trim:i32=if budget==64 { 0 } else if budget==6000 { 10 } else { 5 }
+                            let r=OpusRangeEnc.new(1024)
+                            let a=enc_allocate_mode(view,mut r,start,end,offsets,cap,trim,budget,ch,lm,end-2,true,end-1,end-1)
+                            let rng=r.s.rng
+                            let coded=a.coded
+                            let balance=a.balance
+                            let intensity=a.intensity
+                            let dual:u64=if a.dual { 1 } else { 0 }
+                            std.sys.Stdio.write_out(std.bytes.of_str("$rate $frame $lm $ch $budget $start $end $trim $coded $balance $intensity $dual $rng\n"))?
+                            for j in start..end {
+                                let p=a.pulses[j]
+                                let f=a.fine[j]
+                                let l:u64=if a.late[j] { 1 } else { 0 }
+                                std.sys.Stdio.write_out(std.bytes.of_str("$p $f $l "))?
+                            }
+                            std.sys.Stdio.write_out(std.bytes.of_str("\n"))?
+                            r.finish()
+                            let buf=r.output()
+                            let d=OpusRange.new(buf)
+                            let b=celt_allocate_mode(view,mut d,start,end,offsets,cap,trim,budget,ch,lm)
+                            if b.coded!=coded || b.balance!=balance || b.intensity!=intensity || b.dual!=a.dual || d.rng!=rng { return 2 }
+                            for j in start..end { if a.pulses[j]!=b.pulses[j] || a.fine[j]!=b.fine[j] || a.late[j]!=b.late[j] { return 3 } }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    0
+}
