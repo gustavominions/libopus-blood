@@ -29,7 +29,7 @@ pub fn OpusQext96Decoder.final_range(d:OpusQext96Decoder) -> u32 {d.range}
 pub fn OpusQext96Decoder.last_packet_duration(d:OpusQext96Decoder) -> u64 {d.duration}
 pub fn OpusQext96Decoder.channels(d:OpusQext96Decoder) -> u64 {d.celt.chans}
 pub fn OpusQext96Decoder.sample_rate(d:OpusQext96Decoder) -> u64 {96000}
-pub fn OpusQext96Decoder.pitch(d:OpusQext96Decoder) -> u64 {d.celt.comb.period*2}
+pub fn OpusQext96Decoder.pitch(d:OpusQext96Decoder) -> u64 {d.celt.comb.period}
 pub fn OpusQext96Decoder.set_phase_inversion_disabled(mut d:OpusQext96Decoder,value:bool) {d.celt.no_inversion=value}
 
 @overflow(wrap)
@@ -117,7 +117,7 @@ pub fn OpusFixedQext96Decoder.final_range(d:OpusFixedQext96Decoder) -> u32 {d.ra
 pub fn OpusFixedQext96Decoder.last_packet_duration(d:OpusFixedQext96Decoder) -> u64 {d.duration}
 pub fn OpusFixedQext96Decoder.channels(d:OpusFixedQext96Decoder) -> u64 {d.celt.chans}
 pub fn OpusFixedQext96Decoder.sample_rate(d:OpusFixedQext96Decoder) -> u64 {96000}
-pub fn OpusFixedQext96Decoder.pitch(d:OpusFixedQext96Decoder) -> u64 {d.celt.comb.period*2}
+pub fn OpusFixedQext96Decoder.pitch(d:OpusFixedQext96Decoder) -> u64 {d.celt.comb.period}
 pub fn OpusFixedQext96Decoder.set_phase_inversion_disabled(mut d:OpusFixedQext96Decoder,value:bool) {d.celt.no_inversion=value}
 
 @overflow(wrap)

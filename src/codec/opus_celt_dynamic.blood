@@ -457,6 +457,8 @@ priv fn celt_dynamic_conceal(mut s: CeltDynamicDecoder,mode: CeltMode,mut k: Cel
         }
         s.rng=seed
         if !celt_dynamic_synthesis(mut s,mode,mut k,n,lm,s.chans,start,end,false,false) { return false }
+        s.comb.period=std.num.max(15,s.comb.period)
+        s.comb_old.period=std.num.max(15,s.comb_old.period)
         for c in 0..s.chans {
             let at=c*size+celt_mode_history(mode)-n
             celt_comb_dynamic(mut s.mem,at,mode.short,s.comb_old,s.comb,mode)

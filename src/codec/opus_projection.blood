@@ -128,17 +128,17 @@ pub fn OpusProjectionDecoder.decode_fec_float(mut d: OpusProjectionDecoder, pack
 }
 
 pub fn OpusProjectionDecoder.conceal(mut d: OpusProjectionDecoder, samples: u64, mut pcm: [i16]) -> u64 {
-    let unit = 120 / d.decoder.downsample
+    let unit = 120*d.decoder.scale/d.decoder.downsample
     match d.decode_fec([], samples / unit * unit, mut pcm) { .Some(n) => n, .None => 0 }
 }
 
 pub fn OpusProjectionDecoder.conceal24(mut d: OpusProjectionDecoder, samples: u64, mut pcm: [i32]) -> u64 {
-    let unit = 120 / d.decoder.downsample
+    let unit = 120*d.decoder.scale/d.decoder.downsample
     match d.decode_fec24([], samples / unit * unit, mut pcm) { .Some(n) => n, .None => 0 }
 }
 
 pub fn OpusProjectionDecoder.conceal_float(mut d: OpusProjectionDecoder, samples: u64, mut pcm: [f32]) -> u64 {
-    let unit = 120 / d.decoder.downsample
+    let unit = 120*d.decoder.scale/d.decoder.downsample
     match d.decode_fec_float([], samples / unit * unit, mut pcm) { .Some(n) => n, .None => 0 }
 }
 
