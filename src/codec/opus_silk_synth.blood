@@ -132,7 +132,7 @@ priv fn silk_core(mut c: SilkChannel, mut k: SilkControl, mut out: [i16], q: [i1
 priv fn silk_frame(mut c: SilkChannel, mut r: OpusRange, mut out: [i16], lost: bool, fec: bool, coding: SilkCoding,lace:Vec<LaceModel>,nolace:Vec<NoLaceModel>,method:u64) {
     let n = c.frame_len
     let k = SilkControl {}
-    if c.osce.is_empty()&&(!lace.is_empty()||!nolace.is_empty()) {c.osce.push(OsceDecodeState {})}
+    if c.osce.is_empty()&&(!lace.is_empty()||!nolace.is_empty()) {c.osce=Vec.with_capacity<OsceDecodeState>(1);c.osce.push(OsceDecodeState {})}
     if !c.osce.is_empty()&&c.osce[0].method!=method {osce_reset(mut c.osce[0],method)}
     if !lost {
         let start=r.tell()

@@ -16,6 +16,7 @@ pub fn main() -> u8 needs {std.sys.Stdio,std.sys.Fs} fails {std.sys.IoError} {
                         let k=OpusEncScratch.new()
                         e.set_qext(ORACLE_QEXT)
                         if !e.load_dred_model(w)||!e.set_dred_duration(100) {return 3}
+                        if e.dred_state.cap()!=1||e.dred_model.cap()!=1 {return 3}
                         e.configure_checked(OpusConfig {bitrate:(if ORACLE_QEXT {256000} else {64000})*channels.to_i32(),loss:20,complexity:9,vbr,constrained:false})
                         let n=rate*units/400
                         let pcm=Vec.filled(n*channels,0i16)

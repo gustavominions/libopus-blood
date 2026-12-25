@@ -80,8 +80,8 @@ pub fn OpusCustomEncoder.new(mode: OpusCustomMode) -> OpusCustomEncoder {
     codec.lsb = 24
     let scratch=Vec.new<CeltEncScratch>()
     let dynamic=Vec.new<CustomDynamicEncoder>()
-    if mode.standard { scratch.push(CeltEncScratch.new()) }
-    else if celt_mode_new(mode.rate,mode.frame_size) is .Some(m) { dynamic.push(CustomDynamicEncoder { mode:m }) }
+    if mode.standard { scratch=Vec.with_capacity<CeltEncScratch>(1); scratch.push(CeltEncScratch.new()) }
+    else if celt_mode_new(mode.rate,mode.frame_size) is .Some(m) { dynamic=Vec.with_capacity<CustomDynamicEncoder>(1); dynamic.push(CustomDynamicEncoder { mode:m }) }
     OpusCustomEncoder { mode,codec,scratch,dynamic,coded:mode.channels,end:mode.bands }
 }
 
@@ -95,7 +95,7 @@ pub fn OpusCustomEncoder.new_qext(rate:u64,frame_size:u64,channels:u64) -> Optio
     codec.lsb=24
     codec.qext=true
     codec.past=Vec.filled(channels*ENC_PAST*celt_mode_qscale(m),0.0f32)
-    let dynamic=Vec.new<CustomDynamicEncoder>()
+    let dynamic=Vec.with_capacity<CustomDynamicEncoder>(1)
     dynamic.push(CustomDynamicEncoder {mode:m})
     .Some(OpusCustomEncoder {mode,codec,scratch:Vec.new<CeltEncScratch>(),dynamic,coded:channels,end:mode.bands})
 }
@@ -104,9 +104,10 @@ pub fn OpusCustomDecoder.new(mode: OpusCustomMode) -> OpusCustomDecoder {
     let codec=Vec.new<CeltDecoder>()
     let scratch=Vec.new<CeltScratch>()
     let dynamic=Vec.new<CustomDynamicDecoder>()
-    if mode.standard { codec.push(CeltDecoder.new(mode.channels)); scratch.push(CeltScratch {}) }
+    if mode.standard { codec=Vec.with_capacity<CeltDecoder>(1);scratch=Vec.with_capacity<CeltScratch>(1);codec.push(CeltDecoder.new(mode.channels));scratch.push(CeltScratch {}) }
     else if celt_mode_new(mode.rate,mode.frame_size) is .Some(m) {
         let state=celt_dynamic_decoder_new(m,mode.channels)
+        dynamic=Vec.with_capacity<CustomDynamicDecoder>(1)
         dynamic.push(CustomDynamicDecoder { mode:m,codec:state })
     }
     OpusCustomDecoder { mode,codec,scratch,dynamic,coded:mode.channels,end:mode.bands }
@@ -116,7 +117,7 @@ pub fn OpusCustomDecoder.new_qext(rate:u64,frame_size:u64,channels:u64) -> Optio
     if channels<1||channels>2 {return .None}
     let m=celt_mode_new_qext(rate,frame_size)?
     let mode=OpusCustomMode {frame_size,channels,rate,short:m.short,max_lm:m.max_lm,overlap:m.overlap,bands:m.effective,standard:false}
-    let dynamic=Vec.new<CustomDynamicDecoder>()
+    let dynamic=Vec.with_capacity<CustomDynamicDecoder>(1)
     dynamic.push(CustomDynamicDecoder {codec:celt_dynamic_decoder_new(m,channels),mode:m})
     .Some(OpusCustomDecoder {mode,codec:Vec.new<CeltDecoder>(),scratch:Vec.new<CeltScratch>(),dynamic,coded:channels,end:mode.bands})
 }

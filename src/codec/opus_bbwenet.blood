@@ -196,7 +196,7 @@ priv fn bwe_crossfade(mut y:[i16],x:[i16]) {
 
 priv fn bwe_resample(mut c:SilkChannel,m:Vec<BweModel>,active:bool,prev:u64,x:[i16],mut y:[i16]) {
     if active {
-        if c.bwe.is_empty() {c.bwe.push(BweState.new())}
+        if c.bwe.is_empty() {c.bwe=Vec.with_capacity<BweState>(1);c.bwe.push(BweState.new())}
         else if prev!=2 {c.bwe[0].reset()}
         let _=c.bwe[0].process(m[0],x,mut y)
         if prev==1 {

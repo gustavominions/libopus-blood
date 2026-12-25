@@ -82,6 +82,7 @@ priv fn opus_decoder_new(rate: u64, channels: u64) -> OpusDecoder {
         if celt_mode_new_qext(96000,1920) is .Some(mode) {
             let core=celt_dynamic_decoder_new(mode,channels)
             celt.no_inversion=core.no_inversion
+            celt96=Vec.with_capacity<OpusCelt96>(1)
             celt96.push(OpusCelt96 {mode,core})
         }
     }
@@ -153,9 +154,9 @@ pub fn OpusDecoder.load_osce_model(mut d:OpusDecoder,w:NeuralWeights) -> bool {
     let lace=Vec.new<LaceModel>()
     let nolace=Vec.new<NoLaceModel>()
     let bwe=Vec.new<BweModel>()
-    if LaceModel.new(w) is .Some(m) {lace.push(m)}
-    if NoLaceModel.new(w) is .Some(m) {nolace.push(m)}
-    if BweModel.new(w) is .Some(m) {bwe.push(m)}
+    if LaceModel.new(w) is .Some(m) {lace=Vec.with_capacity<LaceModel>(1);lace.push(m)}
+    if NoLaceModel.new(w) is .Some(m) {nolace=Vec.with_capacity<NoLaceModel>(1);nolace.push(m)}
+    if BweModel.new(w) is .Some(m) {bwe=Vec.with_capacity<BweModel>(1);bwe.push(m)}
     if lace.is_empty()&&nolace.is_empty()&&bwe.is_empty() {return false}
     d.silk.lace=lace
     d.silk.nolace=nolace

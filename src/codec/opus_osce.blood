@@ -59,10 +59,10 @@ priv fn osce_enhance(mut s:OsceDecodeState,lace:Vec<LaceModel>,nolace:Vec<NoLace
     let y=[0.0f32;320]
     for i in 0..320u64 {x[i]=out[i].to_f32()/32768.0}
     let ok=if s.method==1 {
-        if s.lace.is_empty() {s.lace.push(LaceState {})}
+        if s.lace.is_empty() {s.lace=Vec.with_capacity<LaceState>(1);s.lace.push(LaceState {})}
         s.lace[0].process(lace[0],mut y,x,features,count,periods)
     } else {
-        if s.nolace.is_empty() {s.nolace.push(NoLaceState {})}
+        if s.nolace.is_empty() {s.nolace=Vec.with_capacity<NoLaceState>(1);s.nolace.push(NoLaceState {})}
         s.nolace[0].process(nolace[0],mut y,x,features,count,periods)
     }
     if ok {

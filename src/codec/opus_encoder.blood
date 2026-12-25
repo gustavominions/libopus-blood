@@ -182,7 +182,7 @@ pub fn OpusEncoder.new(rate: u64, channels: u64, application: OpusApplication) -
         _ => return .None
     }
     let celt96=Vec.new<CeltMode>()
-    if rate==96000 {celt96.push(celt_mode_new_qext(96000,1920)?)}
+    if rate==96000 {celt96=Vec.with_capacity<CeltMode>(1);celt96.push(celt_mode_new_qext(96000,1920)?)}
     let e = OpusEncoder {
         application
         rate
@@ -300,9 +300,13 @@ pub fn OpusEncoder.in_dtx(e: OpusEncoder) -> bool {
 pub fn OpusEncoder.load_dred_model(mut e:OpusEncoder,w:NeuralWeights) -> bool {
     if DredStreamModel.new(w) is .Some(m) {
         e.dred_model.clear()
+        if e.dred_model.cap()==0 {e.dred_model=Vec.with_capacity<DredStreamModel>(1)}
         e.dred_model.push(m)
         e.dred_state.clear()
-        if DredStreamState.new(e.rate,e.channels) is .Some(s) {e.dred_state.push(s)}
+        if DredStreamState.new(e.rate,e.channels) is .Some(s) {
+            if e.dred_state.cap()==0 {e.dred_state=Vec.with_capacity<DredStreamState>(1)}
+            e.dred_state.push(s)
+        }
         return true
     }
     false
@@ -1072,7 +1076,7 @@ priv fn enc_delay(mut e: OpusEncoder, pcm: [f32], n: u64, ahead: u64) {
 
 priv fn enc_celt_frame(mut s:CeltEncoder,modes:Vec<CeltMode>,mut k:CeltEncScratch,mut dynamic:Vec<CeltDynamicEncScratch>,mut r:OpusRangeEnc,pcm:[f32],n:u64,limit:u64,chans:u64,start:u64,end:u64) -> u64 {
     if modes.is_empty() {return s.frame(mut k,mut r,pcm,n,limit,chans,start,end)}
-    if dynamic.is_empty() {dynamic.push(CeltDynamicEncScratch {})}
+    if dynamic.is_empty() {dynamic=Vec.with_capacity<CeltDynamicEncScratch>(1);dynamic.push(CeltDynamicEncScratch {})}
     let used=celt_dynamic_encode_frame(mut s,modes[0],mut dynamic[0],mut r,pcm,n*2,limit,chans,start,end)
     k.qext_len=dynamic[0].qext_len
     if k.qext_len>0 {
