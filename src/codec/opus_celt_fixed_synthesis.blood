@@ -6,9 +6,9 @@ priv const CELT_FIX_SIG_SAT:i32=536870911
 
 priv struct CeltFixedSynthesisScratch {
     mdct: CeltFixedMdctScratch = CeltFixedMdctScratch {}
-    freq: [i32;1024] = [0;1024]
-    freq2: [i32;1024] = [0;1024]
-    block: [i32;1024] = [0;1024]
+    freq: [i32;2048] = [0;2048]
+    freq2: [i32;2048] = [0;2048]
+    block: [i32;2048] = [0;2048]
 }
 
 @inline(always)
@@ -35,8 +35,9 @@ priv fn celt_fixed_synthesis_ext(mode:CeltMode,m:CeltFixedMdct,mut k:CeltFixedSy
         celt_fixed_denormalise(mode,x[n..2*n],mut k.freq2[..n],log[stride..2*stride],start,end,lm,downsample,silence,m.qext)
     }
     if high_end>0&&!silence {
-        celt_fixed_denormalise_high(x[..n],mut k.freq[..n],highlog[..14],high_end,lm,n/downsample)
-        if coded==2 {celt_fixed_denormalise_high(x[n..2*n],mut k.freq2[..n],highlog[14..28],high_end,lm,n/downsample)}
+        let hb=if mode.short*48000==90*mode.rate {QEXT_BANDS_180} else {QEXT_BANDS_240}
+        celt_fixed_denormalise_high(hb,x[..n],mut k.freq[..n],highlog[..14],high_end,lm,n/downsample)
+        if coded==2 {celt_fixed_denormalise_high(hb,x[n..2*n],mut k.freq2[..n],highlog[14..28],high_end,lm,n/downsample)}
     }
     if coded==2&&channels==1 {
         for i in 0..n {k.freq[i]=(k.freq[i]>>1)+(k.freq2[i]>>1)}
@@ -64,7 +65,7 @@ priv fn celt_fixed_synthesis_ext(mode:CeltMode,m:CeltFixedMdct,mut k:CeltFixedSy
 }
 
 @overflow(wrap)
-priv fn celt_fixed_denormalise_high(x:[i32],mut freq:[i32],log:[i32],end:u64,lm:u64,bound:u64) {
+priv fn celt_fixed_denormalise_high(bands:[i16],x:[i32],mut freq:[i32],log:[i32],end:u64,lm:u64,bound:u64) {
     for i in 0..end {
         let lg=log[i]+(CELT_FIX_MEANS[i]<<20)
         let shift=17-(lg>>CELT_DB_SHIFT)
@@ -72,7 +73,7 @@ priv fn celt_fixed_denormalise_high(x:[i32],mut freq:[i32],log:[i32],end:u64,lm:
         if shift>=31 {shift=0}
         else if shift<0 {shift=0;g=2147483647}
         else {g=qext_fixed_exp2_frac(lg&(CELT_FIX_UNIT-1))<<2}
-        for j in QEXT_BANDS_240[i].to_u64()<<lm..std.num.min(bound,QEXT_BANDS_240[i+1].to_u64()<<lm) {
+        for j in bands[i].to_u64()<<lm..std.num.min(bound,bands[i+1].to_u64()<<lm) {
             freq[j]=celt_fix_pshr(celt_fix_q31(x[j]<<(30-CELT_NORM_SHIFT),g),shift)
         }
     }
@@ -83,6 +84,10 @@ priv fn celt_fixed_preemph(rate:u64) -> [i32;4] {
     else if rate<24000 { [19661,-5898,1812,18513] }
     else if rate<40000 { [25559,-3277,3072,10923] }
     else { [27853,0,4096,8192] }
+}
+
+priv fn celt_fixed_preemph_mode(rate:u64,qext:bool) -> [i32;4] {
+    if qext&&rate==96000 {[30245,7209,6197,5415]} else {celt_fixed_preemph(rate)}
 }
 
 @overflow(wrap)
@@ -111,7 +116,12 @@ priv fn celt_fixed_pcm16(x:i32) -> i16 {
 
 @overflow(wrap)
 priv fn celt_fixed_deemphasis(rate:u64,x:[i32],mut pcm:[i16],stride:u64,downsample:u64,mem:i32,accum:bool) -> i32 {
-    let c=celt_fixed_preemph(rate)
+    celt_fixed_deemphasis_mode(rate,x,mut pcm,stride,downsample,mem,accum,false)
+}
+
+@overflow(wrap)
+priv fn celt_fixed_deemphasis_mode(rate:u64,x:[i32],mut pcm:[i16],stride:u64,downsample:u64,mem:i32,accum:bool,qext:bool) -> i32 {
+    let c=celt_fixed_preemph_mode(rate,qext)
     let m=mem
     for i in 0..x.len() {
         let t=celt_fixed_sig_sat(x[i]+m)

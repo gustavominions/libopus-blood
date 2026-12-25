@@ -16,6 +16,15 @@ pub fn OpusCustomFixedDecoder.new(descriptor:OpusCustomMode) -> Option<OpusCusto
     .Some(OpusCustomFixedDecoder {descriptor,mode,mdct,codec})
 }
 
+pub fn OpusCustomFixedDecoder.new_qext(rate:u64,frame_size:u64,channels:u64) -> Option<OpusCustomFixedDecoder> {
+    if channels<1||channels>2 {return .None}
+    let mode=celt_mode_new_qext(rate,frame_size)?
+    let descriptor=OpusCustomMode {frame_size,channels,rate,short:mode.short,max_lm:mode.max_lm,overlap:mode.overlap,bands:mode.effective,standard:false}
+    let mdct=celt_fixed_mdct_new_mode(mode,true)?
+    let codec=celt_fixed_decoder_new(mode,channels)
+    .Some(OpusCustomFixedDecoder {descriptor,mode,mdct,codec})
+}
+
 pub fn OpusCustomFixedDecoder.reset(mut d:OpusCustomFixedDecoder) {
     celt_fixed_decoder_reset(mut d.codec,d.mode)
 }

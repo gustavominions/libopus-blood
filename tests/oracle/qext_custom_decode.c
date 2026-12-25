@@ -18,17 +18,59 @@ int main(void){
   opus_custom_encoder_ctl(e,OPUS_SET_VBR(0));
   id++;
   for(int t=0;t<6;t++){
-    float pcm[3840],decoded[3840];unsigned char packet[3826];
-    for(int i=0;i<n*ch;i++){seed=seed*1664525u+1013904223u;pcm[i]=((int)(seed>>16)-32768)/65536.f;if(t==2&&i<n*ch/2)pcm[i]*=.001f;}
+#if defined(FIXED_POINT) && defined(ENABLE_RES24)
+    int32_t pcm[3840],decoded[3840];
+#elif defined(FIXED_POINT)
+    int16_t pcm[3840],decoded[3840];
+#else
+    float pcm[3840],decoded[3840];
+#endif
+    unsigned char packet[3826];
+    for(int i=0;i<n*ch;i++){
+      seed=seed*1664525u+1013904223u;
+#if defined(FIXED_POINT) && defined(ENABLE_RES24)
+      pcm[i]=((int)(seed>>8)-8388608)/2;
+      if(t==2&&i<n*ch/2)pcm[i]/=1000;
+#elif defined(FIXED_POINT)
+      pcm[i]=((int)(seed>>16)-32768)/2;
+      if(t==2&&i<n*ch/2)pcm[i]/=1000;
+#else
+      pcm[i]=((int)(seed>>16)-32768)/65536.f;
+      if(t==2&&i<n*ch/2)pcm[i]*=.001f;
+#endif
+    }
+#if defined(FIXED_POINT) && defined(ENABLE_RES24)
+    int len=opus_custom_encode24(e,pcm,n,packet,sizeof(packet));
+#elif defined(FIXED_POINT)
+    int len=opus_custom_encode(e,pcm,n,packet,sizeof(packet));
+#else
     int len=opus_custom_encode_float(e,pcm,n,packet,sizeof(packet));
+#endif
     if(len<=0){fprintf(stderr,"encode %d %d %d %d %d\n",rate,shortn,n,ch,len);return 4;}
+#if defined(FIXED_POINT) && defined(ENABLE_RES24)
+    int got=opus_custom_decode24(d,packet,len,decoded,n);
+#elif defined(FIXED_POINT)
+    int got=opus_custom_decode(d,packet,len,decoded,n);
+#else
     int got=opus_custom_decode_float(d,packet,len,decoded,n);
+#endif
     if(got!=n){fprintf(stderr,"decode %d %d %d %d %d\n",rate,shortn,n,ch,got);return 5;}
     uint32_t range,erange;
     opus_custom_encoder_ctl(e,OPUS_GET_FINAL_RANGE(&erange));opus_custom_decoder_ctl(d,OPUS_GET_FINAL_RANGE(&range));
     if(range!=erange)return 6;
     put32(id);put32(rate);put32(ch);put32(n);put32(len);put32(range);
-    fwrite(packet,1,len,stdout);fwrite(decoded,sizeof(float),n*ch,stdout);
+    fwrite(packet,1,len,stdout);
+#ifdef FIXED_POINT
+    for(int i=0;i<n*ch;i++){
+#ifdef ENABLE_RES24
+      put32(decoded[i]);
+#else
+      put32((int32_t)decoded[i]*256);
+#endif
+    }
+#else
+    fwrite(decoded,sizeof(float),n*ch,stdout);
+#endif
   }
   opus_custom_encoder_destroy(e);opus_custom_decoder_destroy(d);opus_custom_mode_destroy(m);
  }
