@@ -10,15 +10,26 @@ priv fn ltp_correlate(mut xx: [i32; 25], mut xy: [i32; 5], r: [f32], at: u64, la
     let t = r[at..at + len]
     let m = [0.0f32; 25]
     let v = [0.0f32; 5]
-    for a in 0..5u64 {
-        let p = r[base - a..base - a + len]
-        v[a] = flp_dot(p,t).to_f32()
-        for b in a..5u64 {
-            let e = flp_dot(p,r[base-b..base-b+len]).to_f32()
-            m[a * 5 + b] = e
-            m[b * 5 + a] = e
+    let energy=flp_dot(r[base..base+len],r[base..base+len])
+    m[0]=energy.to_f32()
+    for j in 1..5u64 {
+        let a=r[base-j]
+        let b=r[base+len-j]
+        energy+=(a*a-b*b).to_f64()
+        m[j*5+j]=energy.to_f32()
+    }
+    for lag in 1..5u64 {
+        let at=base-lag
+        energy=flp_dot(r[base..base+len],r[at..at+len])
+        m[lag]=energy.to_f32()
+        m[lag*5]=m[lag]
+        for j in 1..5-lag {
+            energy+=(r[base-j]*r[at-j]-r[base+len-j]*r[at+len-j]).to_f64()
+            m[j*5+j+lag]=energy.to_f32()
+            m[(j+lag)*5+j]=m[j*5+j+lag]
         }
     }
+    for a in 0..5u64 {v[a]=flp_dot(r[base-a..base-a+len],t).to_f32()}
     let own = flp_dot(r[at..at+len+5],r[at..at+len+5]).to_f32()
     let scale = 1.0 / std.f32.max(own, 0.03 * 0.5 * (m[0] + m[24]) + 1.0)
     for i in 0..25u64 { xx[i] = fix_nearest(m[i] * scale * 131072.0) }
@@ -59,45 +70,12 @@ priv fn ltp_search(xx: [i32; 25], xy: [i32; 5], book: [i8], gains: [u8], bits: [
 /// Picks one of three codebooks and a vector per subframe. Fills the indices and `f.ltp`; returns the prediction gain in dB.
 @overflow(wrap)
 priv fn ltp_quantize(mut c: SilkEncChannel, mut f: SilkEncFrame, xx: [[i32; 25]; 4], xy: [[i32; 5]; 4]) -> f32 {
-    let len = c.subfr_len.to_i32()
-    let least: i32 = 0x7fff_ffff
-    let sum_log: i32 = 0
-    let kept: i32 = 0
-    for k in 0..3i32 {
-        let ix = [0i32; 4]
-        let residual: i32 = 0
-        let cost: i32 = 0
-        let log = c.sum_log_gain
-        for j in 0..c.subframes {
-            let max_gain = fix_log2lin(5333 - log + 896) - 51
-            let pick = match k {
-                0 => ltp_search(xx[j], xy[j], SILK_LTP_GAIN_VQ_0, SILK_LTP_GAIN_VQ_0_GAIN, SILK_LTP_GAIN_BITS_Q5_0, len, max_gain)
-                1 => ltp_search(xx[j], xy[j], SILK_LTP_GAIN_VQ_1, SILK_LTP_GAIN_VQ_1_GAIN, SILK_LTP_GAIN_BITS_Q5_1, len, max_gain)
-                _ => ltp_search(xx[j], xy[j], SILK_LTP_GAIN_VQ_2, SILK_LTP_GAIN_VQ_2_GAIN, SILK_LTP_GAIN_BITS_Q5_2, len, max_gain)
-            }
-            ix[j] = pick.index
-            residual = fix_add_pos_sat(residual, pick.residual)
-            cost = fix_add_pos_sat(cost, pick.cost)
-            log = fix_max(0, log + fix_lin2log(51 + pick.gain) - 896)
-        }
-        if cost <= least {
-            least = cost
-            c.ix.period = k
-            c.ix.ltp = ix
-            sum_log = log
-            kept = residual
-        }
-    }
-    for j in 0..c.subframes {
-        for i in 0..5u64 {
-            let at = c.ix.ltp[j].to_u64() * 5 + i
-            let tap = match c.ix.period { 0 => SILK_LTP_GAIN_VQ_0[at], 1 => SILK_LTP_GAIN_VQ_1[at], _ => SILK_LTP_GAIN_VQ_2[at] }
-            f.ltp[j * 5 + i] = tap.to_f32() / 128.0
-        }
-    }
-    kept = if c.subframes == 2 { kept >> 1 } else { kept >> 2 }
-    c.sum_log_gain = sum_log
-    fix_mulbb(-3, fix_lin2log(kept) - 1920).to_f32() / 128.0
+    let q=silk_fixed_ltp_quantize(xx,xy,c.subfr_len,c.subframes,c.sum_log_gain)
+    c.ix.period=q.period
+    c.ix.ltp=q.indices
+    c.sum_log_gain=q.sum_log
+    for i in 0..c.subframes*5 {f.ltp[i]=q.taps[i].to_f32()/16384.0}
+    q.gain.to_f32()/128.0
 }
 
 /// Long-term and short-term prediction of the frame. `x` is where the frame starts in `c.x`.

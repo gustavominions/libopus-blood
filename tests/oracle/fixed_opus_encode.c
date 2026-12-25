@@ -101,7 +101,7 @@ int main(void)
 #endif
 #ifdef ORACLE_LOOKAHEAD
     printf("%d restricted CELT mismatches\n",fail_celt);
-    return count!=1440||fail>45||fail_celt!=0;
+    return count!=1440||fail>3||fail_celt!=0;
 #else
     return fail!=0||count==0;
 #endif

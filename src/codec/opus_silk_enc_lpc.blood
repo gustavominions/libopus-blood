@@ -123,7 +123,7 @@ priv fn flp_burg(mut out: [f32; 16], x: [f32], min_inverse: f32, len: u64, parts
     let caf = [0.0f64; 17]
     let cab = [0.0f64; 17]
     let af = [0.0f64; 16]
-    caf[0] = c0 + 1.0e-5 * c0 + 0.1
+    caf[0] = c0 + 1.0e-5f32.to_f64() * c0 + 0.1
     cab[0] = caf[0]
     let limit = min_inverse.to_f64()
     let inverse: f64 = 1.0
@@ -138,8 +138,8 @@ priv fn flp_burg(mut out: [f32; 16], x: [f32], min_inverse: f32, len: u64, parts
             for k in 0..n {
                 let a = p[n - k - 1].to_f64()
                 let b = p[len - n + k].to_f64()
-                first[k] = first[k] - head * a
-                last[k] = last[k] - tail * b
+                first[k] = first[k] - (p[n]*p[n-k-1]).to_f64()
+                last[k] = last[k] - (p[len-n-1]*p[len-n+k]).to_f64()
                 t1 += a * af[k]
                 t2 += b * af[k]
             }
@@ -200,7 +200,7 @@ priv fn flp_burg(mut out: [f32; 16], x: [f32], min_inverse: f32, len: u64, parts
         nrg += caf[k + 1] * af[k]
         sum += af[k] * af[k]
     }
-    (nrg - 1.0e-5 * c0 * sum).to_f32()
+    (nrg - 1.0e-5f32.to_f64() * c0 * sum).to_f32()
 }
 
 priv fn flp_to_nlsf(a: [f32; 16], order: u64) -> [i16; 16] {

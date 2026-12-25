@@ -113,7 +113,7 @@ priv fn senc_shape_noise(mut c: SilkEncChannel, mut f: SilkEncFrame, mut k: Silk
         flp_sine_window(mut k.window[slope + flat..win], c.x[at + slope + flat..at + win], true)
         let ac = [0.0f32; 25]
         if warped { shape_autocorrelation(mut ac, k.window[..win], w, order) } else { flp_autocorrelation(mut ac, k.window[..win], order + 1) }
-        ac[0] = ac[0] + ac[0] * 3.0e-5 + 1.0
+        ac[0] += ac[0] * 3.0e-5 + 1.0
         let rc = [0.0f32; 24]
         let nrg = flp_schur(mut rc, ac, order)
         let a = flp_step_up(rc, order)

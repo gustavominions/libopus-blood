@@ -288,7 +288,7 @@ priv fn senc_find_pitch(mut c: SilkEncChannel, mut f: SilkEncFrame, mut k: SilkE
     let order = c.pitch_order
     let ac = [0.0f32; 25]
     flp_autocorrelation(mut ac, k.window[..win], order + 1)
-    ac[0] = ac[0] + ac[0] * 0.001 + 1.0
+    ac[0] += ac[0] * 0.001 + 1.0
     let rc = [0.0f32; 24]
     let left = flp_schur(mut rc, ac, order)
     f.pred_gain = ac[0] / std.f32.max(left, 1.0)
