@@ -421,22 +421,59 @@ priv fn multi_encode(mut e: OpusMultiEncoder, pcm16: [i16], pcmf: [f32], pcm24: 
         let bytes = (target.to_i64() * samples.to_i64() + 4 * e.rate.to_i64()) / (8 * e.rate.to_i64())
         budget = std.num.min(budget, std.num.max(minimum, bytes.to_u64()))
     }
+    let mixed=dimension!=0&&e.channels>=8
+    if mixed {
+        let values=[0f32;1020]
+        let result=[0f32;1020]
+        let scale=if pcm16.is_empty() {1.0/32768.0} else {1.0/1073741824.0}
+        let i=0u64
+        if pcm24.is_empty() {
+            while i+4<=samples {
+                for j in 0..4*e.channels {values[j]=if pcm16.is_empty() {pcmf[i*e.channels+j]} else {pcm16[i*e.channels+j].to_f32()}}
+                project_mix_float4(projection,dimension,values[..4*e.channels],mut result[..4*e.channels],scale)
+                for stream in 0..e.streams {
+                    let coded:u64=if stream<e.coupled {2} else {1}
+                    let first=if stream<e.coupled {2*stream} else {stream+e.coupled}
+                    for j in 0..4u64 {
+                        for channel in 0..coded {e.scratch[stream].input[(i+j)*coded+channel]=result[j*e.channels+e.sources[first+channel]]}
+                    }
+                }
+                i+=4
+            }
+        }
+        while i<samples {
+            if !pcm24.is_empty() {
+                project_mix_encode24(projection,dimension,pcm24[i*e.channels..(i+1)*e.channels],mut result[..e.channels])
+            } else {
+                for col in 0..e.channels {values[col]=if pcm16.is_empty() {pcmf[i*e.channels+col]} else {pcm16[i*e.channels+col].to_f32()}}
+                project_mix_float(projection,dimension,values[..e.channels],mut result[..e.channels],1.0,scale)
+            }
+            for stream in 0..e.streams {
+                let coded:u64=if stream<e.coupled {2} else {1}
+                let first=if stream<e.coupled {2*stream} else {stream+e.coupled}
+                for channel in 0..coded {e.scratch[stream].input[i*coded+channel]=result[e.sources[first+channel]]}
+            }
+            i+=1
+        }
+    }
     let out: Vec<u8> = []
     for stream in 0..e.streams {
         let coded: u64 = if stream < e.coupled { 2 } else { 1 }
         let first = if stream < e.coupled { 2 * stream } else { stream + e.coupled }
-        for channel in 0..coded {
-            let source = e.sources[first + channel]
-            for i in 0..samples {
-                let at = i * e.channels + source
-                e.scratch[stream].input[i * coded + channel] = if dimension != 0 {
-                    project_input(projection, dimension, source, e.channels, i, pcm16, pcmf, pcm24)
-                } else if pcm16.len() != 0 {
-                    pcm16[at].to_f32() * (1.0 / 32768.0)
-                } else if pcm24.len() != 0 {
-                    pcm24[at].to_f32() * (1.0 / 8388608.0)
-                } else {
-                    pcmf[at]
+        if !mixed {
+            for channel in 0..coded {
+                let source = e.sources[first + channel]
+                for i in 0..samples {
+                    let at = i * e.channels + source
+                    e.scratch[stream].input[i * coded + channel] = if dimension != 0 {
+                        project_input(projection, dimension, source, e.channels, i, pcm16, pcmf, pcm24)
+                    } else if pcm16.len() != 0 {
+                        pcm16[at].to_f32() * (1.0 / 32768.0)
+                    } else if pcm24.len() != 0 {
+                        pcm24[at].to_f32() * (1.0 / 8388608.0)
+                    } else {
+                        pcmf[at]
+                    }
                 }
             }
         }

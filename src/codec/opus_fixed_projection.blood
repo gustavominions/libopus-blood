@@ -65,22 +65,14 @@ pub fn OpusFixedProjectionDecoder.conceal(mut d: OpusFixedProjectionDecoder, sam
 }
 
 @overflow(wrap)
-priv fn fixed_project_write(d: OpusFixedProjectionDecoder, n: u64, mut pcm: [i16]) {
-    let rows = d.matrix.rows
-    for i in 0..rows*n { pcm[i] = 0i16 }
-    for col in 0..rows {
-        let coeff = d.matrix.data[col*rows..(col+1)*rows]
-        for i in 0..n {
-            let sample = opus_fixed_multi_sample(d.decoder,col,i).to_i32()
-            for row in 0..rows {
-                let value = (sample*coeff[row].to_i32()+16384)>>15
-                let at = i*rows+row
-                pcm[at] = (pcm[at].to_i32()+value).to_i16()
-            }
-        }
+priv fn fixed_project_write(d:OpusFixedProjectionDecoder,n:u64,mut pcm:[i16]) {
+    let rows=d.matrix.rows
+    let samples=[0i32;255]
+    for i in 0..n {
+        for col in 0..rows {samples[col]=opus_fixed_multi_sample(d.decoder,col,i).to_i32()}
+        project_mix16(d.matrix.data,samples[..rows],mut pcm[i*rows..(i+1)*rows])
     }
 }
-
 
 pub struct OpusFixedProjectionEncoder {
     channels: u64

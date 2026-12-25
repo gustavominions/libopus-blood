@@ -145,20 +145,186 @@ pub fn OpusProjectionDecoder.conceal_float(mut d: OpusProjectionDecoder, samples
     match d.decode_fec_float([], samples / unit * unit, mut pcm) { .Some(n) => n, .None => 0 }
 }
 
+@inline(always)
 @overflow(wrap)
-priv fn project_write16(d: OpusProjectionDecoder, n: u64, mut pcm: [i16]) {
-    let rows = d.matrix.rows
-    for i in 0..rows*n { pcm[i] = 0i16 }
-    for col in 0..rows {
-        let coeff = d.matrix.data[col*rows..(col+1)*rows]
-        for i in 0..n {
-            let sample = opus_to_i16(opus_multi_sample(d.decoder, col, i))
-            for row in 0..rows {
-                let value = (sample*coeff[row].to_i32()+16384)>>15
-                let at = i*rows+row
-                pcm[at] = (pcm[at].to_i32()+value).to_i16()
-            }
+priv fn project_coeff8(coeff:[i16],at:u64)->simd<i32,8> {
+    std.simd.i32x8.widen_i16(std.simd.i16x8.load_slice(coeff,at))
+}
+
+@overflow(wrap)
+priv fn project_mix_float(coeff:[i16],dim:u64,values:[f32],mut out:[f32],pre:f32,post:f32) {
+    let row=0u64
+    let scale=std.simd.f32x8.splat(pre)
+    let final=std.simd.f32x8.splat(post)
+    while row+8<=out.len() {
+        let sum=std.simd.f32x8.splat(0.0)
+        for col in 0..values.len() {
+            let c=std.simd.i32x8.to_f32(project_coeff8(coeff,col*dim+row))*scale
+            sum+=c*std.simd.f32x8.splat(values[col])
         }
+        std.simd.f32x8.store_slice(sum*final,mut out,row)
+        row+=8
+    }
+    while row<out.len() {
+        let sum:f32=0.0
+        for col in 0..values.len() {sum+=(coeff[col*dim+row].to_f32()*pre)*values[col]}
+        out[row]=sum*post
+        row+=1
+    }
+}
+
+@overflow(wrap)
+priv fn project_mix_float4(coeff:[i16],dim:u64,values:[f32],mut out:[f32],post:f32) {
+    let cols=values.len()/4
+    let rows=out.len()/4
+    let row=0u64
+    let scale=std.simd.f32x8.splat(post)
+    while row+8<=rows {
+        let a=std.simd.f32x8.splat(0.0)
+        let b=a
+        let c=a
+        let d=a
+        for col in 0..cols {
+            let v=std.simd.i32x8.to_f32(project_coeff8(coeff,col*dim+row))
+            a+=v*std.simd.f32x8.splat(values[col])
+            b+=v*std.simd.f32x8.splat(values[cols+col])
+            c+=v*std.simd.f32x8.splat(values[2*cols+col])
+            d+=v*std.simd.f32x8.splat(values[3*cols+col])
+        }
+        std.simd.f32x8.store_slice(a*scale,mut out,row)
+        std.simd.f32x8.store_slice(b*scale,mut out,rows+row)
+        std.simd.f32x8.store_slice(c*scale,mut out,2*rows+row)
+        std.simd.f32x8.store_slice(d*scale,mut out,3*rows+row)
+        row+=8
+    }
+    while row<rows {
+        let a=0.0f32
+        let b=a
+        let c=a
+        let d=a
+        for col in 0..cols {
+            let v=coeff[col*dim+row].to_f32()
+            a+=v*values[col]
+            b+=v*values[cols+col]
+            c+=v*values[2*cols+col]
+            d+=v*values[3*cols+col]
+        }
+        out[row]=a*post
+        out[rows+row]=b*post
+        out[2*rows+row]=c*post
+        out[3*rows+row]=d*post
+        row+=1
+    }
+}
+
+@overflow(wrap)
+priv fn project_mix16(coeff:[i16],values:[i32],mut out:[i16]) {
+    let rows=out.len()
+    let row=0u64
+    let round=std.simd.i32x8.splat(16384)
+    let shift=std.simd.i32x8.splat(15)
+    while row+8<=rows {
+        let sum=std.simd.i32x8.splat(0)
+        for col in 0..values.len() {
+            let c=project_coeff8(coeff,col*rows+row)
+            sum+=(std.simd.i32x8.splat(values[col])*c+round)>>shift
+        }
+        let v=std.simd.i32x8.to_array(sum)
+        for j in 0..8u64 {out[row+j]=v[j].to_i16()}
+        row+=8
+    }
+    while row<rows {
+        let sum=0i32
+        for col in 0..values.len() {sum+=(values[col]*coeff[col*rows+row].to_i32()+16384)>>15}
+        out[row]=sum.to_i16()
+        row+=1
+    }
+}
+
+@overflow(wrap)
+priv fn project_mix_encode24(coeff:[i16],dim:u64,values:[i32],mut out:[f32]) {
+    let row=0u64
+    let scale=std.simd.f64x4.splat(1.0/274877906944.0)
+    while row+4<=out.len() {
+        let sum=std.simd.f64x4.splat(0.0)
+        for col in 0..values.len() {
+            let at=col*dim+row
+            let c=std.simd.f64x4.from_array([coeff[at].to_f64(),coeff[at+1].to_f64(),coeff[at+2].to_f64(),coeff[at+3].to_f64()])
+            sum+=c*std.simd.f64x4.splat(values[col].to_f64())
+        }
+        let v=std.simd.f64x4.to_array(sum*scale)
+        for j in 0..4u64 {out[row+j]=v[j].to_f32()}
+        row+=4
+    }
+    while row<out.len() {
+        let sum:f64=0.0
+        for col in 0..values.len() {sum+=coeff[col*dim+row].to_f64()*values[col].to_f64()}
+        out[row]=(sum*(1.0/274877906944.0)).to_f32()
+        row+=1
+    }
+}
+
+@overflow(wrap)
+priv fn fixed_project_mix_encode16(coeff:[i16],dim:u64,values:[i16],mut out:[i32],res24:bool) {
+    let row=0u64
+    let shift=std.simd.i32x8.splat(8)
+    while row+8<=out.len() {
+        let sum=std.simd.i32x8.splat(0)
+        for col in 0..values.len() {
+            sum+=(std.simd.i32x8.splat(values[col].to_i32())*project_coeff8(coeff,col*dim+row))>>shift
+        }
+        if res24 {sum=sum<<std.simd.i32x8.splat(1)}
+        else {sum=std.simd.i32x8.clamp((sum+std.simd.i32x8.splat(64))>>std.simd.i32x8.splat(7),-32768,32767)}
+        std.simd.i32x8.store_slice(sum,mut out,row)
+        row+=8
+    }
+    while row<out.len() {
+        let sum=0i32
+        for col in 0..values.len() {sum+=(values[col].to_i32()*coeff[col*dim+row].to_i32())>>8}
+        out[row]=if res24 {sum<<1} else {fix_sat16((sum+64)>>7).to_i32()}
+        row+=1
+    }
+}
+
+@overflow(wrap)
+priv fn fixed_project_mix_encode24(coeff:[i16],dim:u64,values:[i32],mut out:[i32],res24:bool) {
+    let row=0u64
+    while row+4<=out.len() {
+        let a=0i64
+        let b=0i64
+        let c=0i64
+        let d=0i64
+        for col in 0..values.len() {
+            let at=col*dim+row
+            let v=values[col].to_i64()
+            a+=coeff[at].to_i64()*v
+            b+=coeff[at+1].to_i64()*v
+            c+=coeff[at+2].to_i64()*v
+            d+=coeff[at+3].to_i64()*v
+        }
+        let sums=[a,b,c,d]
+        for j in 0..4u64 {
+            let v=std.num.min(16777216i64,std.num.max(-16777216i64,(sums[j]+16384)>>15)).to_i32()
+            out[row+j]=if res24 {v} else {opus_fixed_res16(v,true).to_i32()}
+        }
+        row+=4
+    }
+    while row<out.len() {
+        let sum=0i64
+        for col in 0..values.len() {sum+=values[col].to_i64()*coeff[col*dim+row].to_i64()}
+        let v=std.num.min(16777216i64,std.num.max(-16777216i64,(sum+16384)>>15)).to_i32()
+        out[row]=if res24 {v} else {opus_fixed_res16(v,true).to_i32()}
+        row+=1
+    }
+}
+
+@overflow(wrap)
+priv fn project_write16(d: OpusProjectionDecoder,n:u64,mut pcm:[i16]) {
+    let rows=d.matrix.rows
+    let samples=[0i32;255]
+    for i in 0..n {
+        for col in 0..rows {samples[col]=opus_to_i16(opus_multi_sample(d.decoder,col,i))}
+        project_mix16(d.matrix.data,samples[..rows],mut pcm[i*rows..(i+1)*rows])
     }
 }
 
@@ -178,17 +344,12 @@ priv fn project_write24(d: OpusProjectionDecoder, n: u64, mut pcm: [i32]) {
 }
 
 @overflow(wrap)
-priv fn project_write_float(d: OpusProjectionDecoder, n: u64, mut pcm: [f32]) {
-    let rows = d.matrix.rows
-    for i in 0..rows*n { pcm[i] = 0.0 }
-    for col in 0..rows {
-        let coeff = d.matrix.data[col*rows..(col+1)*rows]
-        for i in 0..n {
-            let sample = opus_multi_sample(d.decoder, col, i)
-            for row in 0..rows {
-                pcm[i*rows+row] += (coeff[row].to_f32()*(1.0/32768.0))*sample
-            }
-        }
+priv fn project_write_float(d: OpusProjectionDecoder,n:u64,mut pcm:[f32]) {
+    let rows=d.matrix.rows
+    let samples=[0f32;255]
+    for i in 0..n {
+        for col in 0..rows {samples[col]=opus_multi_sample(d.decoder,col,i)}
+        project_mix_float(d.matrix.data,rows,samples[..rows],mut pcm[i*rows..(i+1)*rows],1.0/32768.0,1.0)
     }
 }
 

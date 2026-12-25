@@ -406,38 +406,61 @@ priv fn fixed_multi_encode_input(mut e:OpusFixedMultiEncoder,pcm:[i16],res:[i32]
         let bytes = (target.to_i64() * samples.to_i64() + 4 * e.rate.to_i64()) / (8 * e.rate.to_i64())
         budget = std.num.min(budget, std.num.max(minimum, bytes.to_u64()))
     }
+    let mixed=dimension!=0&&e.channels>=8
+    if mixed {
+        let result=[0i32;255]
+        let f=[0f32;255]
+        for i in 0..samples {
+            let at=i*e.channels
+            if !fp.is_empty() {
+                project_mix_float(projection,dimension,fp[at..at+e.channels],mut f[..e.channels],1.0,1.0/32768.0)
+                for col in 0..e.channels {result[col]=if e.res24 {opus_to_i24(f[col])} else {opus_to_i16(f[col])}}
+            } else if !res.is_empty() {
+                fixed_project_mix_encode24(projection,dimension,res[at..at+e.channels],mut result[..e.channels],e.res24)
+            } else {
+                fixed_project_mix_encode16(projection,dimension,pcm[at..at+e.channels],mut result[..e.channels],e.res24)
+            }
+            for stream in 0..e.streams {
+                let coded:u64=if stream<e.coupled {2} else {1}
+                let first=if stream<e.coupled {2*stream} else {stream+e.coupled}
+                for channel in 0..coded {e.scratch[stream].input[i*coded+channel]=result[e.sources[first+channel]]}
+            }
+        }
+    }
     let out: Vec<u8> = []
     for stream in 0..e.streams {
         let coded: u64 = if stream < e.coupled { 2 } else { 1 }
         let first = if stream < e.coupled { 2 * stream } else { stream + e.coupled }
         let analyse=fixed_enc_analysis_active(e.encoders[stream])
-        for channel in 0..coded {
-            let source = e.sources[first + channel]
-            for i in 0..samples {
-                let at = i * e.channels + source
-                let v:i32=0
-                if !fp.is_empty() {
-                    let x=fp[at]
-                    if dimension!=0 {
-                        let sum:f32=0.0
-                        for col in 0..e.channels {sum+=projection[col*dimension+source].to_f32()*fp[i*e.channels+col]}
-                        x=sum/32768.0
-                    }
-                    v=if e.res24 {opus_to_i24(x)} else {opus_to_i16(x)}
-                } else if !res.is_empty() {
-                    if dimension!=0 {
-                        let sum:i64=0
-                        for col in 0..e.channels {sum+=projection[col*dimension+source].to_i64()*res[i*e.channels+col].to_i64()}
-                        let q=(sum+16384)>>15
-                        v=if q < -16777216 {-16777216} else if q>16777216 {16777216} else {q.to_i32()}
-                    } else {v=fix_limit(res[at],-16777216,16777216)}
-                    if !e.res24 {v=opus_fixed_res16(v,true).to_i32()}
-                } else if dimension!=0 {
-                    let sum:i32=0
-                    for col in 0..e.channels {sum+=(projection[col*dimension+source].to_i32()*pcm[i*e.channels+col].to_i32())>>8}
-                    v=if e.res24 {sum<<1} else {fix_sat16((sum+64)>>7).to_i32()}
-                } else {v=pcm[at].to_i32()<<if e.res24 {8} else {0}}
-                e.scratch[stream].input[i*coded+channel]=v
+        if !mixed {
+            for channel in 0..coded {
+                let source = e.sources[first + channel]
+                for i in 0..samples {
+                    let at = i * e.channels + source
+                    let v:i32=0
+                    if !fp.is_empty() {
+                        let x=fp[at]
+                        if dimension!=0 {
+                            let sum:f32=0.0
+                            for col in 0..e.channels {sum+=projection[col*dimension+source].to_f32()*fp[i*e.channels+col]}
+                            x=sum/32768.0
+                        }
+                        v=if e.res24 {opus_to_i24(x)} else {opus_to_i16(x)}
+                    } else if !res.is_empty() {
+                        if dimension!=0 {
+                            let sum:i64=0
+                            for col in 0..e.channels {sum+=projection[col*dimension+source].to_i64()*res[i*e.channels+col].to_i64()}
+                            let q=(sum+16384)>>15
+                            v=if q < -16777216 {-16777216} else if q>16777216 {16777216} else {q.to_i32()}
+                        } else {v=fix_limit(res[at],-16777216,16777216)}
+                        if !e.res24 {v=opus_fixed_res16(v,true).to_i32()}
+                    } else if dimension!=0 {
+                        let sum:i32=0
+                        for col in 0..e.channels {sum+=(projection[col*dimension+source].to_i32()*pcm[i*e.channels+col].to_i32())>>8}
+                        v=if e.res24 {sum<<1} else {fix_sat16((sum+64)>>7).to_i32()}
+                    } else {v=pcm[at].to_i32()<<if e.res24 {8} else {0}}
+                    e.scratch[stream].input[i*coded+channel]=v
+                }
             }
         }
         if analyse {

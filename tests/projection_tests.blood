@@ -44,3 +44,75 @@ test "extended projection order is opt in" {
         assert matrix[170*171+170]==32767
     } else { assert false }
 }
+
+test "projection row blocks preserve scalar sums" {
+    let seed:u32=0x382f97a1
+    for rows in [1u64,4,8,9,16,36,49,169,171,255] {
+        let dim=rows+2
+        let coeff=Vec.filled(dim*rows,0i16)
+        let pcm=Vec.filled(4*rows,0i16)
+        let pcm24=Vec.filled(rows,0i32)
+        let fp=Vec.filled(4*rows,0.0f32)
+        let decoded=Vec.filled(rows,0i32)
+        let output16=Vec.filled(rows,0i16)
+        let fixed16=Vec.filled(rows,0i32)
+        let fixed24=Vec.filled(rows,0i32)
+        let output=Vec.filled(rows,0.0f32)
+        let tile=Vec.filled(4*rows,0.0f32)
+        for j in 0..coeff.len() {seed=celt_rand(seed);coeff[j]=seed.to_i16()}
+        for j in 0..pcm.len() {
+            seed=celt_rand(seed)
+            pcm[j]=seed.to_i16()
+            fp[j]=pcm[j].to_f32()*(1.0/32768.0)
+        }
+        for j in 0..rows {
+            seed=celt_rand(seed)
+            pcm24[j]=seed.to_i32()
+            decoded[j]=pcm[j].to_i32()
+        }
+        project_mix_float4(coeff,dim,fp,mut tile,1.0/32768.0)
+        for i in 0..4u64 {
+            project_mix_float(coeff,dim,fp[i*rows..(i+1)*rows],mut output,1.0,1.0/32768.0)
+            for j in 0..rows {
+                let expected=project_input(coeff,dim,j,rows,i,[],fp,[])
+                assert output[j].to_bits()==expected.to_bits()
+                assert tile[i*rows+j].to_bits()==expected.to_bits()
+            }
+        }
+        project_mix_encode24(coeff,dim,pcm24,mut output)
+        for j in 0..rows {
+            assert output[j].to_bits()==project_input(coeff,dim,j,rows,0,[],[],pcm24).to_bits()
+        }
+        let matrix=Vec.filled(rows*rows,0i16)
+        for col in 0..rows {
+            for row in 0..rows {matrix[col*rows+row]=coeff[col*dim+row]}
+        }
+        project_mix16(matrix,decoded,mut output16)
+        project_mix_float(matrix,rows,fp[..rows],mut output,1.0/32768.0,1.0)
+        for j in 0..rows {
+            let sum=0i32
+            let signal=0.0f32
+            for col in 0..rows {
+                sum+=(decoded[col]*matrix[col*rows+j].to_i32()+16384)>>15
+                signal+=(matrix[col*rows+j].to_f32()*(1.0/32768.0))*fp[col]
+            }
+            assert output16[j]==sum.to_i16()
+            assert output[j].to_bits()==signal.to_bits()
+        }
+        for res24 in [false,true] {
+            fixed_project_mix_encode16(coeff,dim,pcm[..rows],mut fixed16,res24)
+            fixed_project_mix_encode24(coeff,dim,pcm24,mut fixed24,res24)
+            for j in 0..rows {
+                let sum=0i32
+                let wide=0i64
+                for col in 0..rows {
+                    sum+=(coeff[col*dim+j].to_i32()*pcm[col].to_i32())>>8
+                    wide+=coeff[col*dim+j].to_i64()*pcm24[col].to_i64()
+                }
+                let v=std.num.min(16777216i64,std.num.max(-16777216i64,(wide+16384)>>15)).to_i32()
+                assert fixed16[j]==(if res24 {sum<<1} else {fix_sat16((sum+64)>>7).to_i32()})
+                assert fixed24[j]==(if res24 {v} else {opus_fixed_res16(v,true).to_i32()})
+            }
+        }
+    }
+}
