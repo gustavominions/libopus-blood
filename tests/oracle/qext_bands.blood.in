@@ -1,0 +1,47 @@
+namespace opus
+@overflow(wrap)
+pub fn main() -> u8 needs {std.sys.Stdio} fails {std.sys.IoError} {
+    let base=CeltBandView {bands:CELT_EBAND5MS,logn:CELT_LOGN400,cache_index:CELT_CACHE_INDEX50,cache_bits:CELT_CACHE_BITS50}
+    let high=match celt_mode_new(48000,960) {.Some(m)=>m,.None=>{return 1}}
+    high.bands=QEXT_BANDS_240.to_vec()
+    high.logn=QEXT_LOGN_240.to_vec()
+    high.effective=2
+    high.cache_index=Vec.new<i16>()
+    high.cache_bits=Vec.new<u8>()
+    high.cache_caps=Vec.new<u8>()
+    celt_mode_cache(mut high)
+    let hv=CeltBandView {bands:high.bands,logn:high.logn,cache_index:high.cache_index,cache_bits:high.cache_bits}
+    for t in 0..1024u64 {
+        let mode=if t<512 {base} else {hv}
+        let end=if t<512 {21u64} else {2u64}
+        let lm=t%4
+        let ch=1+t/4%2
+        let dual=ch==2&&t/8%2==1
+        let transient=t/16%2==1
+        let spread=(t/32%4).to_i32()
+        let intensity=if t<512 {12+t/128%4} else {1+t/128%2}
+        let buf=[0u8;512]
+        let ext=[0u8;1024]
+        let seed=0x2a66d07bu32+t.to_u32()
+        for i in 0..512u64 {seed=celt_rand(seed);buf[i]=(seed>>24).to_u8()}
+        for i in 0..1024u64 {seed=celt_rand(seed);ext[i]=(seed>>24).to_u8()}
+        let a=CeltAlloc {coded:end,intensity,dual}
+        let extra=[0i32;21]
+        let tf=[0i32;21]
+        for i in 0..end {
+            let n=(mode.bands[i+1]-mode.bands[i]).to_i32()<<lm.to_i32()
+            a.pulses[i]=n*ch.to_i32()*(10+t.to_i32()/32%64)
+            extra[i]=if t<512 {n*ch.to_i32()*(18+t.to_i32()/16%92)} else {0}
+        }
+        let caps=celt_caps(lm,ch)
+        let r=OpusRange.new(buf)
+        let q=QextBandDec {r:OpusRange.new(if t<512 {ext[..]} else {ext[..0]}),enabled:true,highband:t>=512,total:if t<512 {65536} else {0}}
+        let w=[0.0f32;4512]
+        let c=CeltBand {intensity,spread,seed,no_inversion:false}
+        let mask=celt_all_bands_mode_ext(mode,mut c,mut r,mut w,0,end,ch,a,tf,transient,32768,lm,mut q,extra,if t<512 {caps[..]} else {caps[..0]})
+        std.sys.Stdio.write_out(std.bytes.of_str("$t ${r.rng} ${q.r.rng} ${r.tell_frac()} ${q.r.tell_frac()}"))?
+        for i in 0..end*ch {std.sys.Stdio.write_out(std.bytes.of_str(" ${mask[i]}"))?}
+        std.sys.Stdio.write_out(std.bytes.of_str("\n"))?
+    }
+    0
+}
