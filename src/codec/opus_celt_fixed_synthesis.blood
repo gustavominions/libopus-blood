@@ -202,9 +202,9 @@ priv fn celt_qext_comb_gains(a:CeltFixedComb) -> [i32;3] {
 }
 
 @overflow(wrap)
-priv fn celt_qext_comb_tap(x:[i32],at:u64,t:u64,g:[i32;3]) -> i32 {
-    let p=at-t
-    celt_qext_p31(g[0],x[p])+celt_qext_p31(g[1],x[p-1]+x[p+1])+celt_qext_p31(g[2],x[p-2]+x[p+2])
+priv fn celt_qext_comb_tap(x:[i32],at:u64,t:u64,g:[i32;3],scale:u64) -> i32 {
+    let p=at-t*scale
+    celt_qext_p31(g[0],x[p])+celt_qext_p31(g[1],x[p-scale]+x[p+scale])+celt_qext_p31(g[2],x[p-2*scale]+x[p+2*scale])
 }
 
 @overflow(wrap)
@@ -220,10 +220,10 @@ priv fn celt_fixed_comb_mode(mut x:[i32],at:u64,n:u64,a:CeltFixedComb,b:CeltFixe
         let f=celt_fix_q31(m.qwindow[i],m.qwindow[i])
         let g=[celt_fix_q31(2147483647-f,g0[0]),celt_fix_q31(2147483647-f,g0[1]),celt_fix_q31(2147483647-f,g0[2])]
         let h=[celt_fix_q31(f,g1[0]),celt_fix_q31(f,g1[1]),celt_fix_q31(f,g1[2])]
-        x[at+i]=celt_fixed_sig_sat(x[at+i]+celt_qext_comb_tap(x,at+i,t0,g)+celt_qext_comb_tap(x,at+i,t1,h)-3)
+        x[at+i]=celt_fixed_sig_sat(x[at+i]+celt_qext_comb_tap(x,at+i,t0,g,m.qscale)+celt_qext_comb_tap(x,at+i,t1,h,m.qscale)-3)
     }
     if b.gain!=0 {
-        for i in fade..n {x[at+i]=celt_fixed_sig_sat(x[at+i]+celt_qext_comb_tap(x,at+i,t1,g1)-1)}
+        for i in fade..n {x[at+i]=celt_fixed_sig_sat(x[at+i]+celt_qext_comb_tap(x,at+i,t1,g1,m.qscale)-1)}
     }
 }
 
@@ -244,7 +244,7 @@ priv fn celt_fixed_comb_copy_mode(mut y:[i32],x:[i32],at:u64,n:u64,a:CeltFixedCo
         let f=celt_fix_q31(m.qwindow[i],m.qwindow[i])
         let g=[celt_fix_q31(2147483647-f,g0[0]),celt_fix_q31(2147483647-f,g0[1]),celt_fix_q31(2147483647-f,g0[2])]
         let h=[celt_fix_q31(f,g1[0]),celt_fix_q31(f,g1[1]),celt_fix_q31(f,g1[2])]
-        y[i]=celt_fixed_sig_sat(x[at+i]+celt_qext_comb_tap(x,at+i,t0,g)+celt_qext_comb_tap(x,at+i,t1,h)-3)
+        y[i]=celt_fixed_sig_sat(x[at+i]+celt_qext_comb_tap(x,at+i,t0,g,m.qscale)+celt_qext_comb_tap(x,at+i,t1,h,m.qscale)-3)
     }
-    for i in fade..n {y[i]=if b.gain==0 {x[at+i]} else {celt_fixed_sig_sat(x[at+i]+celt_qext_comb_tap(x,at+i,t1,g1)-1)}}
+    for i in fade..n {y[i]=if b.gain==0 {x[at+i]} else {celt_fixed_sig_sat(x[at+i]+celt_qext_comb_tap(x,at+i,t1,g1,m.qscale)-1)}}
 }

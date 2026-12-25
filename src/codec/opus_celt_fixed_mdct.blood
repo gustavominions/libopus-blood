@@ -4,6 +4,7 @@ namespace opus
 
 priv struct CeltFixedMdct {
     qext:bool=false
+    qscale:u64=1
     qtrig:Vec<i32>
     qwindow:Vec<i32>
     fft: Vec<CeltFixedFft>
@@ -28,7 +29,7 @@ priv fn celt_fixed_mdct_new(mode:CeltMode) -> Option<CeltFixedMdct> {
 priv fn celt_fixed_mdct_new_mode(mode: CeltMode,qext:bool) -> Option<CeltFixedMdct> {
     let standard=mode.max_lm==3&&(mode.rate==48000&&mode.short==120||qext&&mode.rate==96000&&mode.short==240)
     let maxn=mode.short<<mode.max_lm
-    let m=CeltFixedMdct { qext,qtrig:Vec.new<i32>(),qwindow:Vec.new<i32>(),fft:Vec.new<CeltFixedFft>(),trig:Vec.with_capacity<i16>(2*maxn),window:Vec.with_capacity<i16>(mode.overlap),short:mode.short,overlap:mode.overlap,max_lm:mode.max_lm }
+    let m=CeltFixedMdct { qext,qscale:if qext&&mode.rate==96000&&(mode.short==240||mode.short==180) {2} else {1},qtrig:Vec.new<i32>(),qwindow:Vec.new<i32>(),fft:Vec.new<CeltFixedFft>(),trig:Vec.with_capacity<i16>(2*maxn),window:Vec.with_capacity<i16>(mode.overlap),short:mode.short,overlap:mode.overlap,max_lm:mode.max_lm }
     for i in 0..mode.overlap {
         if standard&&mode.short==120 { m.window.push(CELT_FIX_WINDOW120[i]) }
         else {

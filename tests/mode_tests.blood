@@ -1037,6 +1037,7 @@ test "qext 96k mode has native transform dimensions" {
         assert m.effective==21
         if celt_fixed_mdct_new_mode(m,true) is .Some(mdct) {
             assert mdct.fft[3].n==960
+            assert mdct.qscale==2
             assert mdct.qwindow[0]==36124
             assert mdct.qwindow.len()==240
             let scratch=CeltFixedMdctScratch {}

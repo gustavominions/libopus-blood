@@ -78,6 +78,27 @@ priv fn celt_comb_mode(mut x: [f32], at: u64,n: u64,a: CeltComb,b: CeltComb,wind
 }
 
 @overflow(wrap)
+priv fn celt_comb_qext_tap(x:[f32],at:u64,v:CeltComb) -> f32 {
+    let p=at-2*std.num.max(v.period,15)
+    let t=3*v.tapset
+    let g0=v.gain*CELT_COMB_GAINS[t]
+    let g1=v.gain*CELT_COMB_GAINS[t+1]
+    let g2=v.gain*CELT_COMB_GAINS[t+2]
+    g0*x[p]+g1*(x[p-2]+x[p+2])+g2*(x[p-4]+x[p+4])
+}
+
+@overflow(wrap)
+priv fn celt_comb_qext96(mut x:[f32],at:u64,n:u64,a:CeltComb,b:CeltComb,window:[f32]) {
+    if a.gain==0.0&&b.gain==0.0 {return}
+    let fade=if a.period==b.period&&a.tapset==b.tapset&&a.gain==b.gain {0} else {window.len()}
+    for i in 0..std.num.min(fade,n) {
+        let f=window[i]*window[i]
+        x[at+i]+=(1.0-f)*celt_comb_qext_tap(x,at+i,a)+f*celt_comb_qext_tap(x,at+i,b)
+    }
+    if b.gain!=0.0 {for i in fade..n {x[at+i]+=celt_comb_qext_tap(x,at+i,b)}}
+}
+
+@overflow(wrap)
 priv fn celt_dynamic_packet(mut s: CeltDynamicDecoder,mode: CeltMode,mut k: CeltDynamicScratch,packet: [u8],requested: u64,mut out0: [f32],mut out1: [f32]) -> Option<u64> {
     let n=requested
     let offset:u64=0

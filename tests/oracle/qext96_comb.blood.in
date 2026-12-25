@@ -1,0 +1,33 @@
+namespace opus
+@overflow(wrap)
+pub fn main() -> u8 needs {std.sys.Stdio} fails {std.sys.IoError} {
+    let mode=match celt_mode_new_qext(96000,1920) {.Some(v)=>v,_=>return 1}
+    let m=match celt_fixed_mdct_new_mode(mode,true) {.Some(v)=>v,_=>return 1}
+    for t in 0..128u64 {
+        let n=240*(1+t%8)
+        let p0=15+t*31%700
+        let p1=15+t*13%700
+        let g0=(t%5).to_i32()*3072
+        let g1=(t/5%5).to_i32()*3072
+        let tap0=t%3
+        let tap1=t/3%3
+        let seed=0x218c4a15u32+t.to_u32()
+        let x=[0i32;3968]
+        let y=[0.0f32;3968]
+        for i in 0..2048+n {
+            seed=celt_rand(seed)
+            let v=(seed>>16).to_i32()-32768
+            x[i]=v*1024
+            y[i]=v.to_f32()/32768.0
+        }
+        celt_fixed_comb_mode(mut x,2048,n,CeltFixedComb {period:p0,gain:g0,tapset:tap0},CeltFixedComb {period:p1,gain:g1,tapset:tap1},m)
+        let h:u64=14695981039346656037
+        for v in x[2048..2048+n] {h=(h^v.to_u32().to_u64())*1099511628211}
+        std.sys.Stdio.write_out(std.bytes.of_str("$t $h\n"))?
+        celt_comb_qext96(mut y,2048,n,CeltComb {period:p0,gain:g0.to_f32()/32768.0,tapset:tap0},CeltComb {period:p1,gain:g1.to_f32()/32768.0,tapset:tap1},mode.window)
+        std.sys.Stdio.write_out(std.bytes.of_str("$t"))?
+        for v in y[2048..2048+n] {std.sys.Stdio.write_out(std.bytes.of_str(" $v"))?}
+        std.sys.Stdio.write_out(std.bytes.of_str("\n"))?
+    }
+    0
+}
