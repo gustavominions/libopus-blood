@@ -2,15 +2,15 @@
 /// Port of `resampler.c`, `resampler_private_down_FIR.c` and `resampler_private_IIR_FIR.c` from libopus 1.5.2.
 namespace opus
 
-/// Integer delay by input rate (8, 12, 16, 24, 48) and output rate (8, 12, 16).
-priv const SENC_DELAY_IN: [u8; 15] = [6, 0, 3, 0, 7, 3, 0, 1, 10, 0, 2, 6, 18, 10, 12]
-/// The same for the way back: input rate (8, 12, 16) and output rate (8, 12, 16, 24, 48).
-priv const SENC_DELAY_OUT: [u8; 15] = [4, 0, 2, 0, 0, 0, 9, 4, 7, 4, 0, 3, 12, 7, 7]
+/// Integer delay by input rate (8, 12, 16, 24, 48, 96) and output rate (8, 12, 16).
+priv const SENC_DELAY_IN: [u8;18]=[6,0,3,0,7,3,0,1,10,0,2,6,18,10,12,0,0,44]
+/// The same for the way back: input rate (8, 12, 16) and output rate (8, 12, 16, 24, 48, 96).
+priv const SENC_DELAY_OUT: [u8;18]=[4,0,2,0,0,0,0,9,4,7,4,4,0,3,12,7,7,7]
 
 struct SencResampler {
     iir: [i32; 6] = [0; 6]
     fir: [i32; 36] = [0; 36]
-    delay: [i16; 48] = [0; 48]
+    delay:[i16;96]=[0;96]
     khz: u64 = 0
     out_khz: u64 = 0
     hold: u64 = 0
@@ -18,7 +18,7 @@ struct SencResampler {
     step: u64 = 0
 }
 
-priv fn senc_rate_index(khz: u64) -> u64 { match khz { 8 => 0, 12 => 1, 16 => 2, 24 => 3, _ => 4 } }
+priv fn senc_rate_index(khz: u64) -> u64 { match khz { 8 => 0, 12 => 1, 16 => 2, 24=>3,96=>5,_=>4 } }
 
 /// `inward` is the way from the caller's rate to the internal one.
 @overflow(wrap)
@@ -28,7 +28,7 @@ priv fn senc_resampler(khz: u64, out_khz: u64, inward: bool) -> SencResampler {
     let up: u64 = if out_khz > khz && out_khz != 2 * khz { 2 } else { 1 }
     let step = ((khz * 1000 * up) << 14) / (out_khz * 1000) << 2
     while (step * out_khz * 1000) >> 16 < khz * 1000 * up { step += 1 }
-    SencResampler { khz, out_khz, step, hold: (if inward { SENC_DELAY_IN[from * 3 + to] } else { SENC_DELAY_OUT[from * 5 + to] }).to_u64() }
+    SencResampler { khz, out_khz, step, hold: (if inward { SENC_DELAY_IN[from * 3 + to] } else { SENC_DELAY_OUT[from*6+to] }).to_u64() }
 }
 
 @overflow(wrap)
@@ -106,7 +106,7 @@ priv fn senc_resample_batch(mut s: SencResampler, input: [i16], mut out: [i16]) 
 /// Second-order all-pole filter, then a symmetric FIR of `order` taps with `phases` phases.
 @overflow(wrap)
 priv fn senc_down(mut s: SencResampler, input: [i16], mut out: [i16], t: [i16], order: u64, phases: u64) {
-    let buf = [0i32; 516]
+    let buf=[0i32;996]
     let n = input.len()
     for i in 0..order { buf[i] = s.fir[i] }
     let s0 = s.iir[0]
