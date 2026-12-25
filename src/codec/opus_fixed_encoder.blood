@@ -61,11 +61,11 @@ priv struct OpusFixedWidth {
 }
 
 pub struct OpusFixedEncScratch {
-    input: [i32;23040]=[0;23040]
-    pcm: [i32;12288]=[0;12288]
+    input:Vec<i32>=Vec.new<i32>()
+    pcm:Vec<i32>=Vec.new<i32>()
     warm: [i32;480]=[0;480]
-    input16:[i16;23040]=[0;23040]
-    tmp16:[i16;11520]=[0;11520]
+    input16:Vec<i16>=Vec.new<i16>()
+    tmp16:Vec<i16>=Vec.new<i16>()
     depth:i32=16
     analysis_input:Vec<i32>=Vec.new<i32>()
     analysis:FixedInfoScratch=FixedInfoScratch {}
@@ -255,6 +255,7 @@ pub fn OpusFixedEncoder.lookahead(e: OpusFixedEncoder) -> u64 { e.rate / 400 + i
 
 pub fn OpusFixedEncoder.encode(mut e: OpusFixedEncoder, mut k: OpusFixedEncScratch, pcm: [i16], mut out: [u8]) -> Option<u64> {
     let n = fixed_enc_frame_size(e, pcm.len(), out.len())?
+    fixed_enc_input_prepare(mut k,n*e.channels)
     k.depth=16
     for i in 0..n*e.channels {k.input[i]=pcm[i].to_i32()<<if e.res24 {8} else {0}}
     if fixed_enc_analysis_active(e) {
@@ -267,6 +268,7 @@ pub fn OpusFixedEncoder.encode(mut e: OpusFixedEncoder, mut k: OpusFixedEncScrat
 
 pub fn OpusFixedEncoder.encode24(mut e:OpusFixedEncoder,mut k:OpusFixedEncScratch,pcm:[i32],mut out:[u8]) -> Option<u64> {
     let n=fixed_enc_frame_size(e,pcm.len(),out.len())?
+    fixed_enc_input_prepare(mut k,n*e.channels)
     k.depth=if e.res24 {24} else {16}
     for i in 0..n*e.channels {
         k.input[i]=if e.res24 {fix_limit(pcm[i],-16777216,16777216)} else {opus_fixed_res16(fix_limit(pcm[i],-16777216,16777216),true).to_i32()}
@@ -280,6 +282,7 @@ pub fn OpusFixedEncoder.encode24(mut e:OpusFixedEncoder,mut k:OpusFixedEncScratc
 
 pub fn OpusFixedEncoder.encode_float(mut e:OpusFixedEncoder,mut k:OpusFixedEncScratch,pcm:[f32],mut out:[u8]) -> Option<u64> {
     let n=fixed_enc_frame_size(e,pcm.len(),out.len())?
+    fixed_enc_input_prepare(mut k,n*e.channels)
     k.depth=if e.res24 {24} else {16}
     let cap:f32=if e.res24 {16777216.0} else {32767.0}
     let scale:f32=if e.res24 {8388608.0} else {32768.0}
@@ -298,6 +301,11 @@ pub fn OpusFixedEncoder.encode_float(mut e:OpusFixedEncoder,mut k:OpusFixedEncSc
         }
     }
     fixed_enc_packet(mut e,mut k,n,mut out)
+}
+
+@inline(always)
+priv fn fixed_enc_input_prepare(mut k:OpusFixedEncScratch,n:u64) {
+    if k.input.len()<n {k.input=Vec.filled(n,0i32)}
 }
 
 priv fn fixed_enc_frame_size(e: OpusFixedEncoder, samples: u64, capacity: u64) -> Option<u64> {
@@ -335,6 +343,7 @@ priv fn fixed_enc_packet(mut e: OpusFixedEncoder, mut k: OpusFixedEncScratch, n:
     let frames = rate / size
 
     e.celt.lsb=fix_min(k.depth,e.lsb_depth)
+    if k.input16.len()<n*chans {k.input16=Vec.filled(n*chans,0i16)}
     for i in 0..n*chans {k.input16[i]=opus_fixed_res16(k.input[i],e.res24)}
     let silent=fixed_enc_silent(k.input[..n*chans])
     let read_pos=e.analysis.info.read_pos
@@ -657,6 +666,11 @@ priv fn fixed_enc_frame(
     let room = j.limit - 1
     k.range.start(room.to_u64())
 
+    if k.pcm.len()<(n+ahead)*chans {k.pcm=Vec.filled((n+ahead)*chans,0i32)}
+    if e.s.mode!=.Celt||(!e.res24&&(!e.qext||e.application==.Voip)) {
+        let needed=std.num.max(n,kept)*chans
+        if k.tmp16.len()<needed {k.tmp16=Vec.filled(needed,0i16)}
+    }
     fixed_enc_copy(mut k.pcm[..ahead * chans], e.s.delay[(kept - ahead) * chans..kept * chans])
     let smooth = if e.s.mode == .Celt { 193536 } else { e.silk.cutoff() }
     e.s.hp_smooth = fix_mlawb(e.s.hp_smooth, smooth - e.s.hp_smooth, 983)

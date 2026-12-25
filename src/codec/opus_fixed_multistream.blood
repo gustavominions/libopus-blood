@@ -472,6 +472,7 @@ priv fn fixed_multi_encode_input(mut e:OpusFixedMultiEncoder,pcm:[i16],res:[i32]
     for stream in 0..e.streams {
         let coded: u64 = if stream < e.coupled { 2 } else { 1 }
         let first = if stream < e.coupled { 2 * stream } else { stream + e.coupled }
+        fixed_enc_input_prepare(mut e.scratch,samples*coded)
         let analyse=fixed_enc_analysis_active(e.encoders[stream])
         if mixed {
             for channel in 0..coded {

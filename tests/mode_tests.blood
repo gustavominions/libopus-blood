@@ -1529,3 +1529,41 @@ test "standard pulse lookup matches cache search" {
         }
     }
 }
+
+test "fixed pcm24 scratch grows and reuses storage" {
+    let e=match OpusFixedEncoder.new_res24(48000,2,.CeltOnly) {.Some(v)=>v,_=>{assert false;return}}
+    let ref=match OpusFixedEncoder.new_res24(48000,2,.CeltOnly) {.Some(v)=>v,_=>{assert false;return}}
+    let k=OpusFixedEncScratch.new()
+    let d=match OpusFixedDecoder.new_res24(48000,2) {.Some(v)=>v,_=>{assert false;return}}
+    let dr=match OpusFixedDecoder.new_res24(48000,2) {.Some(v)=>v,_=>{assert false;return}}
+    let dk=OpusFixedScratch.new()
+    let input=Vec.filled(11520,0i32)
+    let x=Vec.filled(11520,0i32)
+    let y=Vec.filled(11520,0i32)
+    let p=[0u8;7664]
+    let q=[0u8;7664]
+    let seed:u32=0x5b2cda13
+    for i in 0..input.len() {seed=celt_rand(seed);input[i]=seed.to_i32()>>11}
+    assert k.input.is_empty()&&k.pcm.is_empty()&&k.input16.is_empty()&&k.tmp16.is_empty()&&dk.pcm.is_empty()&&dk.work.celt.is_empty()
+    for n in [120u64,960,2880,5760,240,960] {
+        let other=OpusFixedEncScratch.new()
+        let otherd=OpusFixedScratch.new()
+        let m=match e.encode24(mut k,input[..2*n],mut p) {.Some(v)=>v,_=>{assert false;return}}
+        let l=match ref.encode24(mut other,input[..2*n],mut q) {.Some(v)=>v,_=>{assert false;return}}
+        assert m==l&&e.final_range()==ref.final_range()
+        for i in 0..m {assert p[i]==q[i]}
+        assert d.decode24(mut dk,p[..m],mut x[..2*n])==.Some(n)
+        assert dr.decode24(mut otherd,q[..l],mut y[..2*n])==.Some(n)
+        assert d.final_range()==dr.final_range()
+        for i in 0..2*n {assert x[i]==y[i]}
+    }
+    assert k.input.len()==11520&&k.input16.len()==11520&&k.tmp16.is_empty()
+    assert dk.pcm.len()==11520&&dk.work.celt.cap()==1&&dk.work.silk0.is_empty()
+    for n in [120u64,960] {
+        let other=OpusFixedScratch.new()
+        assert d.conceal24(mut dk,n,mut x[..2*n])==n
+        assert dr.conceal24(mut other,n,mut y[..2*n])==n
+        for i in 0..2*n {assert x[i]==y[i]}
+    }
+    assert dk.pcm.len()==11520
+}
