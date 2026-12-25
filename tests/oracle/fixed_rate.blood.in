@@ -1,0 +1,68 @@
+namespace opus
+
+@overflow(wrap)
+priv fn fixed_rate_digest(x:[i32]) -> u64 {
+    let h:u64=14695981039346656037
+    for v in x {h=(h^v.to_u32().to_u64())*1099511628211}
+    h
+}
+
+@overflow(wrap)
+pub fn main() -> u8 needs {std.sys.Stdio} fails {std.sys.IoError} {
+    for rate in [8000u64,16000,22050,32000,44100,48000,64000,96000] {
+        for frame in [80u64,120,240,480,960,1024] {
+            if celt_mode_new(rate,frame) is .Some(m) {
+                if m.effective<8 {continue}
+                for lm in 0..m.max_lm+1 {
+                    let n=m.short<<lm
+                    let seed:u32=0x420feed1
+                    let saving:i32=0
+                    for trial in 0..32u64 {
+                        let ch=1+trial%2
+                        let end=m.effective-trial%2
+                        let start=trial%3
+                        let log=[0i32;50]
+                        let log2=[0i32;50]
+                        let old=[0i32;50]
+                        let surround=[0i32;25]
+                        let x=[0i32;2048]
+                        for i in 0..ch*m.logn.len() {
+                            seed=celt_rand(seed);log[i]=((seed&65535).to_i32()-32768)<<12
+                            seed=celt_rand(seed);log2[i]=((seed&65535).to_i32()-32768)<<12
+                            seed=celt_rand(seed);old[i]=((seed&65535).to_i32()-32768)<<12
+                        }
+                        for i in 0..end {seed=celt_rand(seed);surround[i]=if trial%5==0 {(seed&65535).to_i32()<<9} else {0}}
+                        for c in 0..ch {
+                            for i in 0..end {
+                                let at=c*n+(m.bands[i].to_u64()<<lm)
+                                let len=(m.bands[i+1]-m.bands[i]).to_u64()<<lm
+                                for j in at..at+len {seed=celt_rand(seed);x[j]=((seed&65535).to_i32()-32768)<<6}
+                                celt_fixed_renormalise(mut x[at..at+len],2147483647)
+                            }
+                        }
+                        if trial%4==1 && ch==2 { for i in 0..n {x[n+i]=x[i]} }
+                        let lsb=16+(trial%9).to_i32()
+                        let bytes=10+trial.to_i32()*29
+                        let transient=trial%3==0
+                        let vbr=trial%2!=0 || trial%5==0
+                        let constrained=trial%4<2
+                        let lfe=trial%7==0
+                        let tone=CeltFixedTone {frequency:trial.to_i32()*871,strength:if trial%4==0 {530000000} else {0}}
+                        let b=celt_fixed_boosts(m,log,log2,old,start,end,ch,lm,lsb,transient,vbr,constrained,bytes,lfe,surround,tone)
+                        let estimate=(trial%9).to_i32()*1920
+                        let masking=((trial%7).to_i32()-3)*(CELT_FIX_UNIT>>3)
+                        let bitrate=16000+trial.to_i32()*3400
+                        let intensity=end-trial%4
+                        let trim=celt_fixed_trim(m,x,log,end,lm,ch,mut saving,estimate,intensity,bitrate,masking)
+                        let v=celt_fixed_vbr_target(m,bytes*64,lm,bitrate,if trial%3==0 {0} else {end},ch,intensity,constrained,saving,b.total,estimate,b.depth,lfe,trial%4==0,masking,masking*2)
+                        let h=fixed_rate_digest(b.offsets)
+                        let imp=fixed_rate_digest(b.importance)
+                        let spread=fixed_rate_digest(b.spread_weight)
+                        std.sys.Stdio.write_out(std.bytes.of_str("$rate $frame $lm $trial ${b.depth} ${b.total} $trim $saving $v $h $imp $spread\n"))?
+                    }
+                }
+            }
+        }
+    }
+    0
+}

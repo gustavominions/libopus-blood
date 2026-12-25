@@ -73,3 +73,90 @@ pub fn OpusCustomFixedDecoder.decode(mut d:OpusCustomFixedDecoder,packet:[u8],mu
 pub fn OpusCustomFixedDecoder.conceal(mut d:OpusCustomFixedDecoder,samples:u64,mut pcm:[i16]) -> Option<u64> {
     d.decode_frame([],samples,mut pcm)
 }
+
+pub struct OpusCustomFixedEncoder {
+    descriptor:OpusCustomMode
+    mode:CeltMode
+    mdct:CeltFixedMdct
+    codec:CeltFixedEncoder
+    scratch:CeltFixedEncScratch=CeltFixedEncScratch {}
+}
+
+pub fn OpusCustomFixedEncoder.new(descriptor:OpusCustomMode) -> Option<OpusCustomFixedEncoder> {
+    let mode=celt_mode_new(descriptor.rate,descriptor.frame_size)?
+    let mdct=celt_fixed_mdct_new(mode)?
+    let codec=celt_fixed_encoder_new(mode,descriptor.channels)
+    .Some(OpusCustomFixedEncoder {descriptor,mode,mdct,codec})
+}
+
+pub fn OpusCustomFixedEncoder.reset(mut e:OpusCustomFixedEncoder) {e.codec.s=CeltFixedEncState {}}
+pub fn OpusCustomFixedEncoder.set_signalling(mut e:OpusCustomFixedEncoder,v:bool) {e.codec.signalling=v}
+pub fn OpusCustomFixedEncoder.final_range(e:OpusCustomFixedEncoder) -> u32 {e.codec.s.rng}
+pub fn OpusCustomFixedEncoder.lookahead(e:OpusCustomFixedEncoder) -> u64 {e.mode.overlap}
+pub fn OpusCustomFixedEncoder.set_bitrate(mut e:OpusCustomFixedEncoder,v:i32) -> bool {
+    if v<=500 && v!=-1 {return false}
+    e.codec.bitrate=fix_min(v,750000*e.descriptor.channels.to_i32())
+    true
+}
+pub fn OpusCustomFixedEncoder.set_vbr(mut e:OpusCustomFixedEncoder,v:bool) {e.codec.vbr=v}
+pub fn OpusCustomFixedEncoder.set_vbr_constraint(mut e:OpusCustomFixedEncoder,v:bool) {e.codec.constrained=v}
+pub fn OpusCustomFixedEncoder.set_complexity(mut e:OpusCustomFixedEncoder,v:i32) -> bool {
+    if v<0 || v>10 {return false}
+    e.codec.complexity=v
+    true
+}
+pub fn OpusCustomFixedEncoder.set_prediction(mut e:OpusCustomFixedEncoder,v:i32) -> bool {
+    if v<0 || v>2 {return false}
+    e.codec.prediction=v
+    true
+}
+pub fn OpusCustomFixedEncoder.set_packet_loss(mut e:OpusCustomFixedEncoder,v:i32) -> bool {
+    if v<0 || v>100 {return false}
+    e.codec.loss=v
+    true
+}
+pub fn OpusCustomFixedEncoder.set_lsb_depth(mut e:OpusCustomFixedEncoder,v:i32) -> bool {
+    if v<8 || v>24 {return false}
+    e.codec.lsb=v
+    true
+}
+pub fn OpusCustomFixedEncoder.lsb_depth(e:OpusCustomFixedEncoder) -> i32 {e.codec.lsb}
+pub fn OpusCustomFixedEncoder.set_phase_inversion_disabled(mut e:OpusCustomFixedEncoder,v:bool) {e.codec.no_inversion=v}
+pub fn OpusCustomFixedEncoder.phase_inversion_disabled(e:OpusCustomFixedEncoder) -> bool {e.codec.no_inversion}
+pub fn OpusCustomFixedEncoder.set_channels(mut e:OpusCustomFixedEncoder,v:u64) -> bool {
+    if v<1 || v>e.descriptor.channels {return false}
+    e.codec.coded=v
+    true
+}
+pub fn OpusCustomFixedEncoder.set_bands(mut e:OpusCustomFixedEncoder,start:u64,end:u64) -> bool {
+    if start>=end || end>e.mode.effective {return false}
+    e.codec.start=start
+    e.codec.end=end
+    true
+}
+@overflow(wrap)
+pub fn OpusCustomFixedEncoder.encode(mut e:OpusCustomFixedEncoder,pcm:[i16],mut output:[u8]) -> Option<u64> {
+    if pcm.len()%e.descriptor.channels!=0 {return .None}
+    let n=pcm.len()/e.descriptor.channels
+    let header:u64=if e.codec.signalling {1} else {0}
+    let lm:u64=0
+    while lm<=e.mode.max_lm && (e.mode.short<<lm)!=n {lm+=1}
+    if lm>e.mode.max_lm || output.len()<2+header {return .None}
+    if e.codec.signalling {
+        let tmp=(e.mode.effective-e.codec.end)/2
+        if tmp>7 {return .None}
+        let base=(tmp<<5).to_u8()
+        if e.mode.rate==48000 && e.mode.short==120 {
+            base=match tmp {0=>0xe0,1=>0xc0,2=>0xa0,4=>0x80,_=>return .None}
+        }
+        e.codec.end=e.mode.effective-2*tmp
+        output[0]=base|(lm.to_u8()<<3)|(if e.codec.coded==2 {4u8} else {0u8})
+    }
+    let limit=std.num.min(output.len()-header,1275)
+    let r=OpusRangeEnc.new(limit)
+    let bytes=celt_fixed_encode_frame(mut e.codec,e.mode,e.mdct,mut e.scratch,mut r,pcm,n,limit)
+    if bytes<2 {return .None}
+    let encoded=r.output()
+    for i in 0..bytes {output[header+i]=encoded[i]}
+    .Some(header+bytes)
+}

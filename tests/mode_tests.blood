@@ -327,3 +327,27 @@ test "fixed celt transient and prefilter" {
         } else {assert false}
     } else {assert false}
 }
+
+test "custom fixed encoder api" {
+    if OpusCustomMode.new(960,1) is .Some(mode) {
+        if OpusCustomFixedEncoder.new(mode) is .Some(e) {
+            if OpusCustomFixedDecoder.new(mode) is .Some(d) {
+                let pcm=[0i16;960]
+                let decoded=[0i16;960]
+                let packet=[0u8;512]
+                assert e.set_bitrate(64000)
+                assert e.set_complexity(9)
+                for i in 0..960u64 {pcm[i]=(((i*131)%1009).to_i32()-504).to_i16()}
+                if e.encode(pcm,mut packet) is .Some(bytes) {
+                    assert bytes==160
+                    assert d.decode(packet[..bytes],mut decoded) is .Some(960)
+                    assert e.final_range()==d.final_range()
+                    let range=e.final_range()
+                    e.reset()
+                    if e.encode(pcm,mut packet) is .Some(n) {assert n==bytes;assert e.final_range()==range}
+                    else {assert false}
+                } else {assert false}
+            } else {assert false}
+        } else {assert false}
+    } else {assert false}
+}

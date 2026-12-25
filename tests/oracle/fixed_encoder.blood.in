@@ -1,0 +1,19 @@
+namespace opus
+
+@overflow(wrap)
+priv fn fixed_encoder_digest(x:[u8]) -> u64 {
+    let h:u64=14695981039346656037
+    for v in x {h=(h^v.to_u64())*1099511628211}
+    h
+}
+
+@overflow(wrap)
+priv fn fixed_encoder_input(mut pcm:[i16],channels:u64,frame:u64,mut seed:u32) {
+    let n=pcm.len()/channels
+    for i in 0..pcm.len() {
+        seed=celt_rand(seed)
+        let noise=((seed&65535).to_i32()-32768)>>2
+        let wave=(if (i/channels+frame*n)%103<35 {3932} else {-1966})+((seed&65535).to_i32()-32768)/32
+        pcm[i]=(if frame==0||frame==7 {0} else if frame==1 {noise} else if frame==2&&i/channels<n/2 {0} else {wave}).to_i16()
+    }
+}

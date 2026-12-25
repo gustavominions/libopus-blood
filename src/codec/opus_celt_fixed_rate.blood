@@ -1,0 +1,211 @@
+// Copyright (c) 2007-2008 CSIRO; 2007-2009 Xiph.Org Foundation.
+// See LICENSE.CELT.
+namespace opus
+
+priv struct CeltFixedBoosts {
+    offsets:[i32;25]=[0;25]
+    importance:[i32;25]=[0;25]
+    spread_weight:[i32;25]=[0;25]
+    total:i32=0
+    depth:i32=-535193184
+}
+
+priv fn celt_fixed_median(x:[i32]) -> i32 {
+    let a=[0i32;5]
+    for i in 0..x.len() {
+        let j=i
+        while j>0 && a[j-1]>x[i] {a[j]=a[j-1];j-=1}
+        a[j]=x[i]
+    }
+    a[x.len()/2]
+}
+
+@overflow(wrap)
+priv fn celt_fixed_boosts(mode:CeltMode,log:[i32],log2:[i32],old:[i32],start:u64,end:u64,chans:u64,lm:u64,lsb:i32,transient:bool,
+    vbr:bool,constrained:bool,bytes:i32,lfe:bool,surround:[i32],tone:CeltFixedTone) -> CeltFixedBoosts {
+    let stride=mode.logn.len()
+    let out=CeltFixedBoosts {}
+    let floor=[0i32;25]
+    let mask=[0i32;25]
+    for i in 0..end {
+        let k=i.to_i32()+5
+        floor[i]=(CELT_FIX_UNIT>>4)*mode.logn[i].to_i32()+(CELT_FIX_UNIT>>1)+((9-lsb)<<24)-(CELT_FIX_MEANS[i]<<20)+104019*k*k
+        mask[i]=log[i]-floor[i]
+        if chans==2 {mask[i]=fix_max(mask[i],log[stride+i]-floor[i])}
+        out.depth=fix_max(out.depth,mask[i])
+    }
+    let sig=mask
+    for i in 1..end {mask[i]=fix_max(mask[i],mask[i-1]-2*CELT_FIX_UNIT)}
+    let i=end-1
+    while i>0 {i-=1;mask[i]=fix_max(mask[i],mask[i+1]-3*CELT_FIX_UNIT)}
+    for i in 0..end {
+        let smr=sig[i]-fix_max(fix_max(0,out.depth-12*CELT_FIX_UNIT),mask[i])
+        let shift=-celt_fix_pshr(fix_max(-5*CELT_FIX_UNIT,fix_min(0,smr)),CELT_DB_SHIFT)
+        out.spread_weight[i]=32>>shift
+    }
+    if lfe || end<3 || bytes<30+5*lm.to_i32() {
+        for j in start..end {out.importance[j]=13}
+        return out
+    }
+    let follow=[0i32;50]
+    let last:u64=0
+    for c in 0..chans {
+        let b=c*stride
+        let e=[0i32;25]
+        for i in 0..end {e[i]=if lm==0 && i<8 {fix_max(log2[b+i],old[b+i])} else {log2[b+i]}}
+        follow[b]=e[0]
+        for j in 1..end {
+            if e[j]>e[j-1]+(CELT_FIX_UNIT>>1) {last=j}
+            follow[b+j]=fix_min(follow[b+j-1]+3*(CELT_FIX_UNIT>>1),e[j])
+        }
+        let j=last
+        while j>0 {j-=1;follow[b+j]=fix_min(follow[b+j],fix_min(follow[b+j+1]+2*CELT_FIX_UNIT,e[j]))}
+        for j in 2..end-2 {follow[b+j]=fix_max(follow[b+j],celt_fixed_median(e[j-2..j+3])-CELT_FIX_UNIT)}
+        let t=celt_fixed_median(e[..3])-CELT_FIX_UNIT
+        follow[b]=fix_max(follow[b],t)
+        follow[b+1]=fix_max(follow[b+1],t)
+        t=celt_fixed_median(e[end-3..end])-CELT_FIX_UNIT
+        follow[b+end-2]=fix_max(follow[b+end-2],t)
+        follow[b+end-1]=fix_max(follow[b+end-1],t)
+        for j in 0..end {follow[b+j]=fix_max(follow[b+j],floor[j])}
+    }
+    for j in start..end {
+        let v=follow[j]
+        if chans==2 {
+            let w=fix_max(follow[stride+j],v-4*CELT_FIX_UNIT)
+            v=fix_max(v,w-4*CELT_FIX_UNIT)
+            v=(fix_max(0,log[j]-v)+fix_max(0,log[stride+j]-w))>>1
+        } else {v=fix_max(0,log[j]-v)}
+        if surround.len()!=0 {v=fix_max(v,surround[j])}
+        out.importance[j]=celt_fix_pshr(13*celt_fix_exp2_db(fix_min(v,4*CELT_FIX_UNIT)),16)
+        if (!vbr||constrained)&&!transient {v>>=1}
+        if j<8 {v*=2}
+        if j>=12 {v>>=1}
+        follow[j]=v
+    }
+    if tone.strength>526133504 {
+        let bin=celt_fix_pshr(tone.frequency*19557,22)
+        for j in start..end {
+            let a=mode.bands[j].to_i32()
+            let b=mode.bands[j+1].to_i32()
+            if bin>=a && bin<=b {follow[j]+=2*CELT_FIX_UNIT}
+            if bin>=a-1 && bin<=b+1 {follow[j]+=CELT_FIX_UNIT}
+            if bin>=a-2 && bin<=b+2 {follow[j]+=CELT_FIX_UNIT}
+            if bin>=a-3 && bin<=b+3 {follow[j]+=CELT_FIX_UNIT>>1}
+        }
+        if bin>=mode.bands[end].to_i32() {follow[end-1]+=2*CELT_FIX_UNIT;follow[end-2]+=CELT_FIX_UNIT}
+    }
+    if bytes>320 {follow[0]+=fix_min(3*(CELT_FIX_UNIT>>1),16777*(bytes-320))}
+    for j in start..end {
+        let width=(chans.to_i32()*(mode.bands[j+1]-mode.bands[j]).to_i32())<<lm.to_i32()
+        let v=fix_min(follow[j],4*CELT_FIX_UNIT)>>8
+        let boost=v>>16
+        let bits=boost*width<<3
+        if width>48 {boost=(v*8)>>16;bits=(boost*width<<3)/8}
+        else if width>=6 {boost=(v*width/6)>>16;bits=boost*6<<3}
+        if (!vbr||(constrained&&!transient)) && (out.total+bits)>>6>2*bytes/3 {
+            let cap=(2*bytes/3)<<6
+            out.offsets[j]=cap-out.total
+            out.total=cap
+            break
+        }
+        out.offsets[j]=boost
+        out.total+=bits
+    }
+    out
+}
+
+@overflow(wrap)
+priv fn celt_fixed_trim(mode:CeltMode,x:[i32],log:[i32],end:u64,lm:u64,chans:u64,mut saving:i32,estimate:i32,intensity:u64,rate:i32,surround_trim:i32) -> i32 {
+    let n=mode.short<<lm
+    let trim:i32=1280
+    if rate<64000 {trim=1024}
+    else if rate<80000 {trim=1024+16*((rate-64000)>>10)}
+    if chans==2 && mode.logn.len()>=8 {
+        let sum:i32=0
+        for i in 0..8u64 {
+            let at=mode.bands[i].to_u64()<<lm
+            let width=(mode.bands[i+1]-mode.bands[i]).to_u64()<<lm
+            let partial=fixed_shape_dot(x[at..at+width],x[n+at..n+at+width])
+            sum=(sum+(partial>>18).to_i16().to_i32()).to_i16().to_i32()
+        }
+        sum=fix_min(1024,celt_fix_q15(4096,sum).abs())
+        let minxc=sum
+        for i in 8..intensity {
+            let at=mode.bands[i].to_u64()<<lm
+            let width=(mode.bands[i+1]-mode.bands[i]).to_u64()<<lm
+            let partial=fixed_shape_dot(x[at..at+width],x[n+at..n+at+width])
+            minxc=fix_min(minxc,(partial>>18).to_i16().to_i32().abs())
+        }
+        minxc=fix_min(1024,minxc.abs())
+        let logxc=celt_fix_log2(1049625-sum*sum)
+        let logxc2=fix_max(logxc>>1,celt_fix_log2(1049625-minxc*minxc))
+        trim+=fix_max(-1024,celt_fix_q15(24576,celt_fix_pshr(logxc-6144,2)))
+        saving=fix_min(saving+64,-(celt_fix_pshr(logxc2-6144,2)>>1))
+    }
+    let diff:i32=0
+    for c in 0..chans {
+        for i in 0..end-1 {diff+=(log[c*mode.logn.len()+i]>>5)*(2+2*i.to_i32()-end.to_i32())}
+    }
+    diff/=(chans*(end-1)).to_i32()
+    trim-=fix_max(-512,fix_min(512,((diff+(1<<19))>>11)/6))
+    trim-=surround_trim>>16
+    trim-=2*(estimate>>6)
+    fix_max(0,fix_min(10,celt_fix_pshr(trim.to_i16().to_i32(),8)))
+}
+
+@overflow(wrap)
+priv fn celt_fixed_vbr_target(mode:CeltMode,base:i32,lm:u64,rate:i32,last:u64,chans:u64,intensity:u64,constrained:bool,saving0:i32,boost:i32,
+    estimate:i32,depth:i32,lfe:bool,has_mask:bool,masking:i32,temporal:i32) -> i32 {
+    let bands=if last!=0 {last} else {mode.logn.len()}
+    let bins=mode.bands[bands].to_i32()<<lm.to_i32()
+    let stereo=std.num.min(intensity,bands)
+    if chans==2 {bins+=mode.bands[stereo].to_i32()<<lm.to_i32()}
+    let target=base
+    if chans==2 {
+        let dof=(mode.bands[stereo].to_i32()<<lm.to_i32())-stereo.to_i32()
+        let frac=26214*dof/bins
+        let saving=fix_min(saving0,256)
+        target-=fix_min(celt_fix_mul16(frac,target),fix_mulbb(saving-26,dof<<3)>>8)
+    }
+    target+=boost-(19<<lm.to_i32())
+    target+=celt_fix_mul16(estimate-721,target)<<1
+    if has_mask && !lfe {target=fix_max(target/4,target+(fix_mulbb(masking>>14,bins<<3)>>10))}
+    let low=celt_fix_mul16(chans.to_i32()*(mode.bands[mode.logn.len()-2].to_i32()<<lm.to_i32())<<3,depth)>>9
+    target=fix_min(target,fix_max(low,target>>2))
+    if constrained && (!has_mask||lfe) {target=base+celt_fix_mul16(21955,target-base)}
+    if !has_mask && estimate<3277 {
+        let amount=celt_fix_q15(3329,fix_max(0,fix_min(32000,96000-rate)))
+        let factor=fix_mulbb(temporal>>14,amount)>>10
+        target+=celt_fix_mul16(factor,target)
+    }
+    fix_min(2*base,target)
+}
+
+@overflow(wrap)
+priv fn celt_fixed_temporal(log:[i32],start:u64,end:u64,stride:u64,chans:u64,lm:u64,transient:bool,mut average:i32) -> i32 {
+    let follow:i32=-(10<<19)
+    let frame:i32=0
+    let offset=if transient {lm.to_i32()<<18} else {0}
+    for i in start..end {
+        follow=fix_max(follow-(1<<19),(log[i]>>5)-offset)
+        if chans==2 {follow=fix_max(follow,(log[stride+i]>>5)-offset)}
+        frame+=follow
+    }
+    frame/=(end-start).to_i32()
+    let temporal=fix_min(3*CELT_FIX_UNIT,fix_max(-3*(CELT_FIX_UNIT>>1),(frame<<5)-average))
+    average+=celt_fix_mul16(655,temporal)
+    temporal
+}
+
+@overflow(wrap)
+priv fn celt_fixed_intensity(rate:i32,previous:u64,start:u64,end:u64) -> u64 {
+    let thresholds:[i32;21]=[1,2,3,4,5,6,7,8,16,24,36,44,50,56,62,67,72,79,88,106,134]
+    let hysteresis:[i32;21]=[1,1,1,1,1,1,1,2,2,2,2,2,2,2,3,3,4,5,6,8,8]
+    let val=rate/1000
+    let i:u64=0
+    while i<21 && val>=thresholds[i] {i+=1}
+    if i>previous && previous<21 && val<thresholds[previous]+hysteresis[previous] {i=previous}
+    if i<previous && previous>0 && previous<=21 && val>thresholds[previous-1]-hysteresis[previous-1] {i=previous}
+    std.num.min(end,std.num.max(start,i))
+}
