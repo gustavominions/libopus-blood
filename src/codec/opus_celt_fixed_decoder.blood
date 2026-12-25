@@ -55,6 +55,19 @@ priv fn celt_fixed_decoder_reset(mut s:CeltFixedDecoder,mode:CeltMode) {
 
 @overflow(wrap)
 priv fn celt_fixed_packet(mut s: CeltFixedDecoder,mode: CeltMode,m:CeltFixedMdct,mut k: CeltFixedDecoderScratch,packet: [u8],requested: u64,mut pcm:[i16]) -> Option<u64> {
+    let empty=[0i32;1]
+    celt_fixed_packet_output(mut s,mode,m,mut k,packet,requested,mut pcm,mut empty[..0])
+}
+
+@overflow(wrap)
+priv fn celt_fixed_packet24(mut s:CeltFixedDecoder,mode:CeltMode,m:CeltFixedMdct,mut k:CeltFixedDecoderScratch,packet:[u8],requested:u64,mut pcm:[i32]) -> Option<u64> {
+    let empty=[0i16;1]
+    celt_fixed_packet_output(mut s,mode,m,mut k,packet,requested,mut empty[..0],mut pcm)
+}
+
+@overflow(wrap)
+priv fn celt_fixed_packet_output(mut s:CeltFixedDecoder,mode:CeltMode,m:CeltFixedMdct,mut k:CeltFixedDecoderScratch,packet:[u8],requested:u64,mut pcm:[i16],mut res:[i32]) -> Option<u64> {
+
     let n=requested*s.downsample
     let offset:u64=0
     let bytes=packet.len()
@@ -95,7 +108,9 @@ priv fn celt_fixed_packet(mut s: CeltFixedDecoder,mode: CeltMode,m:CeltFixedMdct
         }
     }
     let r=OpusRange.new(packet[offset..offset+bytes])
-    if !celt_fixed_decode(mut s,mode,m,mut k,mut r,bytes,mut pcm,n,s.coded,s.start,s.end) {
+    let good=if res.is_empty() {celt_fixed_decode(mut s,mode,m,mut k,mut r,bytes,mut pcm,n,s.coded,s.start,s.end)}
+        else {celt_fixed_decode_res(mut s,mode,m,mut k,mut r,bytes,mut res,n,s.coded,s.start,s.end,false,true)}
+    if !good {
         s.error=true
         return .None
     }

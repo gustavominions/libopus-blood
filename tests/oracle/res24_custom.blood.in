@@ -1,0 +1,38 @@
+namespace opus
+@overflow(wrap)
+pub fn main() -> u8 needs {std.sys.Stdio} fails {std.sys.IoError} {
+    let rates=[8000u64,12000,16000,22050,24000,32000,44100,48000,64000,96000]
+    let sizes=[160u64,240,320,480,480,640,960,960,960,960]
+    let id:u64=0
+    for r in 0..10u64 {for ch in 1..3u64 {for vbr in 0..2u64 {for signal in 0..2u64 {
+        let rate=rates[r]
+        let size=sizes[r]
+        let mode=match OpusCustomMode.new_rate(rate,size,ch) {.Some(v)=>v,_=>return 1}
+        let e=match OpusCustomFixedEncoder.new(mode) {.Some(v)=>v,_=>return 2}
+        let d=match OpusCustomFixedDecoder.new(mode) {.Some(v)=>v,_=>return 3}
+        e.set_signalling(signal!=0);d.set_signalling(signal!=0)
+        if !e.set_complexity(9)||!e.set_bitrate(64000*ch.to_i32())||!e.set_lsb_depth(24) {return 4}
+        e.set_vbr(vbr!=0);e.set_vbr_constraint(false)
+        let seed:u32=0x76d43b1a+id.to_u32()
+        id+=1
+        for frame in 0..8u64 {
+            let pcm=[0i32;2048]
+            let out=[0i32;2048]
+            let packet=[0u8;1276]
+            for i in 0..size*ch {
+                seed=celt_rand(seed)
+                let noise=(seed>>8).to_i32()-8388608
+                pcm[i]=if frame==0||frame==7 {0} else if frame==1 {noise/4} else if frame==2&&i/ch<size/2 {0} else {noise/32+if (i/ch+frame*size)%103<35 {1006592} else {-503296}}
+            }
+            let bytes=match e.encode24(pcm[..size*ch],mut packet) {.Some(v)=>v,_=>return 5}
+            let range=e.final_range()
+            if d.decode24(packet[..bytes],mut out[..size*ch])!=.Some(size)||d.final_range()!=range {return 6}
+            let h:u64=14695981039346656037
+            let pcmhash=h
+            for v in packet[..bytes] {h=(h^v.to_u64())*1099511628211}
+            for v in out[..size*ch] {pcmhash=(pcmhash^v.to_u32().to_u64())*1099511628211}
+            std.sys.Stdio.write_out(std.bytes.of_str("$id $rate $size $ch $vbr $signal $frame $bytes $range $h $pcmhash\n"))?
+        }
+    }}}}
+    0
+}

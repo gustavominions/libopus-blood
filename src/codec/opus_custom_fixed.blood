@@ -130,8 +130,19 @@ pub fn OpusCustomFixedEncoder.set_bands(mut e:OpusCustomFixedEncoder,start:u64,e
 }
 @overflow(wrap)
 pub fn OpusCustomFixedEncoder.encode(mut e:OpusCustomFixedEncoder,pcm:[i16],mut output:[u8]) -> Option<u64> {
-    if pcm.len()%e.descriptor.channels!=0 {return .None}
-    let n=pcm.len()/e.descriptor.channels
+    custom_fixed_encode_input(mut e,pcm,[],pcm.len(),mut output)
+}
+
+pub fn OpusCustomFixedEncoder.encode24(mut e:OpusCustomFixedEncoder,pcm:[i32],mut output:[u8]) -> Option<u64> {
+    for v in pcm {if v < -16777216||v>16777216 {return .None}}
+    custom_fixed_encode_input(mut e,[],pcm,pcm.len(),mut output)
+}
+
+@overflow(wrap)
+priv fn custom_fixed_encode_input(mut e:OpusCustomFixedEncoder,pcm:[i16],res:[i32],samples:u64,mut output:[u8]) -> Option<u64> {
+
+    if samples%e.descriptor.channels!=0 {return .None}
+    let n=samples/e.descriptor.channels
     let header:u64=if e.codec.signalling {1} else {0}
     let lm:u64=0
     while lm<=e.mode.max_lm && (e.mode.short<<lm)!=n {lm+=1}
@@ -148,9 +159,23 @@ pub fn OpusCustomFixedEncoder.encode(mut e:OpusCustomFixedEncoder,pcm:[i16],mut 
     }
     let limit=std.num.min(output.len()-header,1275)
     let r=OpusRangeEnc.new(limit)
-    let bytes=celt_fixed_encode_frame(mut e.codec,e.mode,e.mdct,mut e.scratch,mut r,pcm,n,limit)
+    let bytes=if res.is_empty() {celt_fixed_encode_frame(mut e.codec,e.mode,e.mdct,mut e.scratch,mut r,pcm,n,limit)}
+        else {celt_fixed_encode_res24(mut e.codec,e.mode,e.mdct,mut e.scratch,mut r,res,n,limit)}
     if bytes<2 {return .None}
     let encoded=r.output()
     for i in 0..bytes {output[header+i]=encoded[i]}
     .Some(header+bytes)
+}
+
+
+pub fn OpusCustomFixedDecoder.decode_frame24(mut d:OpusCustomFixedDecoder,packet:[u8],samples:u64,mut pcm:[i32]) -> Option<u64> {
+    if samples==0||samples>d.mode.short<<d.mode.max_lm||pcm.len()<samples*d.descriptor.channels {return .None}
+    celt_fixed_packet24(mut d.codec,d.mode,d.mdct,mut d.scratch,packet,samples,mut pcm)
+}
+pub fn OpusCustomFixedDecoder.decode24(mut d:OpusCustomFixedDecoder,packet:[u8],mut pcm:[i32]) -> Option<u64> {
+    let n=if d.codec.signalling&&!packet.is_empty() {std.num.min(pcm.len()/d.descriptor.channels,d.mode.short<<d.mode.max_lm)} else {d.descriptor.frame_size}
+    d.decode_frame24(packet,n,mut pcm)
+}
+pub fn OpusCustomFixedDecoder.conceal24(mut d:OpusCustomFixedDecoder,samples:u64,mut pcm:[i32]) -> Option<u64> {
+    d.decode_frame24([],samples,mut pcm)
 }
