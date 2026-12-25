@@ -69,6 +69,13 @@ pub fn Packet.padding_data(packet: Packet) -> Vec<u8> {
     packet.bytes.view_of()[packet.padding_offset..(packet.padding_offset + packet.padding)].to_vec()
 }
 
+pub fn Packet.extensions(packet:Packet) -> Option<Vec<PacketExtension>> {
+    let padding=packet.bytes.view_of()[packet.padding_offset..packet.padding_offset+packet.padding]
+    let exts=parse_extensions(padding,packet.frame_count())?
+    for i in 0..exts.len() {exts[i].offset+=packet.padding_offset}
+    .Some(exts)
+}
+
 pub fn Packet.consumed(packet: Packet) -> u64 {
     packet.consumed
 }

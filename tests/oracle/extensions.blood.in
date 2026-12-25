@@ -1,0 +1,93 @@
+namespace opus
+
+@overflow(wrap)
+priv fn extend_hash(h:u64,v:u64) -> u64 {(h^v)*1099511628211}
+
+@overflow(wrap)
+priv fn read_extensions(data:[u8],frames:u64,max:u64) -> u64 {
+    let it=match opus.packet.ExtensionIterator.new(data.len(),frames) {.Some(v)=>v,_=>return 0}
+    it.set_frame_max(max)
+    let h:u64=14695981039346656037
+    while it.next(data) is .Some(ext) {
+        h=extend_hash(h,ext.id.to_u64())
+        h=extend_hash(h,ext.frame)
+        h=extend_hash(h,ext.offset)
+        h=extend_hash(h,ext.len)
+    }
+    extend_hash(h,if it.valid() {0} else {1})
+}
+
+@overflow(wrap)
+pub fn main() -> u8 needs {std.sys.Stdio} fails {std.sys.IoError} {
+    for kind in 0..3u64 {
+        for frames in [1u64,2,3,8,48] {
+            if kind==2 && frames!=1 {continue}
+            for trial in 0..256u64 {
+                let seed:u32=0x49371f13+trial.to_u32()
+                let payload=[0u8;16384]
+                for i in 0..payload.len() {seed=celt_rand(seed);payload[i]=(seed>>24).to_u8()}
+                let pad=trial%2
+                let max=if trial%3==0 {frames/2} else {frames}
+                let limit=if kind==0 {trial%97} else if trial%5==0 {trial%33} else {16384}
+                let h:u64=0
+                if kind==0 {
+                    let data=[0u8;97]
+                    for i in 0..limit {seed=celt_rand(seed);data[i]=(seed>>24).to_u8()}
+                    h=read_extensions(data[..limit],frames,max)
+                } else if kind==2 {
+                    let rp=opus.packet.Repacketizer.new()
+                    let group=1+trial%3
+                    let sizes=1+trial%4
+                    let total=group*sizes
+                    for i in 0..group {
+                        let ext=Vec.new<opus.packet.PacketExtension>()
+                        for f in 0..sizes {
+                            if (f+i+trial)%3==0 {continue}
+                            let id:u8=if f%2!=0 {32} else {3}
+                            ext.push(opus.packet.PacketExtension {id,frame:f,offset:2*ext.len(),len:if f%2!=0 {2} else {1}})
+                        }
+                        let pad=match opus.packet.generate_extensions(payload,ext,sizes,64,false) {.Some(v)=>v,_=>return 4}
+                        let packet=Vec.new<u8>()
+                        packet.push(0x83)
+                        packet.push(sizes.to_u8()+if pad.is_empty() {0u8} else {64u8})
+                        if !pad.is_empty() {packet.push(pad.len().to_u8())}
+                        for f in 0..sizes {seed=celt_rand(seed);packet.push((seed>>24).to_u8())}
+                        for v in pad {packet.push(v)}
+                        try {let p=opus.packet.parse(move packet)?;rp.cat(p)?} catch {_=>return 5}
+                    }
+                    let begin=trial%total
+                    let end=begin+1+(trial/7)%(total-begin)
+                    let out=try {rp.out_range(begin,end)?} catch {_=>return 6}
+                    h=14695981039346656037
+                    for v in out {h=extend_hash(h,v.to_u64())}
+                    h=extend_hash(h,out.len())
+                } else {
+                    let ext=Vec.new<opus.packet.PacketExtension>()
+                    let off:u64=0
+                    for i in 0..frames {
+                        let f=if trial%3==0 {frames-1-i} else {i}
+                        if trial%7==0&&f%3==1 {continue}
+                        for j in 0..1+trial%5 {
+                            let id:u8=3
+                            if trial%4==0||j<2 {id=if j%2==0 {3} else {(32+j).to_u8()}}
+                            else {seed=celt_rand(seed);id=(3+seed%125).to_u8()}
+                            let l:u64=0
+                            if id<32 {l=(trial+j)%2} else {seed=celt_rand(seed);l=(seed%270).to_u64()}
+                            if off+l>16384 {l=0}
+                            ext.push(opus.packet.PacketExtension {id,frame:f,offset:off,len:l})
+                            off+=l
+                        }
+                    }
+                    if opus.packet.generate_extensions(payload,ext,frames,limit,pad!=0) is .Some(data) {
+                        h=14695981039346656037
+                        for v in data {h=extend_hash(h,v.to_u64())}
+                        h=extend_hash(h,data.len())
+                        h=extend_hash(h,read_extensions(data,frames,max))
+                    }
+                }
+                std.sys.Stdio.write_out(std.bytes.of_str("$kind $trial $frames $pad $max $limit $h\n"))?
+            }
+        }
+    }
+    0
+}

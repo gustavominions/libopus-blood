@@ -1,0 +1,264 @@
+// Copyright (c) 2022 Amazon.
+// See LICENSE.
+namespace opus.packet
+
+pub struct PacketExtension {
+    pub id:u8
+    pub frame:u64
+    pub offset:u64
+    pub len:u64
+}
+
+pub struct ExtensionIterator {
+    len:u64
+    frames:u64
+    frame_max:u64
+    current:u64=0
+    frame:u64=0
+    repeat_begin:u64=0
+    repeat_end:u64=0
+    src:u64=0
+    last_long:u64=0
+    trailing_short:u64=0
+    repeat_frame:u64=0
+    repeat_l:bool=false
+    seen:u32=0
+    repeat_seen:u32=0
+    future_seen:u32=0
+    error:bool=false
+}
+
+pub fn ExtensionIterator.new(len:u64,frames:u64) -> Option<ExtensionIterator> {
+    if frames>48 {return .None}
+    .Some(ExtensionIterator {len,frames,frame_max:frames})
+}
+
+pub fn ExtensionIterator.reset(mut it:ExtensionIterator) {
+    it=ExtensionIterator {len:it.len,frames:it.frames,frame_max:it.frame_max}
+}
+
+pub fn ExtensionIterator.set_frame_max(mut it:ExtensionIterator,frame:u64) {it.frame_max=std.num.min(frame,it.frames)}
+pub fn ExtensionIterator.valid(it:ExtensionIterator) -> bool {!it.error}
+
+priv fn extension_skip(data:[u8],start:u64,end:u64,id:u8,trailing:u64) -> Option<(u64,u64)> {
+    if start>end||end>data.len() {return .None}
+    let kind=id>>1
+    let l=(id&1).to_u64()
+    if (kind==0&&l==1)||kind==2 {return .Some((start,start))}
+    if kind>0&&kind<32 {
+        if l>end-start {return .None}
+        return .Some((start+l,start))
+    }
+    if l==0 {
+        if trailing>end-start {return .None}
+        return .Some((end-trailing,start))
+    }
+    let pos=start
+    let payload:u64=0
+    loop {
+        if pos>=end {return .None}
+        let lace=data[pos].to_u64()
+        pos+=1
+        if lace>end-pos-payload {return .None}
+        payload+=lace
+        if lace!=255 {break}
+        if payload>=end-pos {return .None}
+    }
+    .Some((pos+payload,pos))
+}
+
+@overflow(wrap)
+priv fn extension_next_repeat(mut it:ExtensionIterator,data:[u8]) -> Option<PacketExtension> {
+    while it.repeat_frame<it.frames {
+        while it.src<it.repeat_end {
+            let id=data[it.src]
+            match extension_skip(data,it.src+1,it.repeat_end,id,0) {
+                .Some((end,_))=>{it.src=end}
+                _=>{it.error=true;return .None}
+            }
+            if id<=3 {continue}
+            if id<63&&(id&1)==0 {
+                let flag=1u32<<(id>>1).to_u32()
+                if it.repeat_seen&flag!=0 {continue}
+                it.repeat_seen|=flag
+            }
+            if !it.repeat_l&&it.repeat_frame+1>=it.frames&&it.src==it.last_long {id&=254}
+            let pos=it.current
+            match extension_skip(data,pos,it.len,id,it.trailing_short) {
+                .Some((end,payload))=>{
+                    it.current=end
+                    if it.repeat_frame<it.frame_max {
+                        return .Some(PacketExtension {id:id>>1,frame:it.repeat_frame,offset:payload,len:end-payload})
+                    }
+                }
+                _=>{it.error=true;return .None}
+            }
+        }
+        it.repeat_frame+=1
+        it.src=it.repeat_begin
+        it.repeat_seen=it.future_seen
+    }
+    it.repeat_begin=it.current
+    it.last_long=0
+    if !it.repeat_l {
+        it.frame+=1
+        if it.frame>=it.frame_max {it.current=it.len}
+    }
+    it.repeat_frame=0
+    it.future_seen=it.seen
+    .None
+}
+
+@overflow(wrap)
+pub fn ExtensionIterator.next(mut it:ExtensionIterator,data:[u8]) -> Option<PacketExtension> {
+    if it.error||data.len()!=it.len {it.error=true;return .None}
+    if it.repeat_frame>0 {
+        let v=extension_next_repeat(mut it,data)
+        if it.error {return .None}
+        if v is .Some(e) {return .Some(e)}
+    }
+    if it.frame>=it.frame_max {return .None}
+    while it.current<it.len {
+        let start=it.current
+        let byte=data[start]
+        let id=byte>>1
+        let l=(byte&1)!=0
+        let payload:u64=0
+        match extension_skip(data,start+1,it.len,byte,0) {
+            .Some((end,p))=>{it.current=end;payload=p}
+            _=>{it.error=true;return .None}
+        }
+        if id==1 {
+            let advance=if l {data[start+1].to_u64()} else {1}
+            if advance==0 {continue}
+            it.frame+=advance
+            if it.frame>=it.frames {it.error=true;return .None}
+            if it.frame>=it.frame_max {it.current=it.len}
+            it.repeat_begin=it.current
+            it.last_long=0
+            it.seen=it.future_seen
+        } else if id==2 {
+            it.repeat_l=l
+            it.repeat_frame=it.frame+1
+            it.repeat_end=start
+            it.src=it.repeat_begin
+            it.repeat_seen=it.future_seen
+            let v=extension_next_repeat(mut it,data)
+            if it.error {return .None}
+            if v is .Some(e) {return .Some(e)}
+        } else if id>2 {
+            if id>=32 {it.last_long=it.current;it.trailing_short=0}
+            else if !l {
+                let flag=1u32<<id.to_u32()
+                if it.seen&flag!=0 {continue}
+                it.seen|=flag
+            } else {it.trailing_short+=1}
+            return .Some(PacketExtension {id,frame:it.frame,offset:payload,len:it.current-payload})
+        }
+    }
+    .None
+}
+
+pub fn ExtensionIterator.find(mut it:ExtensionIterator,data:[u8],id:u8) -> Option<PacketExtension> {
+    while it.next(data) is .Some(e) {if e.id==id {return .Some(e)}}
+    .None
+}
+
+pub fn parse_extensions(data:[u8],frames:u64) -> Option<Vec<PacketExtension>> {
+    let it=ExtensionIterator.new(data.len(),frames)?
+    let out=Vec.new<PacketExtension>()
+    while it.next(data) is .Some(e) {out.push(e)}
+    if !it.valid() {return .None}
+    .Some(out)
+}
+
+priv fn extension_write_payload(mut out:Vec<u8>,limit:u64,data:[u8],ext:PacketExtension,last:bool) -> bool {
+    if ext.id<32 {
+        if ext.len>1||ext.len>limit-out.len() {return false}
+    } else if !last {
+        if 1+ext.len/255>limit-out.len() {return false}
+        for _ in 0..ext.len/255 {out.push(255)}
+        out.push((ext.len%255).to_u8())
+    }
+    if ext.len>limit-out.len() {return false}
+    for byte in data[ext.offset..ext.offset+ext.len] {out.push(byte)}
+    true
+}
+
+pub fn generate_extensions(data:[u8],exts:[PacketExtension],frames:u64,limit:u64,pad:bool) -> Option<Vec<u8>> {
+    if frames==0||frames>48 {return .None}
+    let counts=[0u64;48]
+    for ext in exts {
+        if ext.id<3||ext.id>127||ext.frame>=frames||ext.offset>data.len()||ext.len>data.len()-ext.offset||(ext.id<32&&ext.len>1) {return .None}
+        counts[ext.frame]+=1
+    }
+    let current=[0u64;48]
+    let end=[0u64;48]
+    let total:u64=0
+    for f in 0..frames {current[f]=total;total+=counts[f];end[f]=total}
+    let order=Vec.filled(exts.len(),0u64)
+    let fill=current
+    for i in 0..exts.len() {
+        let f=exts[i].frame
+        order[fill[f]]=i
+        fill[f]+=1
+    }
+    let repeat=current
+    let out=Vec.new<u8>()
+    let written:u64=0
+    let frame:u64=0
+    for f in 0..frames {
+        let last_long:u64=exts.len()
+        let repeat_count:u64=0
+        if f+1<frames {
+            while repeat[f]<end[f] {
+                let ext=exts[order[repeat[f]]]
+                let can=true
+                for g in f+1..frames {
+                    if repeat[g]>=end[g] {can=false;break}
+                    let other=exts[order[repeat[g]]]
+                    if ext.id!=other.id||(ext.id<32&&ext.len!=other.len) {can=false;break}
+                }
+                if !can {break}
+                if ext.id>=32 {last_long=repeat[frames-1]}
+                for g in f..frames {repeat[g]+=1}
+                repeat_count+=1
+            }
+        }
+        while current[f]<end[f] {
+            if f!=frame {
+                if limit-out.len()<2 {return .None}
+                let diff=f-frame
+                if diff==1 {out.push(2)} else {out.push(3);out.push(diff.to_u8())}
+                frame=f
+            }
+            if out.len()>=limit {return .None}
+            let ext=exts[order[current[f]]]
+            let last=written+1==exts.len()
+            out.push((ext.id<<1)|if ext.id<32 {ext.len.to_u8()} else if last {0u8} else {1u8})
+            if !extension_write_payload(mut out,limit,data,ext,last) {return .None}
+            written+=1
+            current[f]+=1
+            if repeat_count!=0&&current[f]==repeat[f] {
+                let last=written+repeat_count*(frames-f-1)==exts.len()||(last_long==exts.len()&&current[f]>=end[f])
+                if out.len()>=limit {return .None}
+                out.push(if last {4} else {5})
+                for g in f+1..frames {
+                    while current[g]<repeat[g] {
+                        let ext=exts[order[current[g]]]
+                        if !extension_write_payload(mut out,limit,data,ext,last&&g==frames-1&&current[g]==last_long) {return .None}
+                        current[g]+=1
+                        written+=1
+                    }
+                }
+                if last {frame+=1}
+            }
+        }
+    }
+    if pad&&out.len()<limit {
+        let padded=Vec.filled(limit-out.len(),1u8)
+        for v in out {padded.push(v)}
+        return .Some(padded)
+    }
+    .Some(out)
+}

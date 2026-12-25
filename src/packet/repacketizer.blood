@@ -5,6 +5,7 @@ pub struct Repacketizer {
     frame_samples: u64,
     frames: Vec<Vec<u8>>,
     frame_padding: Vec<Vec<u8>>,
+    padding_frames:Vec<u64>,
     initialized: bool,
 }
 
@@ -14,6 +15,7 @@ pub fn Repacketizer.new() -> Repacketizer {
         frame_samples: 0,
         frames: Vec.new<Vec<u8>>(),
         frame_padding: Vec.new<Vec<u8>>(),
+        padding_frames:Vec.new<u64>(),
         initialized: false,
     }
 }
@@ -21,6 +23,7 @@ pub fn Repacketizer.new() -> Repacketizer {
 pub fn Repacketizer.reset(mut r: Repacketizer) {
     r.frames.clear()
     r.frame_padding.clear()
+    r.padding_frames.clear()
     r.toc = 0
     r.frame_samples = 0
     r.initialized = false
@@ -45,8 +48,8 @@ pub fn Repacketizer.cat(mut r: Repacketizer, packet: Packet) fails { PacketError
     let padding = packet.padding_data()
     for i in 0..count {
         r.frames.push(packet.frame_data(i))
-        if i == 0 { r.frame_padding.push(padding.clone()) }
-        else { r.frame_padding.push(Vec.new<u8>()) }
+        if i==0 {r.frame_padding.push(padding.clone());r.padding_frames.push(count)}
+        else {r.frame_padding.push(Vec.new<u8>());r.padding_frames.push(0)}
     }
 }
 
@@ -59,9 +62,24 @@ pub fn Repacketizer.out_range(r: Repacketizer, begin: u64, end: u64) -> Vec<u8> 
     for i in (begin + 1)..end {
         if r.frames[i].len() != first_size { cbr = false }
     }
-    let padding = Vec.new<u8>()
-    for i in begin..end {
-        for byte in r.frame_padding[i] { padding.push(byte) }
+    let payload=Vec.new<u8>()
+    let exts=Vec.new<PacketExtension>()
+    for i in 0..end {
+        if r.frame_padding[i].is_empty()||i+r.padding_frames[i]<=begin {continue}
+        let data=r.frame_padding[i]
+        let it=match ExtensionIterator.new(data.len(),r.padding_frames[i]) {.Some(v)=>v,_=>{fail .BadPadding}}
+        it.set_frame_max(end-i)
+        while it.next(data) is .Some(ext) {
+            if i+ext.frame<begin {continue}
+            let offset=payload.len()
+            for v in data[ext.offset..ext.offset+ext.len] {payload.push(v)}
+            exts.push(PacketExtension {id:ext.id,frame:i+ext.frame-begin,offset,len:ext.len})
+        }
+        if !it.valid() {fail .BadPadding}
+    }
+    let padding=match generate_extensions(payload,exts,count,payload.len()+payload.len()/255+3*exts.len()+96,false) {
+        .Some(v)=>v
+        _=>{fail .BadPadding}
     }
     let has_padding = !padding.is_empty()
     let code = if count == 1 && !has_padding { 0 } else if count == 2 && cbr && !has_padding { 1 } else if count == 2 && !has_padding { 2 } else { 3 }

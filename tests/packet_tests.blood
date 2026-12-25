@@ -101,13 +101,13 @@ test "repacketize vbr frames" {
     assert parsed.frame_size(1) == 2
 }
 
-test "repacketize keeps padding" {
+test "repacketize drops empty padding" {
     let packet = parse([3u8, 66, 2, 1, 2, 3, 4, 0, 0].to_vec())?
     let repacketizer = Repacketizer.new()
     repacketizer.cat(packet)?
     let output = repacketizer.out()?
     let parsed = parse(move output)?
-    assert parsed.padding() == 2
+    assert parsed.padding() == 0
     assert parsed.frame_count() == 2
     assert parsed.frame_data(1) == [3u8, 4].to_vec()
 }
@@ -210,4 +210,35 @@ test "packet parser matches upstream corpus" {
     // generated with opus_packet_parse_impl at the pinned upstream revision
     assert accepted == 7026
     assert hash == 7412699661951876191
+}
+
+
+test "repacketize extension frame offsets" {
+    let first=parse([3u8,66,5,1,2,3,4,7,23,2,9,42].to_vec())?
+    let r=Repacketizer.new()
+    r.cat(first)?
+    r.cat(parse([0u8,5,6].to_vec())?)?
+    let out=r.out_range(1,3)?
+    let pkt=parse(move out)?
+    if pkt.extensions() is .Some(ext) {
+        assert ext.len()==1
+        assert ext[0].id==4 && ext[0].frame==0 && ext[0].len==1
+        assert pkt.bytes()[ext[0].offset]==42
+    } else {assert false}
+}
+
+test "extension repeat with long and short payloads" {
+    let data=[7u8,99,0,1,2,3]
+    let exts=[PacketExtension {id:3,frame:0,offset:0,len:1},PacketExtension {id:32,frame:0,offset:1,len:2},
+        PacketExtension {id:3,frame:1,offset:3,len:1},PacketExtension {id:32,frame:1,offset:4,len:2}]
+    if generate_extensions(data,exts,2,16,true) is .Some(pad) {
+        assert pad.len()==16
+        if parse_extensions(pad,2) is .Some(got) {
+            assert got.len()==4
+            for i in 0..4u64 {
+                assert got[i].id==exts[i].id && got[i].frame==exts[i].frame && got[i].len==exts[i].len
+                for j in 0..got[i].len {assert pad[got[i].offset+j]==data[exts[i].offset+j]}
+            }
+        } else {assert false}
+    } else {assert false}
 }

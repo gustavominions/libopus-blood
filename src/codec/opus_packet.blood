@@ -25,6 +25,7 @@ priv struct OpusPacket {
     /// Where the first frame starts.
     offset: u64
     consumed: u64
+    padding:u64=0
     size: [u16; 48]
 }
 
@@ -38,7 +39,7 @@ priv fn opus_parse_framed_packet(data: [u8], self_delimited: bool) -> Option<Opu
     let toc = data[0].to_u32()
     let config = (toc >> 3).to_u64()
     let p = OpusPacket {
-        mode: .Silk, channels: if (toc & 4) != 0 { 2 } else { 1 }, frame: opus.packet.frame_samples(data[0]), end_band: 21, silk_khz: 16, count: layout.count, offset: layout.offset, consumed: layout.consumed, size: layout.sizes,
+        mode: .Silk, channels: if (toc & 4) != 0 { 2 } else { 1 }, frame: opus.packet.frame_samples(data[0]), end_band: 21, silk_khz: 16, count: layout.count, offset: layout.offset, consumed: layout.consumed, padding:layout.padding, size: layout.sizes,
     }
     if config >= 16 {
         p.mode = .Celt
