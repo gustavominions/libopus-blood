@@ -2,6 +2,7 @@ namespace opus
 @overflow(wrap)
 pub fn main() -> u8 needs {std.sys.Stdio} fails {std.sys.IoError} {
     let res24=true
+    let fp=false
     let id:u64=0
     let seed:u32=0x6d289a33
     let packets:u64=0
@@ -23,6 +24,8 @@ pub fn main() -> u8 needs {std.sys.Stdio} fails {std.sys.IoError} {
                         let _=e.set_complexity(complexity)
                         let pcm=[0i32;11520]
                         let pcm16=[0i16;11520]
+                        let input=[0.0f32;11520]
+                        let decoded_float=[0.0f32;11520]
                         let out=[0u8;22956]
                         let decoded=[0i32;11520]
                         let decoded16=[0i16;11520]
@@ -34,8 +37,9 @@ pub fn main() -> u8 needs {std.sys.Stdio} fails {std.sys.IoError} {
                                 if t==3||t==4 {pcm[i]=(3355443.0*std.f32.sin((i/ch+t*n).to_f32()*0.11)).to_i32()}
                                 if t==5 {pcm[i]=0}
                                 pcm16[i]=(pcm[i]>>8).to_i16()
+                                input[i]=pcm[i].to_f32()/8388608.0
                             }
-                            let len=match if res24 {e.encode24(pcm[..n*ch],mut out)} else {e.encode(pcm16[..n*ch],mut out)} {
+                            let len=match if fp {e.encode_float(input[..n*ch],res24,mut out)} else if res24 {e.encode24(pcm[..n*ch],mut out)} else {e.encode(pcm16[..n*ch],mut out)} {
                                 .Some(v)=>v,
                                 _=>{std.sys.Stdio.write_out(std.bytes.of_str("fail $id $rate $ch $units $vbr $b $t\n"))?;return 2}
                             }
@@ -47,7 +51,7 @@ pub fn main() -> u8 needs {std.sys.Stdio} fails {std.sys.IoError} {
                                 let it=v
                                 while it.find(data,124) is .Some(ext) {if ext.len>0 {ext_count+=1}}
                             }
-                            let got=if res24 {d.decode24(p,mut decoded)} else {
+                            let got=if fp {d.decode_float(p,res24,mut decoded_float)} else if res24 {d.decode24(p,mut decoded)} else {
                                 let result=d.decode(p,mut decoded16)
                                 for i in 0..n*ch {decoded[i]=decoded16[i].to_i32()*256}
                                 result
@@ -57,7 +61,8 @@ pub fn main() -> u8 needs {std.sys.Stdio} fails {std.sys.IoError} {
                                 return 4
                             }
                             let digest:u64=14695981039346656037
-                            for v in decoded[..n*ch] {digest=(digest^v.to_u32().to_u64())*1099511628211}
+                            if fp {for v in decoded_float[..n*ch] {digest=(digest^v.to_bits().to_u64())*1099511628211}}
+                            else {for v in decoded[..n*ch] {digest=(digest^v.to_u32().to_u64())*1099511628211}}
                             let hex=std.bytes.Bytes.with_capacity(len*2)
                             for v in p {hex.push_hex(v.to_u64(),2,.Lower)}
                             std.sys.Stdio.write_out(std.bytes.of_str("$id $rate $ch $n ${e.final_range()} $ext_count $digest "))?

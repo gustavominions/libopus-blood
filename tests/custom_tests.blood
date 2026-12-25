@@ -93,3 +93,24 @@ test "custom nonstandard modes and reset" {
         } else { assert false }
     }
 }
+
+test "fixed custom float conversion and loss recovery" {
+    if OpusCustomMode.new(480,1) is .Some(m) {
+        for res24 in [false,true] {
+            if OpusCustomFixedEncoder.new(m) is .Some(e) {
+                if OpusCustomFixedDecoder.new(m) is .Some(d) {
+                    let x=[0.0f32;480]
+                    let out=[0u8;1276]
+                    let y=[0.0f32;480]
+                    for i in 0..x.len() {x[i]=((i*2919%8192).to_i32()-4096).to_f32()/32768.0}
+                    assert e.set_bitrate(64000)
+                    if e.encode_float(x,res24,mut out) is .Some(n) {
+                        assert d.decode_float(out[..n],res24,mut y)==.Some(480)
+                        assert e.final_range()==d.final_range()
+                        assert d.conceal_float(480,res24,mut y)==.Some(480)
+                    } else {assert false}
+                } else {assert false}
+            } else {assert false}
+        }
+    } else {assert false}
+}

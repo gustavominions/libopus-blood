@@ -204,3 +204,43 @@ pub fn OpusCustomFixedDecoder.decode24(mut d:OpusCustomFixedDecoder,packet:[u8],
 pub fn OpusCustomFixedDecoder.conceal24(mut d:OpusCustomFixedDecoder,samples:u64,mut pcm:[i32]) -> Option<u64> {
     d.decode_frame24([],samples,mut pcm)
 }
+
+pub fn OpusCustomFixedEncoder.encode_float(mut e:OpusCustomFixedEncoder,pcm:[f32],res24:bool,mut output:[u8]) -> Option<u64> {
+    let ch=e.descriptor.channels
+    if pcm.len()%ch!=0||pcm.is_empty()||pcm.len()/ch>e.mode.short<<e.mode.max_lm {return .None}
+    for v in pcm {if !v.is_finite() {return .None}}
+    if res24 {
+        let x=Vec.filled(pcm.len(),0i32)
+        for i in 0..pcm.len() {x[i]=opus_to_i24(pcm[i])}
+        e.encode24(x,mut output)
+    } else {
+        let x=Vec.filled(pcm.len(),0i16)
+        for i in 0..pcm.len() {x[i]=opus_to_i16(pcm[i]).to_i16()}
+        e.encode(x,mut output)
+    }
+}
+
+pub fn OpusCustomFixedDecoder.decode_frame_float(mut d:OpusCustomFixedDecoder,packet:[u8],samples:u64,res24:bool,mut pcm:[f32]) -> Option<u64> {
+    if samples==0||samples>d.mode.short<<d.mode.max_lm||pcm.len()<samples*d.descriptor.channels {return .None}
+    let ch=d.descriptor.channels
+    if res24 {
+        let x=Vec.filled(samples*ch,0i32)
+        let n=d.decode_frame24(packet,samples,mut x)?
+        for i in 0..n*ch {pcm[i]=x[i].to_f32()/8388608.0}
+        .Some(n)
+    } else {
+        let x=Vec.filled(samples*ch,0i16)
+        let n=d.decode_frame(packet,samples,mut x)?
+        for i in 0..n*ch {pcm[i]=x[i].to_f32()/32768.0}
+        .Some(n)
+    }
+}
+
+pub fn OpusCustomFixedDecoder.decode_float(mut d:OpusCustomFixedDecoder,packet:[u8],res24:bool,mut pcm:[f32]) -> Option<u64> {
+    let n=if d.codec.signalling&&!packet.is_empty() {std.num.min(pcm.len()/d.descriptor.channels,d.mode.short<<d.mode.max_lm)} else {d.descriptor.frame_size}
+    d.decode_frame_float(packet,n,res24,mut pcm)
+}
+
+pub fn OpusCustomFixedDecoder.conceal_float(mut d:OpusCustomFixedDecoder,samples:u64,res24:bool,mut pcm:[f32]) -> Option<u64> {
+    d.decode_frame_float([],samples,res24,mut pcm)
+}

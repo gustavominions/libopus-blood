@@ -14,7 +14,9 @@ int main(void)
     char hex[45913];
     unsigned char buf[22956];
     unsigned long long expected;
-#ifdef ENABLE_RES24
+#if defined(ORACLE_FLOAT)
+    float pcm[11520];
+#elif defined(ENABLE_RES24)
     int32_t pcm[11520];
 #else
     int16_t pcm[11520];
@@ -37,7 +39,9 @@ int main(void)
             buf[j]=v;
         }
         uint32_t actual;
-        #ifdef ENABLE_RES24
+        #if defined(ORACLE_FLOAT)
+        int got=opus_custom_decode_float(dec,buf,len,pcm,n);
+#elif defined(ENABLE_RES24)
         int got=opus_custom_decode24(dec,buf,len,pcm,n);
 #else
         int got=opus_custom_decode(dec,buf,len,pcm,n);
@@ -49,7 +53,10 @@ int main(void)
         }
         uint64_t h=UINT64_C(14695981039346656037);
         for(unsigned i=0;i<n*ch;++i) {
-#ifdef ENABLE_RES24
+#if defined(ORACLE_FLOAT)
+            uint32_t v;memcpy(&v,pcm+i,sizeof(v));
+            h=(h^v)*UINT64_C(1099511628211);
+#elif defined(ENABLE_RES24)
             h=(h^(uint32_t)pcm[i])*UINT64_C(1099511628211);
 #else
             h=(h^(uint32_t)((int32_t)pcm[i]*256))*UINT64_C(1099511628211);

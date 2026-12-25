@@ -15,6 +15,10 @@ if [ "${RES24:-1}" = 1 ]; then
     defs="$defs ENABLE_RES24"
     precision="$precision -DENABLE_RES24"
 fi
+if [ -n "${FLOAT:-}" ]; then
+    sed -i 's/ -DDISABLE_FLOAT_API//; /SILK_SOURCES += $(SILK_SOURCES_FIXED)/a OPUS_SOURCES += $(OPUS_SOURCES_FLOAT)' "$tmp/native/Makefile.unix"
+    precision="$precision -DORACLE_FLOAT"
+fi
 make -s -C "$tmp/native" -f Makefile.unix -j"${JOBS:-4}" FIXED_POINT=1 CDEFINES="$defs" libopus.a
 cc -O2 $precision -DENABLE_QEXT -I"$tmp/native/include" "$test_dir/qext_custom_fixed_encode.c" "$tmp/native/libopus.a" -lm -o "$tmp/oracle"
 cp "$root/package.blood" "$tmp/blood/"
@@ -22,5 +26,6 @@ cp -R "$root/src" "$tmp/blood/"
 cp "$test_dir/qext_custom_fixed_encode.blood.in" "$tmp/blood/main.blood"
 cd "$tmp/blood"
 if [ "${RES24:-1}" = 0 ]; then sed -i 's/let res24=true/let res24=false/' main.blood; fi
+if [ -n "${FLOAT:-}" ]; then sed -i 's/let fp=false/let fp=true/' main.blood; fi
 blood run --release opus.main > "$tmp/packets"
 "$tmp/oracle" < "$tmp/packets"
