@@ -1,0 +1,288 @@
+// Copyright (c) 2007-2008 CSIRO; 2007-2009 Xiph.Org Foundation.
+// See LICENSE.CELT.
+namespace opus
+
+priv const CELT_FIX_MEANS: [i32;25] = [103,100,92,85,81,77,72,70,78,75,73,71,78,74,69,72,70,74,76,71,60,60,60,60,60]
+priv const CELT_FIX_PRED: [i32;4] = [29440,26112,21248,16384]
+priv const CELT_FIX_BETA: [i32;4] = [30147,22282,12124,6554]
+priv const CELT_FIX_UNIT: i32 = 1<<24
+priv const CELT_FIX_HALF: i32 = 1<<23
+
+priv struct CeltFixedEnergy {
+    old: [i32;50] = [0;50]
+    error: [i32;50] = [0;50]
+    delayed: i32 = 0
+}
+
+@derive(Copy)
+priv struct CeltFixedCoarse {
+    start: u64
+    end: u64
+    stride: u64
+    effective: u64
+    chans: u64
+    lm: u64
+    budget: i32
+    room: i32
+    lfe: bool = false
+}
+
+@overflow(wrap)
+priv fn celt_fixed_energy_pass(mut r: OpusRangeEnc,log: [i32],mut s: CeltFixedEnergy,p: CeltFixedCoarse,intra: bool) -> i32 {
+    let coef=if intra { 0 } else { CELT_FIX_PRED[p.lm] }
+    let beta=if intra { 4915 } else { CELT_FIX_BETA[p.lm] }
+    let model=p.lm*84+if intra { 42 } else { 0 }
+    let prev=[0i32;2]
+    let decay=if p.lfe { 3*CELT_FIX_UNIT } else if p.end-p.start>10 {
+        fix_min(128,p.room)<<21
+    } else { 16*CELT_FIX_UNIT }
+    let bad:i32=0
+    if r.tell()+3<=p.budget { r.bit_logp(intra,3) }
+    for i in p.start..p.end {
+        for c in 0..p.chans {
+            let at=i+c*p.stride
+            let x=log[at]
+            let old=fix_max(-9*CELT_FIX_UNIT,s.old[at])
+            let prediction=celt_fix_mul16(coef,old)
+            let f=x-prediction-prev[c]
+            let qi=(f+CELT_FIX_HALF)>>CELT_DB_SHIFT
+            let bound=fix_max(-28*CELT_FIX_UNIT,s.old[at]-decay)
+            if qi<0 && x<bound { qi=fix_min(0,qi+((bound-x)>>CELT_DB_SHIFT)) }
+            let wanted=qi
+            let left=p.budget-r.tell()
+            let spare=left-3*p.chans.to_i32()*(p.end-i).to_i32()
+            if i!=p.start && spare<30 {
+                if spare<24 { qi=fix_min(1,qi) }
+                if spare<16 { qi=fix_max(-1,qi) }
+            }
+            if p.lfe && i>=2 { qi=fix_min(qi,0) }
+            if left>=15 {
+                let m=model+2*std.num.min(i,20)
+                qi=r.laplace(qi,CELT_E_PROB_MODEL[m].to_u32()<<7,CELT_E_PROB_MODEL[m+1].to_u32()<<6)
+            } else if left>=2 {
+                qi=fix_limit(qi,-1,1)
+                r.icdf((2*qi)^if qi<0 { -1 } else { 0 },CELT_SMALL_ENERGY_ICDF,0,2)
+            } else if left>=1 {
+                qi=fix_min(0,qi)
+                r.bit_logp(qi!=0,1)
+            } else { qi=-1 }
+            let q=qi<<CELT_DB_SHIFT
+            s.error[at]=f-q
+            bad+=(wanted-qi).abs()
+            s.old[at]=fix_max(-28*CELT_FIX_UNIT,prediction+prev[c]+q)
+            prev[c]+=q-celt_fix_mul16(beta,q)
+        }
+    }
+    if p.lfe { 0 } else { bad }
+}
+
+@overflow(wrap)
+priv fn celt_fixed_energy_encode(mut r: OpusRangeEnc,log: [i32],mut s: CeltFixedEnergy,p: CeltFixedCoarse,mut bytes: [u8],force: bool,two_pass: bool,loss: i32) {
+    let ch=p.chans.to_i32()
+    let bands=(p.end-p.start).to_i32()
+    let twice=two_pass
+    let intra=force||(!twice && s.delayed>2*ch*bands && p.room>ch*bands)
+    let bias=p.budget*s.delayed*loss/(ch*512)
+    let fresh:i32=0
+    for c in 0..p.chans {
+        for i in p.start..p.effective {
+            let d=celt_fix_pshr(log[c*p.stride+i]-s.old[c*p.stride+i],CELT_DB_SHIFT-7)
+            fresh+=fix_mulbb(d,d)
+        }
+    }
+    fresh=fix_min(200,fresh>>14)
+    if r.tell()+3>p.budget { twice=false; intra=false }
+    let first=r.s
+    let old=s.old
+    let bad1:i32=0
+    if twice||intra { bad1=celt_fixed_energy_pass(mut r,log,mut s,p,true) }
+    if !intra {
+        let state=r.s
+        let cost=r.tell_frac()
+        let kept=s.old
+        let error=s.error
+        for i in first.offs..state.offs { bytes[i]=r.buf[i] }
+        r.s=first
+        s.old=old
+        let bad2=celt_fixed_energy_pass(mut r,log,mut s,p,false)
+        if twice && (bad1<bad2 || (bad1==bad2 && r.tell_frac()+bias>cost)) {
+            r.s=state
+            for i in first.offs..state.offs { r.buf[i]=bytes[i] }
+            s.old=kept
+            s.error=error
+            intra=true
+        }
+    }
+    let coef=CELT_FIX_PRED[p.lm]
+    s.delayed=if intra { fresh } else { celt_fix_mul16(celt_fix_q15(coef,coef),s.delayed)+fresh }
+}
+
+@overflow(wrap)
+priv fn celt_fixed_energy_decode(mut r: OpusRange,mut e: [i32],start: u64,end: u64,stride: u64,chans: u64,lm: u64,intra: bool) {
+    let coef=if intra { 0 } else { CELT_FIX_PRED[lm] }
+    let beta=if intra { 4915 } else { CELT_FIX_BETA[lm] }
+    let model=lm*84+if intra { 42 } else { 0 }
+    let prev=[0i64;2]
+    let budget=(r.storage*8).to_i32()
+    for i in start..end {
+        for c in 0..chans {
+            let left=budget-r.tell()
+            let qi:i32=-1
+            if left>=15 {
+                let m=model+2*std.num.min(i,20)
+                qi=r.laplace(CELT_E_PROB_MODEL[m].to_u32()<<7,CELT_E_PROB_MODEL[m+1].to_u32()<<6)
+            } else if left>=2 {
+                let s=r.icdf(CELT_SMALL_ENERGY_ICDF,0,2)
+                qi=(s>>1)^-(s&1)
+            } else if left>=1 { qi=if r.bit_logp(1) { -1 } else { 0 } }
+            let q=qi<<CELT_DB_SHIFT
+            let at=i+c*stride
+            let prediction=celt_fix_mul16(coef,fix_max(-9*CELT_FIX_UNIT,e[at]))
+            let v=(prediction.to_i64()+prev[c]+q.to_i64()).to_i32()
+            e[at]=fix_limit(v,-28*CELT_FIX_UNIT,28*CELT_FIX_UNIT)
+            prev[c]+=q.to_i64()-celt_fix_mul16(beta,q).to_i64()
+        }
+    }
+}
+
+@inline(always)
+@overflow(wrap)
+priv fn celt_fixed_fine_offset(q: i32,extra: i32,prev: i32) -> i32 {
+    (celt_fix_shift(2*q+1,extra-CELT_DB_SHIFT+1)-CELT_FIX_HALF)>>prev
+}
+
+@overflow(wrap)
+priv fn celt_fixed_fine_encode(mut r: OpusRangeEnc,mut s: CeltFixedEnergy,start: u64,end: u64,stride: u64,chans: u64,fine: [i32],previous: [i32]) {
+    for i in start..end {
+        let extra=fine[i]
+        if extra<=0||r.tell()+chans.to_i32()*extra>(r.s.storage*8).to_i32() { continue }
+        let prev=if previous.len()>0 { previous[i] } else { 0 }
+        for c in 0..chans {
+            let at=i+c*stride
+            let q=fix_limit(celt_fix_shift(s.error[at]+(CELT_FIX_HALF>>prev),CELT_DB_SHIFT-extra-prev),0,(1i32<<extra)-1)
+            r.bits(q.to_u32(),extra.to_u32())
+            let off=celt_fixed_fine_offset(q,extra,prev)
+            s.old[at]+=off
+            s.error[at]-=off
+        }
+    }
+}
+
+@overflow(wrap)
+priv fn celt_fixed_fine_decode(mut r: OpusRange,mut e: [i32],start: u64,end: u64,stride: u64,chans: u64,fine: [i32],previous: [i32]) {
+    for i in start..end {
+        let extra=fine[i]
+        if extra<=0||r.tell()+chans.to_i32()*extra>(r.storage*8).to_i32() { continue }
+        let prev=if previous.len()>0 { previous[i] } else { 0 }
+        for c in 0..chans { e[i+c*stride]+=celt_fixed_fine_offset(r.bits(extra.to_u32()).to_i32(),extra,prev) }
+    }
+}
+
+@overflow(wrap)
+priv fn celt_fixed_final_encode(mut r: OpusRangeEnc,mut s: CeltFixedEnergy,start: u64,end: u64,stride: u64,chans: u64,a: CeltAlloc,bits: i32) {
+    let left=bits
+    for prio in 0..2u64 {
+        for i in start..end {
+            if left<chans.to_i32() { return }
+            if a.fine[i]>=8||a.late[i]!=(prio==1) { continue }
+            for c in 0..chans {
+                let at=i+c*stride
+                let q:i32=if s.error[at]<0 { 0 } else { 1 }
+                r.bits(q.to_u32(),1)
+                let off=((q<<CELT_DB_SHIFT)-CELT_FIX_HALF)>>(a.fine[i]+1)
+                s.old[at]+=off
+                s.error[at]-=off
+                left-=1
+            }
+        }
+    }
+}
+
+@overflow(wrap)
+priv fn celt_fixed_final_decode(mut r: OpusRange,mut e: [i32],start: u64,end: u64,stride: u64,chans: u64,a: CeltAlloc,bits: i32) {
+    let left=bits
+    for prio in 0..2u64 {
+        for i in start..end {
+            if left<chans.to_i32() { return }
+            if a.fine[i]>=8||a.late[i]!=(prio==1) { continue }
+            for c in 0..chans {
+                let q=r.bits(1).to_i32()
+                e[i+c*stride]+=((q<<CELT_DB_SHIFT)-CELT_FIX_HALF)>>(a.fine[i]+1)
+                left-=1
+            }
+        }
+    }
+}
+
+@overflow(wrap)
+priv fn celt_fixed_amp_log(e: [i32],mut log: [i32],effective: u64,end: u64,stride: u64,chans: u64) {
+    for c in 0..chans {
+        for i in 0..effective {
+            let mean=CELT_FIX_MEANS[i]<<20
+            log[c*stride+i]=celt_fix_log2_db(e[c*stride+i])-mean+2*CELT_FIX_UNIT
+        }
+        for i in effective..end { log[c*stride+i]=-14*CELT_FIX_UNIT }
+    }
+}
+
+@overflow(wrap)
+priv fn celt_fixed_band_energy(mode: CeltMode,x: [i32],mut amps: [i32],end: u64,chans: u64,lm: u64) {
+    let n=mode.short<<lm
+    let stride=mode.bands.len()-1
+    for c in 0..chans {
+        for i in 0..end {
+            let first=c*n+(mode.bands[i].to_u64()<<lm)
+            let last=c*n+(mode.bands[i+1].to_u64()<<lm)
+            let peak:i32=0
+            for j in first..last { peak=fix_max(peak,x[j].abs()) }
+            let energy:i32=1
+            if peak>0 {
+                let shift=fix_max(0,30-celt_fix_logi(peak+(peak>>14)+1)-((((mode.logn[i].to_i32()+7)>>3)+lm.to_i32()+1)>>1))
+                let sum:i32=0
+                for j in first..last {
+                    let v=x[j]<<shift
+                    sum+=celt_fix_q31(v,v)
+                }
+                energy=fix_max(peak,celt_fix_pshr(celt_fix_sqrt32(sum>>1),shift))
+            }
+            amps[c*stride+i]=energy
+        }
+    }
+}
+
+@overflow(wrap)
+priv fn celt_fixed_normalise(mode: CeltMode,x: [i32],mut norm: [i32],amp: [i32],end: u64,chans: u64,lm: u64) {
+    let n=mode.short<<lm
+    let stride=mode.bands.len()-1
+    for c in 0..chans {
+        for i in 0..end {
+            let energy=amp[c*stride+i]
+            if energy<10 { energy+=1 }
+            let shift=30-celt_fix_logi(energy)
+            let g=celt_fix_rcp32(energy<<shift)
+            let first=c*n+(mode.bands[i].to_u64()<<lm)
+            let last=c*n+(mode.bands[i+1].to_u64()<<lm)
+            for j in first..last { norm[j]=celt_fix_pshr(celt_fix_q31(g,x[j]<<shift),30-CELT_NORM_SHIFT) }
+        }
+    }
+}
+
+@overflow(wrap)
+priv fn celt_fixed_denormalise(mode: CeltMode,x: [i32],mut freq: [i32],log: [i32],start: u64,end: u64,lm: u64,downsample: u64,silence: bool) {
+    let n=mode.short<<lm
+    if silence { for i in 0..n { freq[i]=0 }; return }
+    let bound=std.num.min(mode.bands[end].to_u64()<<lm,n/downsample)
+    for i in 0..(mode.bands[start].to_u64()<<lm) { freq[i]=0 }
+    for i in start..end {
+        let lg=log[i]+(CELT_FIX_MEANS[i]<<20)
+        let shift=17-(lg>>CELT_DB_SHIFT)
+        let g:i32=0
+        if shift>=31 { shift=0 }
+        else if shift<0 { shift=0; g=2147483647 }
+        else { g=celt_fix_exp2_frac(celt_fix_pshr(lg&(CELT_FIX_UNIT-1),14))<<16 }
+        for j in mode.bands[i].to_u64()<<lm..mode.bands[i+1].to_u64()<<lm {
+            freq[j]=celt_fix_pshr(celt_fix_q31(x[j]<<(30-CELT_NORM_SHIFT),g),shift)
+        }
+    }
+    for i in bound..n { freq[i]=0 }
+}

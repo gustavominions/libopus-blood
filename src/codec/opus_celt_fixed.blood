@@ -1,0 +1,207 @@
+// Copyright (c) 2002-2008 Jean-Marc Valin; 2007-2008 CSIRO; 2007-2009 Xiph.Org Foundation; 2024 Arm Limited.
+// See LICENSE.CELT.
+namespace opus
+
+priv const CELT_DB_SHIFT: i32 = 24
+priv const CELT_NORM_SHIFT: i32 = 24
+priv const CELT_SIG_SHIFT: i32 = 12
+
+@inline(always)
+@overflow(wrap)
+priv fn celt_fix_q15(a: i32,b: i32) -> i32 { (a.to_i16().to_i32()*b.to_i16().to_i32())>>15 }
+
+@inline(always)
+@overflow(wrap)
+priv fn celt_fix_p15(a: i32,b: i32) -> i32 { (16384+a.to_i16().to_i32()*b.to_i16().to_i32())>>15 }
+
+@inline(always)
+@overflow(wrap)
+priv fn celt_fix_q31(a: i32,b: i32) -> i32 { ((a.to_i64()*b.to_i64())>>31).to_i32() }
+
+@inline(always)
+@overflow(wrap)
+priv fn celt_fix_mul16(a: i32,b: i32) -> i32 { ((a.to_i16().to_i64()*b.to_i64())>>15).to_i32() }
+
+@inline(always)
+@overflow(wrap)
+priv fn celt_fix_shift(x: i32,shift: i32) -> i32 { if shift>0 { x>>shift } else { x<<-shift } }
+
+@inline(always)
+@overflow(wrap)
+priv fn celt_fix_pshr(x: i32,shift: i32) -> i32 { (x+((1i32<<shift)>>1))>>shift }
+
+@inline(always)
+priv fn celt_fix_logi(x: i32) -> i32 { if x<=0 { 0 } else { 31-x.to_u32().leading_zeros().to_i32() } }
+
+// q16 input in [0.25,1), q14 output.
+@overflow(wrap)
+priv fn celt_fix_rsqrt16(x: i32) -> i32 {
+    let n=x-32768
+    let r=23557+celt_fix_q15(n,-13490+celt_fix_q15(n,6713))
+    let r2=celt_fix_q15(r,r)
+    let y=(celt_fix_q15(r2,n)+r2-16384)<<1
+    r+celt_fix_q15(r,celt_fix_q15(y,celt_fix_q15(y,12288)-16384))
+}
+
+// q31 input in [0.25,1), q29 output.
+@overflow(wrap)
+priv fn celt_fix_rsqrt32(x: i32) -> i32 {
+    let r=celt_fix_rsqrt16(x>>15)<<15
+    let tmp=celt_fix_q31(x,celt_fix_q31(1073741824,celt_fix_q31(r,r)))
+    celt_fix_q31(r,201326592-tmp)<<4
+}
+
+@overflow(wrap)
+priv fn celt_fix_sqrt(x: i32) -> i32 {
+    if x<=0 { return 0 }
+    if x>=1073741824 { return 32767 }
+    let k=(celt_fix_logi(x)>>1)-7
+    let n=celt_fix_shift(x,2*k)-32768
+    let r=23171+celt_fix_q15(n,11574+celt_fix_q15(n,-2901+celt_fix_q15(n,1592+celt_fix_q15(n,-1002+celt_fix_q15(n,336)))))
+    celt_fix_shift(r,7-k)
+}
+
+@overflow(wrap)
+priv fn celt_fix_sqrt32(x: i32) -> i32 {
+    if x<=0 { return 0 }
+    if x>=1073741824 { return 2147483647 }
+    let k=celt_fix_logi(x)>>1
+    let f=celt_fix_shift(x,2*(k-14)-1)
+    let r=celt_fix_q31(celt_fix_rsqrt32(f),f)
+    if k<12 { celt_fix_pshr(r,12-k) } else { r<<(k-12) }
+}
+
+@overflow(wrap)
+priv fn celt_fix_cos_quarter(x: i32) -> i32 {
+    let x2=celt_fix_p15(x,x)
+    1+fix_min(32766,32767-x2+celt_fix_p15(x2,-7651+celt_fix_p15(x2,8277+celt_fix_p15(-626,x2))))
+}
+
+// phase in q15 units of pi/2, output q15.
+@overflow(wrap)
+priv fn celt_fix_cos(x0: i32) -> i32 {
+    let x=x0&0x1ffff
+    if x>65536 { x=131072-x }
+    if x&32767!=0 {
+        if x<32768 { celt_fix_cos_quarter(x) } else { -celt_fix_cos_quarter(65536-x) }
+    } else if x&65535!=0 { 0 }
+    else if x&131071!=0 { -32767 }
+    else { 32767 }
+}
+
+// q30 input in [-1,1], output q31.
+@overflow(wrap)
+priv fn celt_fix_cos32(x: i32) -> i32 {
+    if x==1073741824 || x == -1073741824 { return 0 }
+    let sq=celt_fix_q31(x,x)
+    let t=-178761936+celt_fix_q31(sq,29487206)
+    t=544710848+celt_fix_q31(sq,t)
+    t=-662336704+celt_fix_q31(sq,t)
+    (134217720+celt_fix_q31(sq,t))<<4
+}
+
+@overflow(wrap)
+priv fn celt_fix_rcp16(x: i32) -> i32 {
+    let r=30840+celt_fix_q15(-15420,x)
+    r=(r-celt_fix_q15(r,celt_fix_q15(r,x)+r-32768)).to_i16().to_i32()
+    (r-1-celt_fix_q15(r,celt_fix_q15(r,x)+r-32768)).to_i16().to_i32()
+}
+
+@overflow(wrap)
+priv fn celt_fix_rcp32(x: i32) -> i32 {
+    let r=celt_fix_rcp16((x>>15)-32768)<<16
+    r-((celt_fix_q31(celt_fix_q31(r,x)-1073741824,r)<<1)+1)
+}
+
+// q15 input, q16 result.
+@overflow(wrap)
+priv fn celt_fix_rcp(x: i32) -> i32 {
+    let i=celt_fix_logi(x)
+    celt_fix_shift(celt_fix_rcp16(celt_fix_shift(x,i-15)-32768),i-16)
+}
+
+@overflow(wrap)
+priv fn celt_fix_frac29(a0: i32,b0: i32) -> i32 {
+    let shift=celt_fix_logi(b0)-29
+    let a=celt_fix_shift(a0,shift)
+    let b=celt_fix_shift(b0,shift)
+    let rcp=celt_fix_pshr(celt_fix_rcp(celt_fix_pshr(b,16).to_i16().to_i32()),3).to_i16().to_i32()
+    let r=celt_fix_mul16(rcp,a)
+    let rem=celt_fix_pshr(a,2)-celt_fix_q31(r,b)
+    r+(celt_fix_mul16(rcp,rem)<<2)
+}
+
+@overflow(wrap)
+priv fn celt_fix_frac(a: i32,b: i32) -> i32 {
+    let r=celt_fix_frac29(a,b)
+    if r>=536870912 { 2147483647 }
+    else if r <= -536870912 { -2147483647 }
+    else { r<<2 }
+}
+
+// q14 input, q10 output.
+@overflow(wrap)
+priv fn celt_fix_log2(x: i32) -> i32 {
+    if x==0 { return -32767 }
+    let i=celt_fix_logi(x)
+    let n=celt_fix_shift(x,i-15)-49152
+    let t=-6793+celt_fix_q15(n,15746+celt_fix_q15(n,-5217+celt_fix_q15(n,2545+celt_fix_q15(n,-1401))))
+    ((i-13)<<10)+(t>>4)
+}
+
+@overflow(wrap)
+priv fn celt_fix_exp2_frac(x: i32) -> i32 {
+    let f=x<<4
+    16383+celt_fix_q15(f,22804+celt_fix_q15(f,14819+celt_fix_q15(10204,f)))
+}
+
+// q10 input, q16 output.
+@overflow(wrap)
+priv fn celt_fix_exp2(x: i32) -> i32 {
+    let v=x.to_i16().to_i32()
+    let i=v>>10
+    if i>14 { return 0x7f000000 }
+    if i < -15 { return 0 }
+    celt_fix_shift(celt_fix_exp2_frac(v-(i<<10)),-i-2)
+}
+
+@overflow(wrap)
+priv fn celt_fix_log2_db(x: i32) -> i32 { celt_fix_log2(x)<<14 }
+
+@overflow(wrap)
+priv fn celt_fix_exp2_db(x: i32) -> i32 { celt_fix_exp2(celt_fix_pshr(x,14)) }
+
+@overflow(wrap)
+priv fn celt_fix_atan32(x: i32) -> i32 {
+    if x==1073741824 { return 536870912 }
+    if x == -1073741824 { return -536870912 }
+    let q=x<<1
+    let sq=celt_fix_q31(q,x)
+    let t=celt_fix_q31(sq,-598602432)
+    t=celt_fix_q31(sq,1583306112+t)
+    t=celt_fix_q31(sq,-1985085440+t)
+    t=celt_fix_q31(sq,1682636672+t)
+    t=celt_fix_q31(sq,-1200579328+t)
+    t=celt_fix_q31(sq,857391616+t)
+    t=celt_fix_q31(sq,-715791936+t)
+    celt_fix_q31(1367130551,x+celt_fix_q31(q,t))
+}
+
+@overflow(wrap)
+priv fn celt_fix_atan2_32(y: i32,x: i32) -> i32 {
+    if x==0 && y==0 { return 0 }
+    if y<x { celt_fix_atan32(celt_fix_frac(y,x)>>1) }
+    else { 1073741824-celt_fix_atan32(celt_fix_frac(x,y)>>1) }
+}
+
+@overflow(wrap)
+priv fn celt_fix_atan01(x: i32) -> i32 {
+    celt_fix_p15(x,32767+celt_fix_p15(x,-21+celt_fix_p15(x,-11943+celt_fix_p15(4936,x))))
+}
+
+@overflow(wrap)
+priv fn celt_fix_atan2_16(y: i32,x: i32) -> i32 {
+    if x==0 && y==0 { return 0 }
+    if y<x { celt_fix_atan01(fix_min(32767,celt_fix_q31(y<<15,celt_fix_rcp(x))))>>1 }
+    else { 25736-(celt_fix_atan01(fix_min(32767,celt_fix_q31(x<<15,celt_fix_rcp(y))))>>1) }
+}

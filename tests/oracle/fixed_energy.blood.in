@@ -1,0 +1,72 @@
+namespace opus
+
+@overflow(wrap)
+pub fn main() -> u8 needs { std.sys.Stdio } fails { std.sys.IoError } {
+    for rate in [8000u64,16000,22050,32000,44100,48000,64000,96000] {
+        for frame in [80u64,120,160,240,320,480,512,720,960,1024] {
+            if celt_mode_new(rate,frame) is .Some(m) {
+                let stride=m.bands.len()-1
+                let end=m.effective
+                for lm in 0..m.max_lm+1 {
+                    for ch in [1u64,2] {
+                        for storage in [2u64,5,20,100] {
+                            for trial in 0..4u64 {
+                                let start:u64=if trial==1 { 2 } else { 0 }
+                                let log=[0i32;50]
+                                let initial=[0i32;50]
+                                let amp=[0i32;50]
+                                for i in 0..stride*ch {
+                                    log[i]=(((i*37+trial*13)%89).to_i32()-48)<<22
+                                    initial[i]=(((i*19+trial*7)%41).to_i32()-32)<<22
+                                    amp[i]=((i*310367+trial*287)%65535).to_i32()
+                                }
+                                let state=CeltFixedEnergy { old:initial,delayed:3 }
+                                let tmp=[0u8;1276]
+                                let budget=storage.to_i32()*8
+                                let r=OpusRangeEnc.new(storage)
+                                let p=CeltFixedCoarse { start,end,stride,effective:end,chans:ch,lm,budget,room:storage.to_i32(),lfe:trial==3 }
+                                celt_fixed_energy_encode(mut r,log,mut state,p,mut tmp,trial==0,trial>=2,10)
+                                let a=CeltAlloc {}
+                                let previous=[0i32;25]
+                                for i in start..end {
+                                    a.fine[i]=(i%4).to_i32()
+                                    a.late[i]=(i&1)!=0
+                                    previous[i]=if trial==3 { (i%3).to_i32() } else { 0 }
+                                }
+                                celt_fixed_fine_encode(mut r,mut state,start,end,stride,ch,a.fine,previous)
+                                celt_fixed_final_encode(mut r,mut state,start,end,stride,ch,a,fix_max(0,fix_min(7,budget-r.tell())))
+                                let rng=r.s.rng
+                                r.finish()
+                                if r.s.error { return 1 }
+                                let packet=r.output()
+                                let d=OpusRange.new(packet)
+                                let decoded=initial
+                                let intra=d.tell()+3<=budget && d.bit_logp(3)
+                                celt_fixed_energy_decode(mut d,mut decoded,start,end,stride,ch,lm,intra)
+                                celt_fixed_fine_decode(mut d,mut decoded,start,end,stride,ch,a.fine,previous)
+                                celt_fixed_final_decode(mut d,mut decoded,start,end,stride,ch,a,fix_max(0,fix_min(7,budget-d.tell())))
+                                if d.rng!=rng { return 2 }
+                                let amps=[0i32;50]
+                                celt_fixed_amp_log(amp,mut amps,end,end,stride,ch)
+                                let bytes=std.bytes.Bytes.with_capacity(storage*2)
+                                for v in packet { bytes.push_hex(v.to_u64(),2,.Lower) }
+                                let hex=std.text.from_utf8_lossy(bytes.view_of())
+                                let delay=state.delayed
+                                std.sys.Stdio.write_out(std.bytes.of_str("$rate $frame $lm $ch $storage $trial $rng $delay $hex\n"))?
+                                for i in 0..stride*ch {
+                                    let o=state.old[i]
+                                    let e=state.error[i]
+                                    let v=decoded[i]
+                                    let a0=amps[i]
+                                    std.sys.Stdio.write_out(std.bytes.of_str("$o $e $v $a0 "))?
+                                }
+                                std.sys.Stdio.write_out(std.bytes.of_str("\n"))?
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    0
+}

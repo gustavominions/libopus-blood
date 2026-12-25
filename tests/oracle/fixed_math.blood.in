@@ -1,0 +1,42 @@
+namespace opus
+
+@overflow(wrap)
+pub fn main() -> u8 needs { std.sys.Stdio } fails { std.sys.IoError } {
+    let seed:u32=0x91d85c7b
+    for i in 0..16384u64 {
+        seed=celt_rand(seed)
+        let x=(seed&0x7fffffff).to_i32()
+        if i<31 { x=1i32<<i.to_i32() }
+        if i==31 { x=0 }
+        if i==32 { x=2147483647 }
+        let positive=fix_max(x,1)
+        seed=celt_rand(seed)
+        let phase=seed.to_i32()
+        let q30=(seed&0x7fffffff).to_i32()-1073741824
+        let norm=1073741824+(x&0x3fffffff)
+        let q16=16384+(x%49152)
+        let q31=536870912+(x%1610612736)
+        let exp=(seed&65535).to_i16().to_i32()
+        let b=positive
+        let a=(seed%positive.to_u32()).to_i32()*if i%2==0 { 1 } else { -1 }
+        let y=(seed&32767).to_i32()
+        let z=(x&32767)
+        let root=celt_fix_sqrt(x)
+        let root32=celt_fix_sqrt32(x)
+        let r16=celt_fix_rsqrt16(q16)
+        let r32=celt_fix_rsqrt32(q31)
+        let cos=celt_fix_cos(phase)
+        let cos32=celt_fix_cos32(q30)
+        let rcp=celt_fix_rcp(positive)
+        let rcp32=celt_fix_rcp32(norm)
+        let frac=celt_fix_frac(a,b)
+        let frac29=celt_fix_frac29(a,b)
+        let log=celt_fix_log2(x)
+        let pow=celt_fix_exp2(exp)
+        let atan=celt_fix_atan32(q30)
+        let atan2=celt_fix_atan2_32(x&0x3fffffff,seed.to_i32()&0x3fffffff)
+        let atan16=celt_fix_atan2_16(y,z)
+        std.sys.Stdio.write_out(std.bytes.of_str("$x $phase $q30 $norm $q16 $q31 $exp $a $b $y $z $root $root32 $r16 $r32 $cos $cos32 $rcp $rcp32 $frac $frac29 $log $pow $atan $atan2 $atan16\n"))?
+    }
+    0
+}
