@@ -1001,3 +1001,30 @@ test "qext float encoder emits extensions" {
         } else {assert false}
     } else {assert false}
 }
+
+test "fixed qext encoder produces interoperable pcm24" {
+    if OpusFixedEncoder.new_qext(48000,2,.LowDelay,true) is .Some(e) {
+        e.config.bitrate=512000
+        e.config.vbr=false
+        e.config.bandwidth=.Full
+        let k=OpusFixedEncScratch.new()
+        let pcm=[0i32;1920]
+        let seed:u32=0x6d289a33
+        for i in 0..1920u64 {seed=celt_rand(seed);pcm[i]=((seed>>8).to_i32()-8388608)/2}
+        let packet=[0u8;3826]
+        if e.encode24(mut k,pcm,mut packet) is .Some(n) {
+            let p=packet[..n]
+            if opus_parse_packet(p) is .Some(info) {
+                let padding=p[info.consumed-info.padding..info.consumed]
+                if opus.packet.ExtensionIterator.new(padding.len(),info.count) is .Some(it) {
+                    assert it.find(padding,124) is .Some(_)
+                } else {assert false}
+            } else {assert false}
+            if OpusFixedDecoder.new_qext(48000,2,true) is .Some(d) {
+                let scratch=OpusFixedScratch.new()
+                assert d.decode24(mut scratch,p,mut pcm)==.Some(960)
+                assert d.final_range()==e.final_range()
+            } else {assert false}
+        } else {assert false}
+    } else {assert false}
+}

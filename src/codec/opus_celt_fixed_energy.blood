@@ -216,10 +216,15 @@ priv fn celt_fixed_final_decode(mut r: OpusRange,mut e: [i32],start: u64,end: u6
 
 @overflow(wrap)
 priv fn celt_fixed_amp_log(e: [i32],mut log: [i32],effective: u64,end: u64,stride: u64,chans: u64) {
+    celt_fixed_amp_log_mode(e,mut log,effective,end,stride,chans,false)
+}
+
+@overflow(wrap)
+priv fn celt_fixed_amp_log_mode(e:[i32],mut log:[i32],effective:u64,end:u64,stride:u64,chans:u64,qext:bool) {
     for c in 0..chans {
         for i in 0..effective {
             let mean=CELT_FIX_MEANS[i]<<20
-            log[c*stride+i]=celt_fix_log2_db(e[c*stride+i])-mean+2*CELT_FIX_UNIT
+            log[c*stride+i]=(if qext {qext_fixed_log2_db(e[c*stride+i])} else {celt_fix_log2_db(e[c*stride+i])})-mean+2*CELT_FIX_UNIT
         }
         for i in effective..end { log[c*stride+i]=-14*CELT_FIX_UNIT }
     }
@@ -227,17 +232,21 @@ priv fn celt_fixed_amp_log(e: [i32],mut log: [i32],effective: u64,end: u64,strid
 
 @overflow(wrap)
 priv fn celt_fixed_band_energy(mode: CeltMode,x: [i32],mut amps: [i32],end: u64,chans: u64,lm: u64) {
-    let n=mode.short<<lm
-    let stride=mode.bands.len()-1
+    celt_fixed_band_energy_view(mode.bands,mode.logn,x,mut amps,end,chans,lm,mode.short<<lm)
+}
+
+@overflow(wrap)
+priv fn celt_fixed_band_energy_view(bands:[i16],logn:[i16],x:[i32],mut amps:[i32],end:u64,chans:u64,lm:u64,n:u64) {
+    let stride=bands.len()-1
     for c in 0..chans {
         for i in 0..end {
-            let first=c*n+(mode.bands[i].to_u64()<<lm)
-            let last=c*n+(mode.bands[i+1].to_u64()<<lm)
+            let first=c*n+(bands[i].to_u64()<<lm)
+            let last=c*n+(bands[i+1].to_u64()<<lm)
             let peak:i32=0
             for j in first..last { peak=fix_max(peak,x[j].abs()) }
             let energy:i32=1
             if peak>0 {
-                let shift=fix_max(0,30-celt_fix_logi(peak+(peak>>14)+1)-((((mode.logn[i].to_i32()+7)>>3)+lm.to_i32()+1)>>1))
+                let shift=fix_max(0,30-celt_fix_logi(peak+(peak>>14)+1)-((((logn[i].to_i32()+7)>>3)+lm.to_i32()+1)>>1))
                 let sum:i32=0
                 for j in first..last {
                     let v=x[j]<<shift
@@ -252,16 +261,20 @@ priv fn celt_fixed_band_energy(mode: CeltMode,x: [i32],mut amps: [i32],end: u64,
 
 @overflow(wrap)
 priv fn celt_fixed_normalise(mode: CeltMode,x: [i32],mut norm: [i32],amp: [i32],end: u64,chans: u64,lm: u64) {
-    let n=mode.short<<lm
-    let stride=mode.bands.len()-1
+    celt_fixed_normalise_view(mode.bands,x,mut norm,amp,end,chans,lm,mode.short<<lm)
+}
+
+@overflow(wrap)
+priv fn celt_fixed_normalise_view(bands:[i16],x:[i32],mut norm:[i32],amp:[i32],end:u64,chans:u64,lm:u64,n:u64) {
+    let stride=bands.len()-1
     for c in 0..chans {
         for i in 0..end {
             let energy=amp[c*stride+i]
             if energy<10 { energy+=1 }
             let shift=30-celt_fix_logi(energy)
             let g=celt_fix_rcp32(energy<<shift)
-            let first=c*n+(mode.bands[i].to_u64()<<lm)
-            let last=c*n+(mode.bands[i+1].to_u64()<<lm)
+            let first=c*n+(bands[i].to_u64()<<lm)
+            let last=c*n+(bands[i+1].to_u64()<<lm)
             for j in first..last { norm[j]=celt_fix_pshr(celt_fix_q31(g,x[j]<<shift),30-CELT_NORM_SHIFT) }
         }
     }

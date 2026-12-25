@@ -385,7 +385,7 @@ priv fn enc_vbr_target_mode(ebands: [i16],s: CeltEncoder,base: i32,lm: u64,rate:
         target = more
     }
     if s.has_mask && !s.lfe { target = fix_max(target/4,target+((bins<<3).to_f32()*masking).to_i32()) }
-    let low = ((((chans.to_i32() * ebands[ebands.len()-3].to_i32()) << lm.to_i32()) << 3).to_f32() * depth).to_i32()
+    let low = ((((chans.to_i32() * (if s.qext {120} else {ebands[ebands.len()-3].to_i32()})) << lm.to_i32()) << 3).to_f32() * depth).to_i32()
     target = fix_min(target, fix_max(low, target >> 2))
     if s.constrained && (!s.has_mask || s.lfe) { target = base + (0.67 * (target - base).to_f32()).to_i32() }
     if !s.has_mask && estimate < 0.2 {

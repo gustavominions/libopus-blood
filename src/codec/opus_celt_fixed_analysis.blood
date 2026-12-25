@@ -358,8 +358,8 @@ priv fn celt_fixed_prefilter(mode:CeltMode,m:CeltFixedMdct,mut s:CeltFixedPrefil
         let x=c*span+1024
         for i in 0..overlap {input[at+i]=s.overlap[c*overlap+i]}
         for i in 0..n {before[c]+=(input[at+overlap+i]>>12).abs()}
-        if offset!=0 {celt_fixed_comb_copy(mut input[at+overlap..at+overlap+offset],k.pre,x,offset,a,a,[])}
-        celt_fixed_comb_copy(mut input[at+overlap+offset..at+stride],k.pre,x+offset,n-offset,a,b,m.window)
+        if offset!=0 {celt_fixed_comb_copy_mode(mut input[at+overlap..at+overlap+offset],k.pre,x,offset,a,a,m,false)}
+        celt_fixed_comb_copy_mode(mut input[at+overlap+offset..at+stride],k.pre,x+offset,n-offset,a,b,m,true)
         for i in 0..n {after[c]+=(input[at+overlap+i]>>12).abs()}
     }
     let cancel=false
@@ -375,7 +375,7 @@ priv fn celt_fixed_prefilter(mode:CeltMode,m:CeltFixedMdct,mut s:CeltFixedPrefil
             let at=c*stride+overlap
             let x=c*span+1024
             for i in 0..n {input[at+i]=k.pre[x+i]}
-            celt_fixed_comb_copy(mut input[at+offset..at+offset+overlap],k.pre,x+offset,overlap,a,b,m.window)
+            celt_fixed_comb_copy_mode(mut input[at+offset..at+offset+overlap],k.pre,x+offset,overlap,a,b,m,true)
         }
         gain=0
         code=0

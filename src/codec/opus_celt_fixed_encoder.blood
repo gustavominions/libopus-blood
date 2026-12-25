@@ -6,6 +6,7 @@ priv struct CeltFixedEncState {
     preemph:[i32;2]=[0;2]
     pf:CeltFixedPrefilter=CeltFixedPrefilter {}
     energy:CeltFixedEnergy=CeltFixedEnergy {delayed:1}
+    qext_energy:CeltFixedEnergy=CeltFixedEnergy {}
     log1:[i32;50]=[-469762048;50]
     log2:[i32;50]=[-469762048;50]
     spread:CeltFixedSpread=CeltFixedSpread {average:256,hf_average:0,tapset:0}
@@ -30,6 +31,7 @@ priv struct CeltFixedEncoder {
     end:u64
     upsample:u64=1
     signalling:bool=true
+    qext:bool=false
     bitrate:i32=-1
     vbr:bool=false
     constrained:bool=true
@@ -50,6 +52,8 @@ priv struct CeltFixedEncScratch {
     pf:CeltFixedPrefilterScratch=CeltFixedPrefilterScratch {}
     mdct:CeltFixedMdctScratch=CeltFixedMdctScratch {}
     shape:CeltFixedShape=CeltFixedShape {}
+    qext:OpusRangeEnc=OpusRangeEnc.new(0)
+    qext_len:u64=0
     input:[i32;3072]=[0;3072]
     freq:[i32;2048]=[0;2048]
     norm:[i32;2048]=[0;2048]
@@ -76,6 +80,7 @@ priv fn celt_fixed_encode_res24(mut e:CeltFixedEncoder,mode:CeltMode,m:CeltFixed
 @overflow(wrap)
 priv fn celt_fixed_encode_input(mut e:CeltFixedEncoder,mode:CeltMode,m:CeltFixedMdct,mut k:CeltFixedEncScratch,mut r:OpusRangeEnc,pcm:[i16],res:[i32],n:u64,limit:u64) -> u64 {
 
+    k.qext_len=0
     let lm:u64=0
     while lm<=mode.max_lm && (mode.short<<lm)!=n {lm+=1}
     let chans=e.coded
@@ -93,7 +98,9 @@ priv fn celt_fixed_encode_input(mut e:CeltFixedEncoder,mode:CeltMode,m:CeltFixed
     let tell0=r.tell()
     let tell0_frac=if tell0==1 {1} else {r.tell_frac()}
     let filled=if tell0==1 {0} else {(tell0+4)>>3}
-    let bytes=fix_min(limit.to_i32(),1275)
+    let max_bytes:i32=if e.qext {3825} else {1275}
+    let bytes=fix_min(limit.to_i32(),max_bytes)
+    r.shrink(bytes.to_u64())
     let rate:i32=0
     let effective:i32=0
     if e.vbr && e.bitrate!=-1 {
@@ -172,7 +179,7 @@ priv fn celt_fixed_encode_input(mut e:CeltFixedEncoder,mode:CeltMode,m:CeltFixed
     if second {
         if !celt_fixed_compute_mdcts(mode,m,mut k.mdct,k.input,mut k.freq,cc,chans,lm,false,e.upsample) {return 0}
         celt_fixed_band_energy(mode,k.freq,mut amp,effective_end,chans,lm)
-        celt_fixed_amp_log(amp,mut log2,effective_end,end,stride,chans)
+        celt_fixed_amp_log_mode(amp,mut log2,effective_end,end,stride,chans,m.qext)
         for c in 0..chans {for i in 0..end {log2[c*stride+i]+=slm<<23}}
     }
     if !celt_fixed_compute_mdcts(mode,m,mut k.mdct,k.input,mut k.freq,cc,chans,lm,tr.on,e.upsample) {return 0}
@@ -180,21 +187,21 @@ priv fn celt_fixed_encode_input(mut e:CeltFixedEncoder,mode:CeltMode,m:CeltFixed
     if e.lfe {
         for i in 2..end {amp[i]=fix_max(1,fix_min(amp[i],celt_fix_mul16(3,amp[0])))}
     }
-    celt_fixed_amp_log(amp,mut log,effective_end,end,stride,chans)
+    celt_fixed_amp_log_mode(amp,mut log,effective_end,end,stride,chans,m.qext)
     let temporal=if e.lfe {0} else {celt_fixed_temporal(log,start,end,stride,chans,lm,tr.on,mut e.s.spec_avg)}
     if !second {log2=log}
     if lm>0 && r.tell()+3<=total && !tr.on && e.complexity>=5 && !e.lfe && !hybrid && celt_fixed_energy_jump(log,e.s.energy.old,start,end,chans,stride) {
         tr.on=true
         if !celt_fixed_compute_mdcts(mode,m,mut k.mdct,k.input,mut k.freq,cc,chans,lm,true,e.upsample) {return 0}
         celt_fixed_band_energy(mode,k.freq,mut amp,effective_end,chans,lm)
-        celt_fixed_amp_log(amp,mut log,effective_end,end,stride,chans)
+        celt_fixed_amp_log_mode(amp,mut log,effective_end,end,stride,chans,m.qext)
         for c in 0..chans {for i in 0..end {log2[c*stride+i]+=slm<<23}}
         tr.estimate=3277
     }
     if lm>0 && r.tell()+3<=total {r.bit_logp(tr.on,3)}
     celt_fixed_normalise(mode,k.freq,mut k.norm,amp,effective_end,chans,lm)
     let surround=if !hybrid&&e.has_mask&&!e.lfe {fixed_surround_rate(mode,e.mask,chans,e.s.coded)} else {FixedSurroundRate {}}
-    let b=celt_fixed_boosts(mode,log,log2,e.s.energy.old,start,end,chans,lm,e.lsb,tr.on,e.vbr,e.constrained,effective,e.lfe,surround.dynalloc,tone)
+    let b=celt_fixed_boosts_mode(mode,log,log2,e.s.energy.old,start,end,chans,lm,e.lsb,tr.on,e.vbr,e.constrained,effective,e.lfe,surround.dynalloc,tone,m.qext)
     let tf=[0i32;25]
     let select=false
     if effective>=15*ch && !hybrid && e.complexity>=2 && !e.lfe && tone.strength<526133504 {
@@ -264,12 +271,12 @@ priv fn celt_fixed_encode_input(mut e:CeltFixedEncoder,mode:CeltMode,m:CeltFixed
     if hybrid {min_allowed=fix_max(min_allowed,(tell0_frac+296+total_boost+63)>>6)}
     if rate>0 {
         let diff=(mode.max_lm-lm).to_i32()
-        bytes=fix_min(bytes,1275>>(3-slm))
+        bytes=fix_min(bytes,max_bytes>>(3-slm))
         let base=if hybrid {fix_max(0,rate-((9*ch+4)<<3))} else {rate-((40*ch+20)<<3)}
         if e.constrained {base+=e.s.vbr_offset>>diff}
         let target=base
         if !hybrid {
-            target=celt_fixed_vbr_target(mode,base,lm,equiv,e.s.coded,chans,e.s.intensity,e.constrained,e.s.saving,b.total,tr.estimate,b.depth,e.lfe,e.has_mask,surround.masking,temporal)
+            target=celt_fixed_vbr_target(mode,base,lm,equiv,e.s.coded,chans,e.s.intensity,e.constrained,e.s.saving,b.total,tr.estimate,b.depth,e.lfe,e.has_mask,surround.masking,temporal,e.qext)
         } else {
             if e.silk_offset<100 {target+=96>>(3-slm)}
             if e.silk_offset>100 {target-=144>>(3-slm)}
@@ -292,6 +299,19 @@ priv fn celt_fixed_encode_input(mut e:CeltFixedEncoder,mode:CeltMode,m:CeltFixed
         bytes=fix_min(bytes,avail)
         r.shrink(bytes.to_u64())
     }
+    let qext_bytes:i32=0
+    if e.qext&&!silence {
+        let offset=ch*80000*n.to_i32()/(8*mode.rate.to_i32())
+        qext_bytes=fix_max(bytes-1275,fix_max(0,(bytes-offset)*4/5))
+        let pad=(qext_bytes+253)/254
+        qext_bytes=fix_min(qext_bytes,bytes-min_allowed-pad-1)
+        if qext_bytes>20 {
+            let pad=(qext_bytes+253)/254
+            bytes-=qext_bytes+pad+1
+            qext_bytes-=1
+        } else {qext_bytes=0;bytes=fix_min(bytes,1275)}
+        r.shrink(bytes.to_u64())
+    } else if bytes>1275 {bytes=1275;r.shrink(bytes.to_u64())}
     let bits=(bytes<<6)-r.tell_frac()-1
     let anti:i32=if tr.on&&lm>=2&&bits>=(slm+2)<<3 {8} else {0}
     bits-=anti
@@ -305,9 +325,47 @@ priv fn celt_fixed_encode_input(mut e:CeltFixedEncoder,mode:CeltMode,m:CeltFixed
     k.shape.energy=amp
     for c in 0..chans {for i in 0..n {k.shape.w[c*CELT_RIGHT+i]=k.norm[c*n+i]}}
     let bm=CeltBandView {bands:mode.bands,logn:mode.logn,cache_index:mode.cache_index,cache_bits:mode.cache_bits}
-    let _=fixed_shape_all_bands_mode(bm,mut k.shape,mut r,start,end,chans,a,tf,tr.on,(bytes<<6)-anti,lm,e.complexity)
+    let q=QextBandEnc {r:OpusRangeEnc.new(qext_bytes.to_u64()),enabled:m.qext,total:qext_bytes*64}
+    let backup=CeltFixedEnergy {old:e.s.energy.old,error:e.s.energy.error,delayed:e.s.energy.delayed}
+    if qext_bytes>0 {
+        let high_end:u64=if end==stride&&mode.rate==48000&&mode.short==120 {2} else {0}
+        let high_log=[0i32;28]
+        let high_amp=[0i32;50]
+        if high_end!=0 {
+            q.r.bit_logp(false,1)
+            celt_fixed_band_energy_view(QEXT_BANDS_240,QEXT_LOGN_240,k.freq,mut high_amp,high_end,chans,lm,n)
+            celt_fixed_amp_log_mode(high_amp,mut high_log,high_end,high_end,14,chans,true)
+            celt_fixed_normalise_view(QEXT_BANDS_240,k.freq,mut k.norm,high_amp,high_end,chans,lm,n)
+            for c in 0..chans {
+                for j in QEXT_BANDS_240[0].to_u64()<<lm..QEXT_BANDS_240[high_end].to_u64()<<lm {k.shape.w[c*CELT_RIGHT+j]=k.norm[c*n+j]}
+            }
+            if chans==2 {q.r.uint(high_end.to_u32(),(high_end+1).to_u32());q.r.bit_logp(dual,1)}
+            e.s.qext_energy.delayed=0
+            let p=CeltFixedCoarse {start:0,end:high_end,stride:14,effective:high_end,chans,lm,budget:qext_bytes*8,room:qext_bytes,lfe:e.lfe}
+            celt_fixed_energy_encode(mut q.r,high_log,mut e.s.qext_energy,p,mut k.saved,e.prediction==0,e.complexity>=4,e.loss)
+        }
+        let extra=qext_encode_allocation_fixed(mode,QextRateSpec {start,end,high:high_end,chans,lm,total:q.total-q.r.tell_frac()-1},log,high_log,tone.frequency,tone.strength,mut q.r)
+        celt_fixed_fine_encode(mut q.r,mut e.s.energy,start,end,stride,chans,extra.fine[..stride],a.fine)
+        let _=fixed_shape_all_bands_mode_ext(bm,mut k.shape,mut r,start,end,chans,a,tf,tr.on,(bytes<<6)-anti,lm,e.complexity,mut q,extra.pulses[..stride],cap)
+        if high_end!=0 {
+            let alloc=CeltAlloc {coded:high_end,intensity:high_end,dual,balance:q.total-q.r.tell_frac()}
+            for i in 0..high_end {
+                alloc.pulses[i]=extra.pulses[stride+i]
+                alloc.balance-=extra.pulses[stride+i]+ch*extra.fine[stride+i]*8
+            }
+            celt_fixed_fine_encode(mut q.r,mut e.s.qext_energy,0,high_end,14,chans,extra.fine[stride..],[])
+            let view=CeltBandView {bands:QEXT_BANDS_240,logn:QEXT_LOGN_240,cache_index:QEXT_CACHE_INDEX50,cache_bits:QEXT_CACHE_BITS50}
+            k.shape.energy=high_amp
+            k.shape.band.intensity=high_end
+            let dummy=QextBandEnc {r:OpusRangeEnc.new(0),enabled:true,highband:true}
+            let _=fixed_shape_all_bands_mode_ext(view,mut k.shape,mut q.r,0,high_end,chans,alloc,[0i32;25],tr.on,q.total,lm,e.complexity,mut dummy,[],[])
+        }
+    } else if m.qext {
+        let _=fixed_shape_all_bands_mode_ext(bm,mut k.shape,mut r,start,end,chans,a,tf,tr.on,(bytes<<6)-anti,lm,e.complexity,mut q,[],cap)
+    } else {let _=fixed_shape_all_bands_mode(bm,mut k.shape,mut r,start,end,chans,a,tf,tr.on,(bytes<<6)-anti,lm,e.complexity)}
     if anti>0 {r.bits(if e.s.transient_count<2 {1} else {0},1)}
-    celt_fixed_final_encode(mut r,mut e.s.energy,start,end,stride,chans,a,bytes*8-r.tell())
+    if qext_bytes>0 {celt_fixed_final_encode(mut r,mut backup,start,end,stride,chans,a,bytes*8-r.tell())}
+    else {celt_fixed_final_encode(mut r,mut e.s.energy,start,end,stride,chans,a,bytes*8-r.tell())}
     for c in 0..cc {
         for i in 0..stride {
             let j=c*stride+i
@@ -330,7 +388,13 @@ priv fn celt_fixed_encode_input(mut e:CeltFixedEncoder,mode:CeltMode,m:CeltFixed
     }
     if tr.on||disabled {e.s.transient_count+=1}
     else {e.s.transient_count=0}
-    e.s.rng=r.s.rng
+    e.s.rng=if qext_bytes>0 {r.s.rng^q.r.s.rng} else {r.s.rng}
+    if qext_bytes>0 {
+        q.r.finish()
+        if q.r.s.error {return 0}
+        k.qext=q.r
+        k.qext_len=qext_bytes.to_u64()
+    }
     r.finish()
     if r.s.error {0} else {bytes.to_u64()}
 }

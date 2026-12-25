@@ -14,6 +14,7 @@ pub struct OpusFixedEncoder {
     force_celt: bool = false
     lfe: bool = false
     res24:bool=false
+    qext:bool=false
     control: SilkEncControl = SilkEncControl {}
     silk: SilkEncoder
     celt: CeltFixedEncoder
@@ -66,6 +67,9 @@ pub struct OpusFixedEncScratch {
     redundant: OpusRangeEnc = OpusRangeEnc.new(257)
     frames: [u8; 7680] = [0; 7680]
     sizes: [u64; 6] = [0; 6]
+    qext_data:[u8;22950]=[0;22950]
+    qext_sizes:[u64;6]=[0;6]
+    qext_used:u64=0
     celt: CeltFixedEncScratch = CeltFixedEncScratch {}
     silk: SilkEncScratch = SilkEncScratch {}
 }
@@ -100,6 +104,24 @@ pub fn OpusFixedEncoder.new_res24(rate:u64,channels:u64,application:OpusApplicat
     .Some(e)
 }
 
+pub fn OpusFixedEncoder.new_qext(rate:u64,channels:u64,application:OpusApplication,res24:bool) -> Option<OpusFixedEncoder> {
+    let e=OpusFixedEncoder.new(rate,channels,application)?
+    e.mdct=celt_fixed_mdct_new_mode(e.mode,true)?
+    e.res24=res24
+    e.qext=true
+    .Some(e)
+}
+
+pub fn OpusFixedEncoder.set_qext(mut e:OpusFixedEncoder,enabled:bool) -> bool {
+    if enabled&&!e.mdct.qext {
+        if celt_fixed_mdct_new_mode(e.mode,true) is .Some(m) {e.mdct=m} else {return false}
+    }
+    e.qext=enabled
+    true
+}
+
+pub fn OpusFixedEncoder.qext(e:OpusFixedEncoder) -> bool {e.qext}
+
 pub fn OpusFixedEncoder.config(e: OpusFixedEncoder) -> OpusConfig { e.config }
 
 pub fn OpusFixedEncoder.configure(mut e: OpusFixedEncoder, config: OpusConfig) {
@@ -124,7 +146,7 @@ pub fn OpusFixedEncoder.bitrate(e: OpusFixedEncoder) -> i32 {
         -1 => 1500000
         _ => e.config.bitrate
     }
-    fix_min(rate, (1276 * 8 * e.rate / n).to_i32())
+    fix_min(rate,((if e.qext {3826u64} else {1276u64})*8*e.rate/n).to_i32())
 }
 
 pub fn OpusFixedEncoder.configure_checked(mut e: OpusFixedEncoder, config: OpusConfig) -> bool {
@@ -265,7 +287,10 @@ priv fn fixed_enc_packet(mut e: OpusFixedEncoder, mut k: OpusFixedEncScratch, n:
     let chans = e.channels
     let rate = e.rate.to_i32()
     let size = n.to_i32()
-    let limit: i32 = if out.len() < 7656 { out.len().to_i32() } else { 7656 }
+    let packet_cap=if e.qext {22956u64} else {7656u64}
+    let limit=std.num.min(out.len(),packet_cap).to_i32()
+    k.qext_sizes.fill(0)
+    k.qext_used=0
     e.s.range = 0
     if limit == 1 && rate == size * 10 { return .None }
     let frames = rate / size
@@ -349,17 +374,19 @@ priv fn fixed_enc_packet(mut e: OpusFixedEncoder, mut k: OpusFixedEncScratch, n:
         if e.s.bitrate-silk_rate<=500 {e.s.mode=.Silk;e.s.bandwidth=2}
     }
 
-    let job = OpusEncJob { limit: fix_min(limit, 1276), redundancy, celt_to_silk, prefill, equiv, to_celt, silent }
+    let job = OpusEncJob { limit: fix_min(limit,if e.qext&&e.s.mode==.Celt {3826} else {1276}), redundancy, celt_to_silk, prefill, equiv, to_celt, silent }
     let fiftieth = rate / 50
     if !((size > fiftieth && e.s.mode != .Silk) || size > 3 * fiftieth) {
         let toc: u8 = 0
         let used = fixed_enc_frame(mut e, mut k, 0, n, job, mut toc, 0)
-        k.sizes[0] = used
-        if used == 0 {
+        k.sizes[0]=used
+        if used!=0&&k.celt.qext_len!=0 {fixed_enc_save_qext(mut k,0)}
+        if used==0 {
             out[0] = toc
             return .Some(1)
         }
-        return enc_pack(toc, k.frames, k.sizes[..1], limit.to_u64(), !c.vbr, mut out)
+        if k.qext_used!=0 {return enc_pack_qext(toc,k.frames,k.sizes[..1],limit.to_u64(),!c.vbr,mut out,k.qext_data[..k.qext_used],k.qext_sizes[..1],[],0)}
+        return enc_pack(toc,k.frames,k.sizes[..1],limit.to_u64(),!c.vbr,mut out)
     }
 
     let part = fiftieth
@@ -370,7 +397,7 @@ priv fn fixed_enc_packet(mut e: OpusFixedEncoder, mut k: OpusFixedEncScratch, n:
     let count = size / part
     let header: i32 = if count == 2 { 3 } else { 2 + (count - 1) * 2 }
     let room = limit
-    let sum = count + room - header
+    let sum=count+room-header-if e.qext&&e.s.mode==.Celt {6*count} else {0}
     let to_mono = e.control.to_mono
     let forced = e.config.channels
     if to_mono { forced = 1 } else { e.s.prev_channels = e.s.stream_channels }
@@ -384,20 +411,29 @@ priv fn fixed_enc_packet(mut e: OpusFixedEncoder, mut k: OpusFixedEncScratch, n:
         j.to_celt = to_celt && i == count - 1
         j.redundancy = redundancy && (j.to_celt || (!to_celt && i == 0))
         j.limit = fix_min(3 * e.s.bitrate / (24 * rate / part), sum / count)
-        j.limit = fix_min(1276, fix_min(sum - at.to_i32() - i, j.limit))
+        j.limit=fix_min(if e.qext&&e.s.mode==.Celt {3826} else {1276},fix_min(sum-at.to_i32()-k.qext_used.to_i32()-i,j.limit))
         let from = i.to_u64() * part.to_u64() * chans
         j.silent = fixed_enc_silent(k.input[from..from + part.to_u64() * chans])
         let used = fixed_enc_frame(mut e, mut k, i.to_u64() * part.to_u64() * chans, part.to_u64(), j, mut toc, at)
-        k.sizes[i.to_u64()] = used
-        if used == 0 { quiet += 1 }
+        k.sizes[i.to_u64()]=used
+        if used!=0&&k.celt.qext_len!=0 {fixed_enc_save_qext(mut k,i.to_u64())}
+        if used==0 { quiet += 1 }
         at += used
     }
     e.s.more = false
     e.config.channels = forced
     e.control.to_mono = to_mono
-    enc_pack(toc, k.frames, k.sizes[..count.to_u64()], room.to_u64(), !c.vbr && quiet != count, mut out)
+    if k.qext_used!=0 {return enc_pack_qext(toc,k.frames,k.sizes[..count.to_u64()],room.to_u64(),!c.vbr,mut out,k.qext_data[..k.qext_used],k.qext_sizes[..count.to_u64()],[],0)}
+    enc_pack(toc,k.frames,k.sizes[..count.to_u64()],room.to_u64(),!c.vbr&&quiet!=count,mut out)
 }
 
+
+priv fn fixed_enc_save_qext(mut k:OpusFixedEncScratch,frame:u64) {
+    let n=k.celt.qext_len
+    opus_copy_bytes(mut k.qext_data[k.qext_used..k.qext_used+n],k.celt.qext.output())
+    k.qext_sizes[frame]=n
+    k.qext_used+=n
+}
 
 @overflow(wrap)
 priv fn fixed_enc_empty(e: OpusFixedEncoder, frames: i32, limit: i32, mut out: [u8]) -> Option<u64> {
@@ -509,7 +545,9 @@ priv fn fixed_enc_frame(
     let ahead = if e.application == .LowDelay { 0 } else { rate / 250 }
     let kept = rate / 100
     let quarter = rate / 400
-    e.s.range = 0
+    e.s.range=0
+    k.celt.qext_len=0
+    e.celt.qext=false
 
     let active: i32 = -1
     if j.silent {active=0}
@@ -654,6 +692,7 @@ priv fn fixed_enc_frame(
             fixed_enc_celt(mut e,mut k.celt,mut r,k.warm[..quarter*chans],120,2,start,bands)
             e.celt.prediction = 0
         }
+        e.celt.qext=e.qext&&e.s.mode==.Celt
         if k.range.tell() <= 8 * used {
             used = fixed_enc_celt(mut e,mut k.celt,mut k.range,k.pcm[..n*chans],units*120,used.to_u64(),start,bands).to_i32()
         } else {
@@ -673,7 +712,7 @@ priv fn fixed_enc_frame(
         extra_range = e.celt.s.rng
     }
 
-    e.s.range = k.range.s.rng ^ extra_range
+    e.s.range=(if k.celt.qext_len!=0 {e.celt.s.rng} else {k.range.s.rng})^extra_range
     e.s.prev_mode = if j.to_celt { .Celt } else { e.s.mode }
     e.s.prev_channels = e.s.stream_channels
     e.s.first = false

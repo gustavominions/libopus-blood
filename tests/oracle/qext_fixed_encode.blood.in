@@ -1,0 +1,69 @@
+namespace opus
+@overflow(wrap)
+pub fn main() -> u8 needs {std.sys.Stdio} fails {std.sys.IoError} {
+    let res24=true
+    let id:u64=0
+    let seed:u32=0x6d289a33
+    let packets:u64=0
+    let extensions:u64=0
+    for rate in [8000u64,12000,16000,24000,48000] {
+        for ch in [1u64,2] {
+            for units in [1u64,2,4,8,16,24,48] {
+                for vbr in [false,true] {
+                    for b in [128000i32,256000,512000,750000] {
+                        id+=1
+                        let n=rate*units/400
+                        let e=match OpusFixedEncoder.new_qext(rate,ch,.LowDelay,res24) {.Some(v)=>v,_=>return 1}
+                        let k=OpusFixedEncScratch.new()
+                        let d=match OpusFixedDecoder.new_qext(rate,ch,res24) {.Some(v)=>v,_=>return 1}
+                        let dk=OpusFixedScratch.new()
+                        e.config.bitrate=b*ch.to_i32()
+                        e.config.vbr=vbr
+                        e.config.constrained=false
+                        e.config.bandwidth=.Full
+                        e.config.complexity=5
+                        let pcm=[0i32;11520]
+                        let pcm16=[0i16;11520]
+                        let out=[0u8;22956]
+                        let decoded=[0i32;11520]
+                        for t in 0..4u64 {
+                            for i in 0..n*ch {
+                                seed=celt_rand(seed)
+                                pcm[i]=((seed>>8).to_i32()-8388608)/2
+                                if t==2&&i<n*ch/2 {pcm[i]/=1000}
+                                pcm16[i]=(pcm[i]>>8).to_i16()
+                            }
+                            let len=match if res24 {e.encode24(mut k,pcm[..n*ch],mut out)} else {e.encode(mut k,pcm16[..n*ch],mut out)} {
+                                .Some(v)=>v,
+                                _=>{std.sys.Stdio.write_out(std.bytes.of_str("fail $id $rate $ch $units $vbr $b $t\n"))?;return 2}
+                            }
+                            let p=out[..len]
+                            let parsed=match opus_parse_packet(p) {.Some(v)=>v,_=>{std.sys.Stdio.write_out(std.bytes.of_str("parse $id $rate $ch $units $vbr $b $t $len\n"))?;return 3}}
+                            let data=p[parsed.consumed-parsed.padding..parsed.consumed]
+                            let ext_count:u64=0
+                            if opus.packet.ExtensionIterator.new(data.len(),parsed.count) is .Some(v) {
+                                let it=v
+                                while it.find(data,124) is .Some(ext) {if ext.len>0 {ext_count+=1}}
+                            }
+                            let got=d.decode24(mut dk,p,mut decoded)
+                            if got!=.Some(n)||d.final_range()!=e.final_range() {
+                                std.sys.Stdio.write_out(std.bytes.of_str("range $id $rate $ch $units $vbr $b $t $len $ext_count ${d.final_range()} ${e.final_range()}\n"))?
+                                return 4
+                            }
+                            let digest:u64=14695981039346656037
+                            for v in decoded[..n*ch] {digest=(digest^v.to_u32().to_u64())*1099511628211}
+                            let hex=std.bytes.Bytes.with_capacity(len*2)
+                            for v in p {hex.push_hex(v.to_u64(),2,.Lower)}
+                            std.sys.Stdio.write_out(std.bytes.of_str("$id $rate $ch $n ${e.final_range()} $ext_count $digest "))?
+                            std.sys.Stdio.write_out(std.bytes.of_str(std.text.from_utf8_lossy(hex.view_of())))?
+                            std.sys.Stdio.write_out(std.bytes.of_str("\n"))?
+                            packets+=1
+                            extensions+=ext_count
+                        }
+                    }
+                }
+            }
+        }
+    }
+    0
+}
