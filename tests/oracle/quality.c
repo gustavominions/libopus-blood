@@ -97,5 +97,9 @@ int main(void)
     }
     fflush(stdout);
     fprintf(stderr,"%d quality cases, %d regressions\n",count,failures);
+#ifdef RESTRICTED
+    return count != 144 || pos != 0 || failures;
+#else
     return count != 216 || pos != 0 || failures;
+#endif
 }

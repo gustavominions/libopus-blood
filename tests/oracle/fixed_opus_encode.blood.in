@@ -1,5 +1,6 @@
 namespace opus
 priv const ORACLE_RES24:bool=false
+priv const ORACLE_RESTRICTED:bool=false
 
 priv fn oracle_fixed_encoder(rate:u64,ch:u64,app:OpusApplication) -> Option<OpusFixedEncoder> {
     if ORACLE_RES24 {OpusFixedEncoder.new_res24(rate,ch,app)} else {OpusFixedEncoder.new(rate,ch,app)}
@@ -22,11 +23,13 @@ priv fn fixed_opus_enc_digest(x:[i32],h0:u64) -> u64 {
 pub fn main() -> u8 needs {std.sys.Stdio} fails {std.sys.IoError} {
     for rate in [8000u64,12000,16000,24000,48000] {
         for ch in [1u64,2] {
-            for app in [2048i32,2049,2051] {
+            for app in [2048i32,2049,2051,2052,2053] {
+                if (app>=2052)!=ORACLE_RESTRICTED {continue}
                 for units in [1u64,2,4,8,16,24,32,40,48] {
+                    if app==2052&&units<4 {continue}
                     for bitrate in [12000i32,24000,64000] {
                         for mode in 0..4i32 {
-                            let e=match oracle_fixed_encoder(rate,ch,match app {2048=>.Voip,2049=>.Audio,_=>.LowDelay}) {.Some(v)=>v,_=>return 2}
+                            let e=match oracle_fixed_encoder(rate,ch,match app {2048=>.Voip,2049=>.Audio,2052=>.SilkOnly,2053=>.CeltOnly,_=>.LowDelay}) {.Some(v)=>v,_=>return 2}
                             let k=OpusFixedEncScratch.new()
                             let c=OpusConfig {bitrate,complexity:if mode%2!=0 {9} else {0},signal:if mode%3==0 {.Voice} else if mode%3==1 {.Music} else {.Auto},
                                 vbr:mode%2==0,constrained:mode%3!=0,fec:mode%4==3,loss:if mode%4==3 {15} else {0}}
@@ -58,11 +61,12 @@ pub fn main() -> u8 needs {std.sys.Stdio} fails {std.sys.IoError} {
     }
     for rate in [8000u64,12000,16000,24000,48000] {
         for ch in [1u64,2] {
-            for app in [2048i32,2049,2051] {
+            for app in [2048i32,2049,2051,2052,2053] {
+                if (app>=2052)!=ORACLE_RESTRICTED {continue}
                 for units in [4u64,8] {
                     for bitrate in [24000i32] {
                         for mode in 4..6i32 {
-                            let e=match oracle_fixed_encoder(rate,ch,match app {2048=>.Voip,2049=>.Audio,_=>.LowDelay}) {.Some(v)=>v,_=>return 2}
+                            let e=match oracle_fixed_encoder(rate,ch,match app {2048=>.Voip,2049=>.Audio,2052=>.SilkOnly,2053=>.CeltOnly,_=>.LowDelay}) {.Some(v)=>v,_=>return 2}
                             let k=OpusFixedEncScratch.new()
                             let c=OpusConfig {bitrate,complexity:if mode%2!=0 {9} else {0},signal:if mode%3==0 {.Voice} else if mode%3==1 {.Music} else {.Auto},
                                 vbr:mode%2==0,constrained:mode%3!=0,fec:mode%4==3,loss:if mode%4==3 {15} else {0}}
@@ -104,11 +108,12 @@ pub fn main() -> u8 needs {std.sys.Stdio} fails {std.sys.IoError} {
     }
     for rate in [8000u64,12000,16000,24000,48000] {
         for ch in [1u64,2] {
-            for app in [2051i32] {
+            for app in [2051i32,2053] {
+                if (app>=2052)!=ORACLE_RESTRICTED {continue}
                 for units in [8u64] {
                     for bitrate in [32000i32] {
                         for mode in 6..7i32 {
-                            let e=match oracle_fixed_encoder(rate,ch,match app {2048=>.Voip,2049=>.Audio,_=>.LowDelay}) {.Some(v)=>v,_=>return 2}
+                            let e=match oracle_fixed_encoder(rate,ch,match app {2048=>.Voip,2049=>.Audio,2052=>.SilkOnly,2053=>.CeltOnly,_=>.LowDelay}) {.Some(v)=>v,_=>return 2}
                             let k=OpusFixedEncScratch.new()
                             let c=OpusConfig {bitrate,complexity:if mode%2!=0 {9} else {0},signal:if mode%3==0 {.Voice} else if mode%3==1 {.Music} else {.Auto},
                                 vbr:mode%2==0,constrained:mode%3!=0,fec:mode%4==3,loss:if mode%4==3 {15} else {0}}

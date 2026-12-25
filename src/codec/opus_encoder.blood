@@ -10,6 +10,8 @@ pub enum OpusApplication {
     Audio
     /// CELT only, no look-ahead for SILK: 5 ms of delay instead of 6.5 ms.
     LowDelay
+    SilkOnly
+    CeltOnly
 }
 
 /// A hint about the content; `Auto` lets the encoder decide for every frame.
@@ -238,6 +240,7 @@ pub fn OpusEncoder.set_bitrate(mut e: OpusEncoder, bitrate: i32) -> bool {
 }
 
 pub fn OpusEncoder.set_application(mut e: OpusEncoder, application: OpusApplication) -> bool {
+    if e.application==.SilkOnly||e.application==.CeltOnly||application==.SilkOnly||application==.CeltOnly {return false}
     if !e.s.first && application != e.application { return false }
     e.application = application
     true
@@ -329,7 +332,7 @@ pub fn OpusEncoder.reset(mut e: OpusEncoder) {
 pub fn OpusEncoder.final_range(e: OpusEncoder) -> u32 { e.s.range }
 
 /// Input samples per channel at the encoder's rate by which the decoded sound lags behind.
-pub fn OpusEncoder.lookahead(e: OpusEncoder) -> u64 { e.rate / 400 + if e.application == .LowDelay { 0 } else { e.rate / 250 } }
+pub fn OpusEncoder.lookahead(e: OpusEncoder) -> u64 { e.rate / 400 + if e.application == .LowDelay||e.application==.CeltOnly { 0 } else { e.rate / 250 } }
 
 /// Encodes one packet. `pcm` is interleaved and its length sets the packet duration: 2.5, 5, 10, 20, 40, 60, 80, 100 or 120 ms.
 /// Returns the size of the packet written to `out`; one byte is a silent frame that need not be sent. `None`: the duration is wrong or `out` is too short.
@@ -362,6 +365,7 @@ priv fn enc_frame_size(e: OpusEncoder, samples: u64, capacity: u64) -> Option<u6
     let n = if e.frame_units == 0 { available } else { e.rate * e.frame_units / 400 }
     if n > available || n > e.rate*120/1000 { return .None }
     let units = n * 400 / e.rate
+    if units<4&&e.application==.SilkOnly {return .None}
     if units * e.rate != n * 400 { return .None }
     match units {
         1 | 2 | 4 | 8 | 16 | 24 | 32 | 40 | 48 => .Some(n),
@@ -691,7 +695,7 @@ priv fn enc_packet(mut e: OpusEncoder, mut k: OpusEncScratch, n: u64, depth: i32
     let silent = enc_silent(k.input[..n * chans], e.celt.lsb)
     let read_pos = e.analysis.read_pos
     let read_part = e.analysis.read_part
-    let analysed = c.complexity >= 7 && rate >= 16000 && rate <= 48000
+    let analysed = c.complexity >= 7 && rate >= 16000 && rate <= 48000&&e.application!=.SilkOnly
     if analysed {
         info_run(mut e.analysis, mut k.analysis, k.input[..n * chans], chans, e.rate)
         info = info_get(mut e.analysis, n, e.rate)
@@ -791,6 +795,7 @@ priv fn enc_packet(mut e: OpusEncoder, mut k: OpusEncScratch, n: u64, depth: i32
     e.control.lbrr = enc_decide_fec(c, e.control.lbrr, e.s.mode, mut e.s.bandwidth, equiv)
     if e.s.mode == .Celt && e.s.bandwidth == 1 { e.s.bandwidth = 2 }
     if e.lfe { e.s.bandwidth = 0 }
+    if e.application==.SilkOnly {e.s.bandwidth=fix_min(e.s.bandwidth,2)}
     if e.s.mode == .Silk && e.s.bandwidth > 2 { e.s.mode = .Hybrid }
     if e.s.mode == .Hybrid && e.s.bandwidth <= 2 { e.s.mode = .Silk }
 
@@ -941,7 +946,8 @@ priv fn enc_empty(e: OpusEncoder, frames: i32, limit: i32, mut out: [u8]) -> Opt
 
 @overflow(wrap)
 priv fn enc_choose_mode(e: OpusEncoder, voice: i32, width: f32, equiv: i32, frames: i32, limit: i32, size: i32) -> OpusMode {
-    if e.force_celt || e.application == .LowDelay || size < e.rate.to_i32() / 100 { return .Celt }
+    if e.application==.SilkOnly {return .Silk}
+    if e.force_celt || e.application == .LowDelay||e.application==.CeltOnly || size < e.rate.to_i32() / 100 { return .Celt }
     let speech = ((1.0 - width) * 64000.0 + width * 44000.0).to_i32()
     let threshold = 10000 + ((voice * voice * (speech - 10000)) >> 14)
     if e.application == .Voip { threshold += 8000 }
@@ -1033,7 +1039,7 @@ priv fn enc_frame(
     let units = n * 400 / rate
     let vbr = e.config.vbr
     let bandwidth = e.s.bandwidth
-    let ahead = if e.application == .LowDelay { 0 } else { rate / 250 }
+    let ahead = if e.application == .LowDelay||e.application==.CeltOnly||e.application==.SilkOnly { 0 } else { rate / 250 }
     let kept = rate / 100
     let quarter = rate / 400
     e.s.range = 0
@@ -1056,7 +1062,7 @@ priv fn enc_frame(
         e.s.bandwidth_switch = false
         prefill = 2
     }
-    if e.s.mode == .Celt { redundancy = false }
+    if e.s.mode == .Celt||e.application==.SilkOnly { redundancy = false }
     let extra: i32 = 0
     if redundancy {
         extra = enc_redundancy_bytes(j.limit, e.s.bitrate, frames, e.s.stream_channels)
@@ -1090,7 +1096,7 @@ priv fn enc_frame(
     let gain: f32 = 1.0
     if e.s.mode != .Celt {
         gain = enc_silk_control(mut e, target * sixth / 6, j.limit, size, redundancy, extra)
-        if prefill != 0 {
+        if prefill != 0&&e.application!=.SilkOnly {
             // SILK starts from the last 10 ms, faded in.
             let lead = (kept - rate / 250 - quarter) * chans
             enc_gain_fade(mut e.s.delay[lead..lead + quarter * chans], 0.0, 1.0, chans, rate)
@@ -1112,7 +1118,7 @@ priv fn enc_frame(
             e.s.range = 0
             return 0
         }
-        if e.control.can_switch {
+        if e.control.can_switch&&e.application!=.SilkOnly {
             extra = enc_redundancy_bytes(j.limit, e.s.bitrate, frames, e.s.stream_channels)
             redundancy = extra != 0
             celt_to_silk = false

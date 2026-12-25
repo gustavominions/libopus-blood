@@ -164,6 +164,7 @@ pub fn OpusFixedEncoder.set_bitrate(mut e: OpusFixedEncoder, bitrate: i32) -> bo
 }
 
 pub fn OpusFixedEncoder.set_application(mut e: OpusFixedEncoder, application: OpusApplication) -> bool {
+    if e.application==.SilkOnly||e.application==.CeltOnly||application==.SilkOnly||application==.CeltOnly {return false}
     if !e.s.first && application != e.application { return false }
     e.application = application
     true
@@ -228,7 +229,7 @@ pub fn OpusFixedEncoder.reset(mut e: OpusFixedEncoder) {
 
 pub fn OpusFixedEncoder.final_range(e: OpusFixedEncoder) -> u32 { e.s.range }
 
-pub fn OpusFixedEncoder.lookahead(e: OpusFixedEncoder) -> u64 { e.rate / 400 + if e.application == .LowDelay { 0 } else { e.rate / 250 } }
+pub fn OpusFixedEncoder.lookahead(e: OpusFixedEncoder) -> u64 { e.rate / 400 + if e.application == .LowDelay||e.application==.CeltOnly { 0 } else { e.rate / 250 } }
 
 pub fn OpusFixedEncoder.encode(mut e: OpusFixedEncoder, mut k: OpusFixedEncScratch, pcm: [i16], mut out: [u8]) -> Option<u64> {
     let n = fixed_enc_frame_size(e, pcm.len(), out.len())?
@@ -268,6 +269,7 @@ priv fn fixed_enc_frame_size(e: OpusFixedEncoder, samples: u64, capacity: u64) -
     let n = if e.frame_units == 0 { available } else { e.rate * e.frame_units / 400 }
     if n > available || n > e.rate*120/1000 { return .None }
     let units = n * 400 / e.rate
+    if units<4&&e.application==.SilkOnly {return .None}
     if units * e.rate != n * 400 { return .None }
     match units {
         1 | 2 | 4 | 8 | 16 | 24 | 32 | 40 | 48 => .Some(n),
@@ -367,6 +369,7 @@ priv fn fixed_enc_packet(mut e: OpusFixedEncoder, mut k: OpusFixedEncScratch, n:
     e.control.lbrr = enc_decide_fec(c, e.control.lbrr, e.s.mode, mut e.s.bandwidth, equiv)
     if e.s.mode == .Celt && e.s.bandwidth == 1 { e.s.bandwidth = 2 }
     if e.lfe { e.s.bandwidth = 0 }
+    if e.application==.SilkOnly {e.s.bandwidth=fix_min(e.s.bandwidth,2)}
     if e.s.mode == .Silk && e.s.bandwidth > 2 { e.s.mode = .Hybrid }
     if e.s.mode == .Hybrid && e.s.bandwidth <= 2 { e.s.mode = .Silk }
     if e.s.mode==.Hybrid {
@@ -470,7 +473,8 @@ priv fn fixed_enc_empty(e: OpusFixedEncoder, frames: i32, limit: i32, mut out: [
 
 @overflow(wrap)
 priv fn fixed_enc_choose_mode(e: OpusFixedEncoder, voice: i32, width:i32, equiv: i32, frames: i32, limit: i32, size: i32) -> OpusMode {
-    if e.force_celt || e.application == .LowDelay || size < e.rate.to_i32() / 100 { return .Celt }
+    if e.application==.SilkOnly {return .Silk}
+    if e.force_celt || e.application == .LowDelay||e.application==.CeltOnly || size < e.rate.to_i32() / 100 { return .Celt }
     let speech=celt_fix_mul16(32767-width,64000)+celt_fix_mul16(width,44000)
     let music=celt_fix_mul16(32767-width,10000)+celt_fix_mul16(width,10000)
     let threshold=music+((voice*voice*(speech-music))>>14)
@@ -542,7 +546,7 @@ priv fn fixed_enc_frame(
     let units = n * 400 / rate
     let vbr = e.config.vbr
     let bandwidth = e.s.bandwidth
-    let ahead = if e.application == .LowDelay { 0 } else { rate / 250 }
+    let ahead = if e.application == .LowDelay||e.application==.CeltOnly||e.application==.SilkOnly { 0 } else { rate / 250 }
     let kept = rate / 100
     let quarter = rate / 400
     e.s.range=0
@@ -561,7 +565,7 @@ priv fn fixed_enc_frame(
         e.s.bandwidth_switch = false
         prefill = 2
     }
-    if e.s.mode == .Celt { redundancy = false }
+    if e.s.mode == .Celt||e.application==.SilkOnly { redundancy = false }
     let extra: i32 = 0
     if redundancy {
         extra = enc_redundancy_bytes(j.limit, e.s.bitrate, frames, e.s.stream_channels)
@@ -589,7 +593,7 @@ priv fn fixed_enc_frame(
     let gain:i32=32767
     if e.s.mode != .Celt {
         gain = fixed_enc_silk_control(mut e, target * sixth / 6, j.limit, size, redundancy, extra)
-        if prefill != 0 {
+        if prefill != 0&&e.application!=.SilkOnly {
             // SILK starts from the last 10 ms, faded in.
             let lead = (kept - rate / 250 - quarter) * chans
             fixed_enc_gain_fade_res(mut e.s.delay[lead..lead+quarter*chans],0,32767,chans,rate,e.res24)
@@ -611,7 +615,7 @@ priv fn fixed_enc_frame(
             e.s.range = 0
             return 0
         }
-        if e.control.can_switch {
+        if e.control.can_switch&&e.application!=.SilkOnly {
             extra = enc_redundancy_bytes(j.limit, e.s.bitrate, frames, e.s.stream_channels)
             redundancy = extra != 0
             celt_to_silk = false

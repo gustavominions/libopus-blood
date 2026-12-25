@@ -22,6 +22,7 @@ cp -R "$root/src" "$tmp/blood/"
 cp "$test_dir/fixed_opus_encode.blood.in" "$tmp/blood/main.blood"
 if [ "${QEXT96:-0}" = 1 ]; then sed -i 's/\[8000u64,12000,16000,24000,48000\]/[96000u64]/g' "$tmp/blood/main.blood"; fi
 if [ -n "${RES24:-}" ]; then sed -i 's/ORACLE_RES24:bool=false/ORACLE_RES24:bool=true/' "$tmp/blood/main.blood"; fi
+if [ "${RESTRICTED:-0}" = 1 ]; then sed -i 's/ORACLE_RESTRICTED:bool=false/ORACLE_RESTRICTED:bool=true/' "$tmp/blood/main.blood"; fi
 cd "$tmp/blood"
 blood run --release opus.main > "$tmp/values"
 "$tmp/modes" < "$tmp/values"

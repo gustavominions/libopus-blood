@@ -13,12 +13,15 @@ mkdir "$tmp/native"
 git -C "$opus" archive HEAD | tar -x -C "$tmp/native"
 opus="$tmp/native"
 make -s -C "$opus" -f Makefile.unix -j"${JOBS:-4}" CDEFINES="ENABLE_QEXT ENABLE_OPUS_CUSTOM_API CUSTOM_MODES" libopus.a
-cc -O2 -DOPUS_BUILD -DUSE_ALLOCA -I"$opus/include" -I"$opus/celt" \
+flags=
+if [ "${RESTRICTED:-0}" = 1 ]; then flags=-DRESTRICTED; fi
+cc -O2 $flags -DOPUS_BUILD -DUSE_ALLOCA -I"$opus/include" -I"$opus/celt" \
     -I"$opus/silk" -I"$opus/src" "$test_dir/quality.c" "$opus/libopus.a" -lm -o "$tmp/multi"
 mkdir -p "$tmp/blood"
 cp "$root/package.blood" "$tmp/blood/"
 cp -R "$root/src" "$tmp/blood/"
 cp "$test_dir/quality.blood.in" "$tmp/blood/main.blood"
+if [ "${RESTRICTED:-0}" = 1 ]; then sed -i 's/ORACLE_RESTRICTED:bool=false/ORACLE_RESTRICTED:bool=true/' "$tmp/blood/main.blood"; fi
 cd "$tmp/blood"
 blood run --release opus.main > "$tmp/packets"
 "$tmp/multi" < "$tmp/packets"

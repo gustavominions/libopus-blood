@@ -398,7 +398,7 @@ priv fn multi_encode(mut e: OpusMultiEncoder, pcm16: [i16], pcmf: [f32], pcm24: 
     for i in 0..floats {
         if !pcmf[i].is_finite() { return .None }
     }
-    if e.family == 1 && e.channels > 2 {
+    if e.family == 1 && e.channels > 2&&e.application!=.SilkOnly {
         surround_analysis_mode(mut e.surround,e.encoders[0].celt96,e.channels,e.rate,samples,pcm16,pcmf,pcm24)
         for stream in 0..e.streams {
             let first = if stream < e.coupled { 2*stream } else { stream + e.coupled }

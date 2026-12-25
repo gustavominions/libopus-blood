@@ -1,11 +1,13 @@
 namespace opus
+priv const ORACLE_RESTRICTED:bool=false
 
 @overflow(wrap)
 pub fn main() -> u8 needs { std.sys.Stdio } fails { std.sys.IoError } {
     let id: u64 = 0
     for rate in [16000u64, 48000, 96000] {
         for channels in [1u64, 2] {
-            for app in [OpusApplication.Voip, OpusApplication.Audio, OpusApplication.LowDelay] {
+            for app in [OpusApplication.Voip, OpusApplication.Audio, OpusApplication.LowDelay, OpusApplication.SilkOnly, OpusApplication.CeltOnly] {
+                if (app==.SilkOnly||app==.CeltOnly)!=ORACLE_RESTRICTED {continue}
                 for bitrate in [12000i32, 32000, 64000] {
                     for profile in [0u64, 1, 2, 3] {
                         let vbr = profile != 0
@@ -23,7 +25,7 @@ pub fn main() -> u8 needs { std.sys.Stdio } fails { std.sys.IoError } {
                             let seed: u32 = 0x42a32f5b
                             let history = [0i32; 2]
                             let look = e.lookahead()
-                            let application: u64 = match app { .Voip => 2048, .Audio => 2049, _ => 2051 }
+                            let application: u64 = match app { .Voip => 2048, .Audio => 2049, .SilkOnly=>2052,.CeltOnly=>2053,_ => 2051 }
                             let variable = profile
                             for f in 0..20 {
                                 for i in 0..data.len() {

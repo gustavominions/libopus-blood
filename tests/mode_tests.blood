@@ -1441,3 +1441,28 @@ test "bwe decoder control survives reset without model" {
     let s=BweState.new()
     assert s.features.spectrum[0].r==1.0e-9
 }
+
+test "restricted applications enforce mode and duration" {
+    if OpusEncoder.new(48000,1,.SilkOnly) is .Some(e) {
+        let k=OpusEncScratch.new()
+        let x=[0.0f32;960]
+        let out=[0u8;1276]
+        e.configure(OpusConfig {bitrate:128000,signal:.Music,bandwidth:.Full})
+        assert !e.set_application(.CeltOnly)
+        assert !e.set_application(.SilkOnly)
+        assert e.encode_float(mut k,x[..240],mut out)==.None
+        if e.encode_float(mut k,x,mut out) is .Some(n) {
+            if opus_parse_packet(out[..n]) is .Some(p) {assert p.mode==.Silk} else {assert false}
+        } else {assert false}
+    } else {assert false}
+    if OpusFixedEncoder.new(48000,1,.CeltOnly) is .Some(e) {
+        let k=OpusFixedEncScratch.new()
+        let x=[0i16;120]
+        let out=[0u8;1276]
+        assert e.lookahead()==120
+        assert !e.set_application(.Voip)
+        if e.encode(mut k,x,mut out) is .Some(n) {
+            if opus_parse_packet(out[..n]) is .Some(p) {assert p.mode==.Celt} else {assert false}
+        } else {assert false}
+    } else {assert false}
+}
