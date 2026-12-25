@@ -106,3 +106,29 @@ test "encoder inband fec modes" {
         assert e.inband_fec() == 0
     } else { assert false }
 }
+
+test "multistream mapping families" {
+    assert opus_multistream_layout(0, 1) is .None
+    assert opus_multistream_layout(3, 0) is .None
+    assert opus_multistream_layout(9, 1) is .None
+    assert opus_multistream_layout(2, 2) is .None
+    assert opus_multistream_layout(228, 2) is .None
+    assert opus_multistream_layout(8, 3) is .None
+    if opus_multistream_layout(8, 1) is .Some(layout) {
+        assert layout.streams == 5
+        assert layout.coupled == 3
+        assert layout.mapping[1] == 6
+        assert layout.mapping[7] == 7
+    } else { assert false }
+    if opus_multistream_layout(227, 2) is .Some(layout) {
+        assert layout.streams == 226
+        assert layout.coupled == 1
+        assert layout.mapping[224] == 226
+        assert layout.mapping[225] == 0
+        assert layout.mapping[226] == 1
+    } else { assert false }
+    if opus_multistream_layout(255, 255) is .Some(layout) {
+        assert layout.mapping[254] == 254
+        assert layout.coupled == 0
+    } else { assert false }
+}

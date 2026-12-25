@@ -41,6 +41,7 @@ priv struct EncCoarse {
     budget: i32
     /// How much quieter a band may become in one frame.
     decay: f32
+    lfe: bool = false
 }
 
 /// Writes coarse energies and returns how far the coded values had to move from the best ones.
@@ -68,6 +69,7 @@ priv fn enc_coarse_pass(mut r: OpusRangeEnc, log: [f32; 42], mut s: EncEnergy, p
                 if spare < 24 { qi = fix_min(1, qi) }
                 if spare < 16 { qi = fix_max(-1, qi) }
             }
+            if p.lfe && i >= 2 { qi = fix_min(qi, 0) }
             if left >= 15 {
                 let m = model + 2 * i
                 qi = r.laplace(qi, CELT_E_PROB_MODEL[m].to_u32() << 7, CELT_E_PROB_MODEL[m + 1].to_u32() << 6)
@@ -87,7 +89,7 @@ priv fn enc_coarse_pass(mut r: OpusRangeEnc, log: [f32; 42], mut s: EncEnergy, p
             prev[c] = prev[c] + q - beta * q
         }
     }
-    bad
+    if p.lfe { 0 } else { bad }
 }
 
 /// Codes the energies predicted from the previous frame or on their own, whichever is cheaper.

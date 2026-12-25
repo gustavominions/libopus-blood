@@ -1,0 +1,57 @@
+namespace opus
+
+@overflow(wrap)
+pub fn main() -> u8 needs { std.sys.Stdio } fails { std.sys.IoError } {
+    for family in [0u64,1,2,3,255] {
+        for channels in 1..256u64 {
+            let valid: u64 = if opus_multistream_layout(channels,family) is .Some(_) { 1 } else { 0 }
+            std.sys.Stdio.write_out(std.bytes.of_str("$family $channels $valid\n"))?
+        }
+    }
+    let id: u64 = 0
+    for rate in [8000u64,16000,48000] {
+        for family in [0u64,1,2,255] {
+            for channels in [1u64,2,3,4,5,6,7,8,9,11,16] {
+                if opus_multistream_layout(channels,family) is .Some(layout) {
+                    for vbr in [true,false] {
+                        id += 1
+                        let frame = rate / 50
+                        let bitrate = channels.to_i32()*24000
+                        if OpusMultiEncoder.new_surround(rate,channels,family,.Audio) is .Some(e) {
+                            if !e.configure_checked(OpusConfig { bitrate, vbr, complexity: 3, signal: .Voice }) { return 1 }
+                            let m = std.bytes.Bytes.with_capacity(channels*2)
+                            for byte in layout.mapping { m.push_hex(byte.to_u64(),2,.Lower) }
+                            let mh = std.text.from_utf8_lossy(m.view_of())
+                            let cbr: u64 = if vbr { 0 } else { 1 }
+                            let streams = e.streams()
+                            let coupled = e.coupled_streams()
+                            std.sys.Stdio.write_out(std.bytes.of_str("$id $rate $channels $family $streams $coupled $cbr $mh\n"))?
+                            multi_alloc_rates(mut e, frame)
+                            for i in 0..streams {
+                                let br = e.encoders[i].config.bitrate
+                                std.sys.Stdio.write_out(std.bytes.of_str("$br "))?
+                            }
+                            std.sys.Stdio.write_out(std.bytes.of_str("\n"))?
+                            let pcm = Vec.filled(frame*channels,0i16)
+                            let seed: u32 = 0x627f023a
+                            for i in 0..pcm.len() {
+                                seed ^= seed<<13
+                                seed ^= seed>>17
+                                seed ^= seed<<5
+                                pcm[i] = (((seed&65535).to_i32()-32768)/4).to_i16()
+                            }
+                            if e.encode(pcm) is .Some(packet) {
+                                let b = std.bytes.Bytes.with_capacity(packet.len()*2)
+                                for byte in packet { b.push_hex(byte.to_u64(),2,.Lower) }
+                                let hex = std.text.from_utf8_lossy(b.view_of())
+                                let rng = e.final_range()
+                                std.sys.Stdio.write_out(std.bytes.of_str("$rng $hex\n"))?
+                            } else { return 2 }
+                        } else { return 3 }
+                    }
+                }
+            }
+        }
+    }
+    0
+}

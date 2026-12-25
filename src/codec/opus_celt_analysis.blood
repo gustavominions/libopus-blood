@@ -330,6 +330,7 @@ priv fn enc_boosts(
     constrained: bool,
     bytes: i32,
     info: OpusInfo,
+    lfe: bool,
 ) -> EncBoosts {
     let out = EncBoosts {}
     let floor = [0.0f32; 21]
@@ -354,7 +355,7 @@ priv fn enc_boosts(
         let smr = sig[i] - std.f32.max(std.f32.max(0.0, out.depth - 12.0), mask[i])
         out.spread_weight[i] = 32 >> fix_min(5, fix_max(0, -(0.5 + smr).floor().to_i32()))
     }
-    if bytes < 30 + 5 * lm.to_i32() {
+    if lfe || bytes < 30 + 5 * lm.to_i32() {
         for i in start..end { out.importance[i] = 13 }
         return out
     }

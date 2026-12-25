@@ -19,6 +19,7 @@ pub struct CeltEncoder {
     loss: i32 = 0
     lsb: i32 = 16
     no_inversion: bool = false
+    lfe: bool = false
     /// 0: every frame on its own, 1: no prefilter, 2: everything.
     prediction: i32 = 2
     s: CeltEncState = CeltEncState {}
@@ -265,7 +266,7 @@ priv fn enc_vbr_target(
     }
     target += boost - (19 << lm.to_i32())
     target += ((estimate - 0.044) * target.to_f32()).to_i32()
-    if info.valid {
+    if info.valid && !s.lfe {
         let tonal = std.f32.max(0.0, info.tonality - 0.15) - 0.12
         let more = target + ((bins << 3).to_f32() * 1.2 * tonal).to_i32()
         if pitch_change { more += ((bins << 3).to_f32() * 0.8).to_i32() }
@@ -367,7 +368,7 @@ pub fn CeltEncoder.frame(
     }
 
     let old = s.s.comb
-    let on = avail > 12 * ch && !hybrid && !silence && s.prediction == 2 && s.complexity >= 5
+    let on = (avail > 12 * ch || (s.lfe && avail > 3)) && !hybrid && !silence && (!s.lfe || tell + 16 <= total) && s.prediction == 2 && s.complexity >= 5
     let (comb, code) = enc_prefilter(mut s, mut k, n, on, avail)
     let ratio = comb.period.to_f64()
     let pitch_change = (comb.gain > 0.4 || old.gain > 0.4)
@@ -386,7 +387,7 @@ pub fn CeltEncoder.frame(
     }
 
     let attack = EncTransient {}
-    if s.complexity >= 1 {
+    if s.complexity >= 1 && !s.lfe {
         attack = enc_transient(k.x, n + 120, s.chans, hybrid && effective < 15 && !s.s.silk_voiced, mut k.t)
     }
     let short = lm > 0 && r.tell() + 3 <= total && attack.on
@@ -404,6 +405,13 @@ pub fn CeltEncoder.frame(
     let log = [0.0f32; 42]
     enc_band_energies(k.freq, mut k.shape.energy, mut log, end, chans, lm, n)
 
+    if s.lfe {
+        for i in 2..end {
+            k.shape.energy[i] = std.f32.max(1.0e-15, std.f32.min(k.shape.energy[i], 0.0001*k.shape.energy[0]))
+            log[i] = celt_log2(k.shape.energy[i]) - CELT_EMEANS[i]
+        }
+    }
+
     // Loudness against its running average moves bits between frames.
     let follow: f32 = -10.0
     let mean: f32 = 0.0
@@ -415,11 +423,11 @@ pub fn CeltEncoder.frame(
     }
     mean /= (end - start).to_f32()
     let temporal = std.f32.min(3.0, std.f32.max(-1.5, mean - s.s.average))
-    s.s.average += 0.02 * temporal
+    if s.lfe { temporal = 0.0 } else { s.s.average += 0.02 * temporal }
     if !second { log2 = log }
 
     if lm > 0 && r.tell() + 3 <= total && !short && s.complexity >= 5 && !hybrid
-        && enc_energy_jump(log, s.s.energy.old, start, end, chans) {
+        && !s.lfe && enc_energy_jump(log, s.s.energy.old, start, end, chans) {
         short = true
         enc_spectrum(s, mut k, true, chans, lm, n)
         enc_band_energies(k.freq, mut k.shape.energy, mut log, end, chans, lm, n)
@@ -436,10 +444,10 @@ pub fn CeltEncoder.frame(
             celt_scale(mut k.shape.w[c * CELT_RIGHT + a..c * CELT_RIGHT + b], 1.0 / (1.0e-27 + k.shape.energy[i + c * CELT_BANDS]))
         }
     }
-    let boosts = enc_boosts(log, log2, s.s.energy.old, start, end, chans, lm, s.lsb, short, s.vbr, s.constrained, effective, s.s.info)
+    let boosts = enc_boosts(log, log2, s.s.energy.old, start, end, chans, lm, s.lsb, short, s.vbr, s.constrained, effective, s.s.info, s.lfe)
     let tf = [0i32; 21]
     let select = false
-    if effective >= 15 * ch && !hybrid && s.complexity >= 2 {
+    if effective >= 15 * ch && !hybrid && s.complexity >= 2 && !s.lfe {
         let price = fix_max(80, 20480 / effective + 2)
         let from = attack.channel * CELT_RIGHT
         select = enc_resolution(k.shape.w[from..from + 960], end, short, price, lm, estimate, boosts.importance, mut tf, mut k.t, mut k.t1)
@@ -457,7 +465,7 @@ pub fn CeltEncoder.frame(
             if (log[at] - s.s.energy.old[at]).abs() < 2.0 { log[at] -= 0.25 * s.s.leftover[at] }
         }
     }
-    let coarse = EncCoarse { start, end, chans, lm, budget: total, decay: if end - start > 10 { std.f32.min(16.0, 0.125 * avail.to_f32()) } else { 16.0 } }
+    let coarse = EncCoarse { start, end, chans, lm, budget: total, lfe: s.lfe, decay: if s.lfe { 3.0 } else if end - start > 10 { std.f32.min(16.0, 0.125 * avail.to_f32()) } else { 16.0 } }
     enc_coarse_energy(
         mut r,
         log,
@@ -473,7 +481,10 @@ pub fn CeltEncoder.frame(
     enc_write_tf(mut r, start, end, short, mut tf, lm, select)
 
     if r.tell() + 4 <= total {
-        if hybrid {
+        if s.lfe {
+            s.s.spread.tapset = 0
+            s.s.spread.spread = 2
+        } else if hybrid {
             s.s.spread.spread = if s.complexity == 0 { 0 } else if short { 2 } else { 3 }
         } else if short || s.complexity < 3 || avail < 10 * ch {
             s.s.spread.spread = if s.complexity == 0 { 0 } else { 2 }
@@ -483,6 +494,7 @@ pub fn CeltEncoder.frame(
         r.icdf(s.s.spread.spread, CELT_SPREAD_ICDF, 0, 5)
     }
 
+    if s.lfe { boosts.offsets[0] = fix_min(8, effective / 3) }
     let cap = celt_caps(lm, chans)
     let logp: u32 = 6
     let boosted: i32 = 0
@@ -514,7 +526,7 @@ pub fn CeltEncoder.frame(
     }
     let trim: i32 = 5
     if tell + 48 <= (total << 3) - boosted {
-        if hybrid {
+        if hybrid || s.lfe {
             s.s.saving = 0.0
         } else {
             trim = enc_trim(k.shape.w, log, end, lm, chans, CELT_RIGHT, s.s.info, mut s.s.saving, estimate, s.s.intensity, equiv)
@@ -573,6 +585,7 @@ pub fn CeltEncoder.frame(
         let least: i32 = if equiv < 32000 * ch { 13 } else if equiv < 48000 * ch { 16 } else if equiv < 60000 * ch { 18 } else if equiv < 80000 * ch { 19 } else { 20 }
         width = fix_max(s.s.info.bandwidth, least).to_u64()
     }
+    if s.lfe { width = 1 }
     let a = enc_allocate(mut r, start, end, boosts.offsets, cap, trim, bits, chans, lm, s.s.intensity, dual, s.s.coded, width)
     // `clt_compute_allocation` also stores the limit it coded.
     s.s.intensity = a.intensity

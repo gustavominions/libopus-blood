@@ -77,6 +77,8 @@ pub struct OpusEncoder {
     frame_units: u64 = 0
     lsb_depth: i32 = 24
     prediction_disabled: bool = false
+    force_celt: bool = false
+    lfe: bool = false
     control: SilkEncControl = SilkEncControl {}
     silk: SilkEncoder
     celt: CeltEncoder
@@ -734,6 +736,7 @@ priv fn enc_packet(mut e: OpusEncoder, mut k: OpusEncScratch, n: u64, depth: i32
     enc_choose_bandwidth(mut e, voice, equiv, frames * limit * 8)
     e.control.lbrr = enc_decide_fec(c, e.control.lbrr, e.s.mode, mut e.s.bandwidth, equiv)
     if e.s.mode == .Celt && e.s.bandwidth == 1 { e.s.bandwidth = 2 }
+    if e.lfe { e.s.bandwidth = 0 }
     if e.s.mode == .Silk && e.s.bandwidth > 2 { e.s.mode = .Hybrid }
     if e.s.mode == .Hybrid && e.s.bandwidth <= 2 { e.s.mode = .Silk }
 
@@ -833,7 +836,7 @@ priv fn enc_empty(e: OpusEncoder, frames: i32, limit: i32, mut out: [u8]) -> Opt
 
 @overflow(wrap)
 priv fn enc_choose_mode(e: OpusEncoder, voice: i32, width: f32, equiv: i32, frames: i32, limit: i32, size: i32) -> OpusMode {
-    if e.application == .LowDelay || size < e.rate.to_i32() / 100 { return .Celt }
+    if e.force_celt || e.application == .LowDelay || size < e.rate.to_i32() / 100 { return .Celt }
     let speech = ((1.0 - width) * 64000.0 + width * 44000.0).to_i32()
     let threshold = 10000 + ((voice * voice * (speech - 10000)) >> 14)
     if e.application == .Voip { threshold += 8000 }
@@ -990,6 +993,7 @@ priv fn enc_frame(
     }
     toc = enc_toc(e.s.mode, units, bandwidth, e.s.stream_channels)
     let bands: u64 = match bandwidth { 0 => 13, 1 | 2 => 17, 3 => 19, _ => 21 }
+    e.celt.lfe = e.lfe
     e.celt.complexity = e.config.complexity
     e.celt.loss = e.config.loss
     e.celt.bitrate = CELT_NO_LIMIT

@@ -8,6 +8,8 @@ pub struct OpusMultiEncoder {
     coupled: u64
     sources: Vec<u64>
     bitrate: i32 = 0
+    family: u64 = 255
+    lfe: i32 = -1
     encoders: Vec<OpusEncoder>
     scratch: Vec<OpusEncScratch>
     application: OpusApplication
@@ -22,6 +24,77 @@ pub struct OpusMultiDecoder {
     decoders: Vec<OpusDecoder>
     scratch: Vec<OpusScratch>
 }
+
+pub struct OpusMultiLayout {
+    pub streams: u64
+    pub coupled: u64
+    pub mapping: Vec<u8>
+}
+
+pub fn opus_multistream_layout(channels: u64, family: u64) -> Option<OpusMultiLayout> {
+    if channels == 0 || channels > 255 { return .None }
+    let streams = channels
+    let coupled: u64 = 0
+    let mapping = Vec.new<u8>()
+    match family {
+        0 => {
+            if channels > 2 { return .None }
+            streams = 1
+            coupled = channels - 1
+            for i in 0..channels { mapping.push(i.to_u8()) }
+        }
+        1 => {
+            if channels > 8 { return .None }
+            let counts = [1u64,1,2,2,3,4,4,5]
+            let pairs = [0u64,1,1,2,2,2,3,3]
+            let maps = [
+                [0u8,0,0,0,0,0,0,0],
+                [0u8,1,0,0,0,0,0,0],
+                [0u8,2,1,0,0,0,0,0],
+                [0u8,1,2,3,0,0,0,0],
+                [0u8,4,1,2,3,0,0,0],
+                [0u8,4,1,2,3,5,0,0],
+                [0u8,4,1,2,3,5,6,0],
+                [0u8,6,1,2,3,4,5,7],
+            ]
+            streams = counts[channels - 1]
+            coupled = pairs[channels - 1]
+            for i in 0..channels { mapping.push(maps[channels - 1][i]) }
+        }
+        2 => {
+            if channels > 227 { return .None }
+            let order: u64 = 1
+            while (order + 1)*(order + 1) <= channels { order += 1 }
+            let acn = order * order
+            if channels != acn && channels != acn + 2 { return .None }
+            coupled = (channels - acn) / 2
+            streams = acn + coupled
+            for i in 0..acn { mapping.push((i + 2*coupled).to_u8()) }
+            for i in 0..2*coupled { mapping.push(i.to_u8()) }
+        }
+        255 => {
+            for i in 0..channels { mapping.push(i.to_u8()) }
+        }
+        _ => { return .None }
+    }
+    .Some(OpusMultiLayout { streams, coupled, mapping })
+}
+
+pub fn OpusMultiEncoder.new_surround(rate: u64, channels: u64, family: u64, application: OpusApplication) -> Option<OpusMultiEncoder> {
+    let layout = opus_multistream_layout(channels, family)?
+    let e = OpusMultiEncoder.new(rate, channels, layout.streams, layout.coupled, layout.mapping, application)?
+    e.family = family
+    if family == 1 && channels >= 6 { e.lfe = (e.streams - 1).to_i32() }
+    .Some(e)
+}
+
+pub fn OpusMultiDecoder.new_surround(rate: u64, channels: u64, family: u64) -> Option<OpusMultiDecoder> {
+    let layout = opus_multistream_layout(channels, family)?
+    OpusMultiDecoder.new_rate(rate, channels, layout.streams, layout.coupled, layout.mapping)
+}
+
+pub fn OpusMultiEncoder.streams(e: OpusMultiEncoder) -> u64 { e.streams }
+pub fn OpusMultiEncoder.coupled_streams(e: OpusMultiEncoder) -> u64 { e.coupled }
 
 pub fn OpusMultiEncoder.new(rate: u64, channels: u64, streams: u64, coupled: u64, mapping: [u8], application: OpusApplication) -> Option<OpusMultiEncoder> {
     if channels == 0 || channels > 255 || streams == 0 || streams > 255 || coupled > streams { return .None }
@@ -150,21 +223,48 @@ pub fn OpusMultiEncoder.encode24(mut e: OpusMultiEncoder, pcm: [i32]) -> Option<
 
 @overflow(wrap)
 priv fn multi_alloc_rates(mut e: OpusMultiEncoder, samples: u64) -> i32 {
-    let normal = (e.streams + e.coupled).to_i32()
-    let offset = 40 * fix_max(50, (e.rate / samples).to_i32())
+    let total: i32 = 0
+    if e.family == 2 {
+        let channels = (e.streams + e.coupled).to_i32()
+        let bitrate = match e.bitrate {
+            0 => channels * (e.rate.to_i32() + (60 * e.rate / samples).to_i32()) + e.streams.to_i32() * 15000
+            -1 => channels * 750000
+            _ => e.bitrate
+        }
+        let allocated = fix_max(500, bitrate / e.streams.to_i32())
+        for stream in 0..e.streams {
+            e.encoders[stream].set_bitrate(allocated)
+            e.encoders[stream].force_celt = true
+            total += allocated
+        }
+        return total
+    }
+    let lfe: i32 = if e.lfe >= 0 { 1 } else { 0 }
+    let normal = (e.streams + e.coupled).to_i32() - lfe
+    let frame_rate = fix_max(50, (e.rate / samples).to_i32())
+    let offset = 40 * frame_rate
     let bitrate = match e.bitrate {
-        0 => normal * (offset + e.rate.to_i32() + 10000)
-        -1 => normal * 750000
+        0 => normal * (offset + e.rate.to_i32() + 10000) + 8000 * lfe
+        -1 => normal * 750000 + 128000 * lfe
         _ => e.bitrate
     }
-    let base = fix_limit((bitrate - offset * normal) / normal / 2, 0, 20000)
-    let rate = ((bitrate - base * e.streams.to_i32() - offset * normal).to_i64() * 256 / (normal * 256).to_i64()).to_i32()
-    let total: i32 = 0
+    let lfe_offset = fix_min(bitrate / 20, 3000) + 15 * frame_rate
+    let base = fix_limit((bitrate - offset * normal - lfe_offset * lfe) / normal / 2, 0, 20000)
+    let rate = ((bitrate - base * (e.streams.to_i32()-lfe) - offset * normal - lfe_offset * lfe).to_i64() * 256 / (normal * 256 + lfe * 32).to_i64()).to_i32()
     for stream in 0..e.streams {
         let ch: i32 = if stream < e.coupled { 2 } else { 1 }
-        let allocated = ch * offset + fix_max(0, base + rate * ch)
+        let bass = stream.to_i32() == e.lfe
+        let allocated = fix_max(500, if bass { lfe_offset + (rate >> 3) } else { ch * offset + fix_max(0, base + rate * ch) })
         total += allocated
         e.encoders[stream].set_bitrate(allocated)
+        if e.family == 1 && e.channels > 2 {
+            let equiv = e.bitrate - if samples*50 < e.rate { 60*((e.rate/samples).to_i32()-50)*e.channels.to_i32() } else { 0 }
+            let count = e.channels.to_i32()
+            e.encoders[stream].config.bandwidth = if equiv > 10000*count { .Full } else if equiv > 7000*count { .SuperWide } else if equiv > 5000*count { .Wide } else { .Narrow }
+            if stream < e.coupled { e.encoders[stream].config.channels = 2 }
+            e.encoders[stream].force_celt = bass || stream < e.coupled
+            e.encoders[stream].lfe = bass
+        }
     }
     total
 }
