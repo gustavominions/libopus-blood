@@ -10,10 +10,10 @@ pub fn main() -> u8 needs {std.sys.Stdio} fails {std.sys.IoError} {
             for app in [2051i32,2052,2053] {
                 if ORACLE_SILK!=(app==2052) {continue}
                 for units in [4u64,8,16] {
-                    if ORACLE_SILK&&units!=8 {continue}
+                    if ORACLE_SILK&&units!=8&&!(rate==12000&&units==16) {continue}
                     for bitrate in [12000i32,64000,128000] {
                         for mode in 0..4i32 {
-                            if ORACLE_SILK&&mode%2!=0 {continue}
+                            if ORACLE_SILK&&rate!=12000&&mode%2!=0 {continue}
                             let e=match OpusEncoder.new(rate,ch,match app {2052=>.SilkOnly,2053=>.CeltOnly,_=>.LowDelay}) {.Some(v)=>v,_=>return 2}
                             let k=OpusEncScratch.new()
                             e.configure(OpusConfig {bitrate,complexity:if mode%2!=0 {9} else {0},signal:if mode%3==0 {.Voice} else if mode%3==1 {.Music} else {.Auto},

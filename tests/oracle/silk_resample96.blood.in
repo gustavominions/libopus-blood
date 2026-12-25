@@ -25,7 +25,22 @@ pub fn main() -> u8 needs {std.sys.Stdio,std.sys.Fs} fails {std.sys.IoError} {
             }
         }
     }
+    for t in 0..64u64 {
+        let ms=if t%2==0 {30u64} else {40}
+        let n=12*ms
+        let m=8*ms
+        for j in 0..n {
+            x[j]=(records[at].to_u16()|(records[at+1].to_u16()<<8)).to_i16()
+            at+=2
+        }
+        senc_down2_3(mut y[..m],x[..n])
+        for j in 0..m {
+            let ref=(records[at].to_u16()|(records[at+1].to_u16()<<8)).to_i16()
+            at+=2
+            if y[j]!=ref {return 3}
+        }
+    }
     if at!=records.len() {return 2}
-    std.sys.Stdio.write_out(std.bytes.of_str("256 silk 96k resampler frames match native\n"))?
+    std.sys.Stdio.write_out(std.bytes.of_str("256 silk 96k and 64 pitch resampler frames match native\n"))?
     0
 }

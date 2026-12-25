@@ -35,9 +35,8 @@ priv fn senc_down2_3(mut out: [i16], input: [i16]) {
         let z = y << 2
         s0 = fix_mlawb(s1, z, t[0].to_i32())
         s1 = fix_mulwb(z, t[1].to_i32())
-        // After sample 3m + 1 the group starting four samples back is complete.
-        if i % 3 == 2 {
-            // Four samples of history precede sample 0, so the group covers samples i - 6 to i - 2.
+        // The next group starts with four samples of history.
+        if i % 3 == 1 {
             let a = fix_mulwb(buf[0], t[2].to_i32())
             a = fix_mlawb(a, buf[1], t[3].to_i32())
             a = fix_mlawb(a, buf[2], t[5].to_i32())
@@ -98,7 +97,7 @@ priv fn senc_pitch_search(
         if fs == 16 { senc_down2(mut s8[..n8], own[..2 * n8]) } else { senc_down2_3(mut s8[..n8], own[..ms * 12]) }
     }
     senc_down2(mut s4[..n4], s8[..n8])
-    for i in 0..n8 { k.f8[i] = s8[i].to_f32() }
+    for i in 0..n8 { k.f8[i] = if fs==8 {frame[i]} else {s8[i].to_f32()} }
     k.f4[0] = s4[0].to_f32()
     for i in 1..n4 { k.f4[i] = fix_sat16(s4[i].to_i32() + s4[i - 1].to_i32()).to_f32() }
 
