@@ -109,6 +109,8 @@ pub fn OpusFixedProjectionEncoder.final_range(e: OpusFixedProjectionEncoder) -> 
 pub fn OpusFixedProjectionEncoder.bitrate(e: OpusFixedProjectionEncoder) -> i32 { e.multistream.bitrate() }
 pub fn OpusFixedProjectionEncoder.set_bitrate(mut e: OpusFixedProjectionEncoder, rate: i32) -> bool { e.multistream.set_bitrate(rate) }
 pub fn OpusFixedProjectionEncoder.configure_checked(mut e: OpusFixedProjectionEncoder, config: OpusConfig) -> bool { e.multistream.configure_checked(config) }
+pub fn OpusFixedProjectionEncoder.set_analysis_enabled(mut e:OpusFixedProjectionEncoder,enabled:bool) {e.multistream.set_analysis_enabled(enabled)}
+pub fn OpusFixedProjectionEncoder.analysis_enabled(e:OpusFixedProjectionEncoder) -> bool {e.multistream.analysis_enabled()}
 pub fn OpusFixedProjectionEncoder.set_qext(mut e:OpusFixedProjectionEncoder,enabled:bool) -> bool {e.multistream.set_qext(enabled)}
 pub fn OpusFixedProjectionEncoder.qext(e:OpusFixedProjectionEncoder) -> bool {e.multistream.qext()}
 pub fn OpusFixedProjectionEncoder.reset(mut e: OpusFixedProjectionEncoder) { e.multistream.reset() }

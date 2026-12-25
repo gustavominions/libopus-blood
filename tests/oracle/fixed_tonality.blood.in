@@ -1,0 +1,35 @@
+namespace opus
+
+@overflow(wrap)
+pub fn main() -> u8 needs {std.sys.Stdio} fails {std.sys.IoError} {
+    let fft=match celt_fixed_fft_new(480,480,true) {.Some(v)=>v,_=>return 1}
+    for rate in [16000u64,24000,48000] {
+        for ch in [1u64,2] {
+            for depth in [8i32,16,24] {
+                for units in [1u64,2,4,8,16,24,32,40,48] {
+                    let s=FixedInfoState {}
+                    let k=FixedInfoScratch {}
+                    let seed:u32=1
+                    let n=rate*units/400
+                    let pcm=[0i32;11520]
+                    for frame in 0..16u64 {
+                        for i in 0..n*ch {
+                            seed=celt_rand(seed)
+                            let v=((seed>>8).to_i32()-8388608)
+                            if frame>=8&&frame<12 {v>>=12}
+                            else if frame>=12 {v=0}
+                            pcm[i]=v<<4
+                        }
+                        fixed_info_run(mut s,mut k,fft,pcm[..n*ch],ch,rate,depth)
+                        let info=info_get(mut s.info,n,rate)
+                        let valid:i32=if info.valid {1} else {0}
+                        let hash:u64=14695981039346656037
+                        for v in info.leak {hash=(hash^v.to_u64())*1099511628211}
+                        std.sys.Stdio.write_out(std.bytes.of_str("$rate $ch $depth $units $frame $valid ${info.bandwidth} ${info.tonality} ${info.slope} ${info.noisiness} ${info.activity} ${info.music} ${info.music_min} ${info.music_max} ${info.speech} ${info.pitch_ratio} $hash\n"))?
+                    }
+                }
+            }
+        }
+    }
+    0
+}

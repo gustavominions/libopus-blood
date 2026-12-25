@@ -235,6 +235,12 @@ pub fn OpusFixedMultiEncoder.configure_checked(mut e: OpusFixedMultiEncoder, con
     true
 }
 
+pub fn OpusFixedMultiEncoder.set_analysis_enabled(mut e:OpusFixedMultiEncoder,enabled:bool) {
+    for i in 0..e.streams {e.encoders[i].set_analysis_enabled(enabled)}
+}
+
+pub fn OpusFixedMultiEncoder.analysis_enabled(e:OpusFixedMultiEncoder) -> bool {e.encoders[0].analysis_enabled()}
+
 pub fn OpusFixedMultiEncoder.set_qext(mut e:OpusFixedMultiEncoder,enabled:bool) -> bool {
     for i in 0..e.streams {if !e.encoders[i].set_qext(enabled) {return false}}
     true
@@ -404,6 +410,7 @@ priv fn fixed_multi_encode_input(mut e:OpusFixedMultiEncoder,pcm:[i16],res:[i32]
     for stream in 0..e.streams {
         let coded: u64 = if stream < e.coupled { 2 } else { 1 }
         let first = if stream < e.coupled { 2 * stream } else { stream + e.coupled }
+        let analyse=fixed_enc_analysis_active(e.encoders[stream])
         for channel in 0..coded {
             let source = e.sources[first + channel]
             for i in 0..samples {
@@ -431,6 +438,23 @@ priv fn fixed_multi_encode_input(mut e:OpusFixedMultiEncoder,pcm:[i16],res:[i32]
                     v=if e.res24 {sum<<1} else {fix_sat16((sum+64)>>7).to_i32()}
                 } else {v=pcm[at].to_i32()<<if e.res24 {8} else {0}}
                 e.scratch[stream].input[i*coded+channel]=v
+            }
+        }
+        if analyse {
+            e.scratch[stream].analysis_input.clear()
+            let count=std.num.min(length/e.channels,95*e.rate/50)
+            for i in 0..count {
+                for channel in 0..coded {
+                    let at=i*e.channels+e.sources[first+channel]
+                    let signal=if !fp.is_empty() {
+                            if !fp[at].is_finite() {return .None}
+                            fixed_info_float_signal(fp[at])
+                        } else if res.is_empty() {pcm[at].to_i32()<<12}
+                        else if dimension==0 {fix_limit(res[at],-16777216,16777216)<<4}
+                        // native projection24 analyzes the input through the int16 downmix.
+                        else {(res[at/2]>>(16*(at%2).to_i32())).to_i16().to_i32()<<12}
+                    e.scratch[stream].analysis_input.push(signal)
+                }
             }
         }
         let remaining = e.streams - stream - 1

@@ -15,6 +15,8 @@ pub struct OpusFixedEncoder {
     lfe: bool = false
     res24:bool=false
     qext:bool=false
+    analysis_enabled:bool=false
+    analysis:FixedInfoState=FixedInfoState {}
     control: SilkEncControl = SilkEncControl {}
     silk: SilkEncoder
     celt: CeltFixedEncoder
@@ -40,6 +42,8 @@ priv struct OpusFixedEncState {
     delay:[i32;1920]=[0;1920]
     more: bool = false
     idle: i32 = 0
+    voice:i32=-1
+    detected:i32=-1
     peak_energy:i32=0
     bitrate: i32 = 0
     range: u32 = 0
@@ -63,6 +67,8 @@ pub struct OpusFixedEncScratch {
     input16:[i16;23040]=[0;23040]
     tmp16:[i16;11520]=[0;11520]
     depth:i32=16
+    analysis_input:Vec<i32>=Vec.new<i32>()
+    analysis:FixedInfoScratch=FixedInfoScratch {}
     range: OpusRangeEnc = OpusRangeEnc.new(1275)
     redundant: OpusRangeEnc = OpusRangeEnc.new(257)
     frames: [u8; 7680] = [0; 7680]
@@ -220,7 +226,23 @@ pub fn OpusFixedEncoder.in_dtx(e: OpusFixedEncoder) -> bool {
     e.s.idle >= 400
 }
 
+pub fn OpusFixedEncoder.set_analysis_enabled(mut e:OpusFixedEncoder,enabled:bool) {
+    if e.analysis_enabled!=enabled {
+        e.analysis=FixedInfoState {}
+        e.s.voice=-1
+        e.s.detected=-1
+    }
+    e.analysis_enabled=enabled
+}
+
+pub fn OpusFixedEncoder.analysis_enabled(e:OpusFixedEncoder) -> bool {e.analysis_enabled}
+
+priv fn fixed_enc_analysis_active(e:OpusFixedEncoder) -> bool {
+    e.analysis_enabled&&e.config.complexity>=10&&e.rate>=16000&&e.rate<=48000&&e.application!=.SilkOnly
+}
+
 pub fn OpusFixedEncoder.reset(mut e: OpusFixedEncoder) {
+    e.analysis=FixedInfoState {}
     e.s = OpusFixedEncState { stream_channels: e.channels }
     e.silk=SilkEncoder {fixed:true}
     e.control = SilkEncControl {}
@@ -235,6 +257,10 @@ pub fn OpusFixedEncoder.encode(mut e: OpusFixedEncoder, mut k: OpusFixedEncScrat
     let n = fixed_enc_frame_size(e, pcm.len(), out.len())?
     k.depth=16
     for i in 0..n*e.channels {k.input[i]=pcm[i].to_i32()<<if e.res24 {8} else {0}}
+    if fixed_enc_analysis_active(e) {
+        k.analysis_input.clear()
+        for i in 0..std.num.min(pcm.len(),95*e.rate/50*e.channels) {k.analysis_input.push(pcm[i].to_i32()<<12)}
+    }
     fixed_enc_packet(mut e, mut k, n, mut out)
 }
 
@@ -244,6 +270,10 @@ pub fn OpusFixedEncoder.encode24(mut e:OpusFixedEncoder,mut k:OpusFixedEncScratc
     k.depth=if e.res24 {24} else {16}
     for i in 0..n*e.channels {
         k.input[i]=if e.res24 {fix_limit(pcm[i],-16777216,16777216)} else {opus_fixed_res16(fix_limit(pcm[i],-16777216,16777216),true).to_i32()}
+    }
+    if fixed_enc_analysis_active(e) {
+        k.analysis_input.clear()
+        for i in 0..std.num.min(pcm.len(),95*e.rate/50*e.channels) {k.analysis_input.push(fix_limit(pcm[i],-16777216,16777216)<<4)}
     }
     fixed_enc_packet(mut e,mut k,n,mut out)
 }
@@ -259,6 +289,13 @@ pub fn OpusFixedEncoder.encode_float(mut e:OpusFixedEncoder,mut k:OpusFixedEncSc
         let f=x.floor()
         let t=x-f
         k.input[i]=(if t>0.5||(t==0.5&&(f.to_i32()&1)!=0) {f+1.0} else {f}).to_i32()
+    }
+    if fixed_enc_analysis_active(e) {
+        k.analysis_input.clear()
+        for i in 0..std.num.min(pcm.len(),95*e.rate/50*e.channels) {
+            if !pcm[i].is_finite() {return .None}
+            k.analysis_input.push(fixed_info_float_signal(pcm[i]))
+        }
     }
     fixed_enc_packet(mut e,mut k,n,mut out)
 }
@@ -300,7 +337,24 @@ priv fn fixed_enc_packet(mut e: OpusFixedEncoder, mut k: OpusFixedEncScratch, n:
     e.celt.lsb=fix_min(k.depth,e.lsb_depth)
     for i in 0..n*chans {k.input16[i]=opus_fixed_res16(k.input[i],e.res24)}
     let silent=fixed_enc_silent(k.input[..n*chans])
-    if !silent {e.s.peak_energy=fix_max(celt_fix_mul16(32735,e.s.peak_energy),fixed_enc_energy(k.input16[..n*chans]))}
+    let read_pos=e.analysis.info.read_pos
+    let read_part=e.analysis.info.read_part
+    let analysed=fixed_enc_analysis_active(e)
+    let info=OpusInfo {}
+    if analysed {
+        fixed_info_run_lookahead(mut e.analysis,mut k.analysis,e.mdct.fft[3],k.analysis_input,chans,e.rate,e.celt.lsb,n)
+        info=info_get(mut e.analysis.info,n,e.rate)
+    } else if e.analysis.info.started {e.analysis=FixedInfoState {}}
+    if !silent||!e.analysis_enabled {e.s.voice=-1}
+    e.s.detected=-1
+    if info.valid {
+        if c.signal==.Auto {
+            let p=match e.s.prev_mode {.None=>info.music,.Celt=>info.music_max,_=>info.music_min}
+            e.s.voice=(0.5+100.0*(1.0-p)).floor().to_i32()
+        }
+        e.s.detected=if info.bandwidth<=12 {0} else if info.bandwidth<=14 {1} else if info.bandwidth<=16 {2} else if info.bandwidth<=18 {3} else {4}
+    }
+    if !silent&&(!info.valid||info.speech>0.1) {e.s.peak_energy=fix_max(celt_fix_mul16(32735,e.s.peak_energy),fixed_enc_energy(k.input16[..n*chans]))}
     let width:i32=if chans==2 && c.channels!=1 {fixed_enc_width(mut e.s.width,k.input16[..2*n],frames)} else {0}
 
     e.s.bitrate = match c.bitrate {
@@ -323,7 +377,10 @@ priv fn fixed_enc_packet(mut e: OpusFixedEncoder, mut k: OpusFixedEncScratch, n:
     let voice = match c.signal {
         .Voice => 127
         .Music => 0
-        .Auto => if e.application == .Voip {115} else {48}
+        .Auto => if e.s.voice>=0 {
+            let v=(e.s.voice*327)>>8
+            if e.application==.Audio {fix_min(v,115)} else {v}
+        } else if e.application == .Voip {115} else {48}
     }
     if c.channels != 0 && chans == 2 {
         e.s.stream_channels = c.channels
@@ -334,7 +391,7 @@ priv fn fixed_enc_packet(mut e: OpusFixedEncoder, mut k: OpusFixedEncScratch, n:
         e.s.stream_channels = 1
     }
     equiv = enc_equiv_rate(e.s.bitrate, e.s.stream_channels, frames, c, .None)
-    e.control.dtx = c.dtx && !silent
+    e.control.dtx = c.dtx && !(info.valid||silent)
 
     e.s.mode = fixed_enc_choose_mode(e, voice, width, equiv, frames, limit, size)
     let redundancy = false
@@ -381,7 +438,7 @@ priv fn fixed_enc_packet(mut e: OpusFixedEncoder, mut k: OpusFixedEncScratch, n:
     let fiftieth = rate / 50
     if !((size > fiftieth && e.s.mode != .Silk) || size > 3 * fiftieth) {
         let toc: u8 = 0
-        let used = fixed_enc_frame(mut e, mut k, 0, n, job, mut toc, 0)
+        let used = fixed_enc_frame(mut e, mut k, 0, n, job, info, mut toc, 0)
         k.sizes[0]=used
         if used!=0&&k.celt.qext_len!=0 {fixed_enc_save_qext(mut k,0)}
         if used==0 {
@@ -398,6 +455,7 @@ priv fn fixed_enc_packet(mut e: OpusFixedEncoder, mut k: OpusFixedEncScratch, n:
         if size == 6 * fiftieth { part = 3 * fiftieth }
     }
     let count = size / part
+    if analysed {e.analysis.info.read_pos=read_pos;e.analysis.info.read_part=read_part}
     let header: i32 = if count == 2 { 3 } else { 2 + (count - 1) * 2 }
     let room = limit
     let sum=count+room-header-if e.qext {count} else {0}
@@ -425,7 +483,8 @@ priv fn fixed_enc_packet(mut e: OpusFixedEncoder, mut k: OpusFixedEncScratch, n:
         if e.qext {j.limit=fix_min(j.limit,if e.s.mode==.Celt {3826} else {1276})}
         let from = i.to_u64() * part.to_u64() * chans
         j.silent = fixed_enc_silent(k.input[from..from + part.to_u64() * chans])
-        let used = fixed_enc_frame(mut e, mut k, i.to_u64() * part.to_u64() * chans, part.to_u64(), j, mut toc, at)
+        if analysed {info=info_get(mut e.analysis.info,part.to_u64(),e.rate)}
+        let used = fixed_enc_frame(mut e, mut k, i.to_u64() * part.to_u64() * chans, part.to_u64(), j, info, mut toc, at)
         k.sizes[i.to_u64()]=used
         if used!=0&&k.celt.qext_len!=0 {fixed_enc_save_qext(mut k,i.to_u64())}
         if used==0 { quiet += 1 }
@@ -522,6 +581,12 @@ priv fn fixed_enc_choose_bandwidth(mut e: OpusFixedEncoder, voice: i32, equiv: i
     let b = enc_bandwidth(c.bandwidth, fix_min(e.s.bandwidth, enc_bandwidth(c.max_bandwidth, 4)))
     if e.s.mode != .Celt && most < 15000 { b = fix_min(b, 2) }
     b = fix_min(b, match e.rate { 8000 => 0, 12000 => 1, 16000 => 2, 24000 => 3, _ => 4 })
+    if e.s.detected>=0&&c.bandwidth==.Auto {
+        let ch=e.s.stream_channels.to_i32()
+        let celt=e.s.mode==.Celt
+        let least=if equiv<=18000*ch&&celt {0} else if equiv<=24000*ch&&celt {1} else if equiv<=30000*ch {2} else if equiv<=44000*ch {3} else {4}
+        b=fix_min(b,fix_max(e.s.detected,least))
+    }
     e.s.bandwidth = b
 }
 
@@ -548,6 +613,7 @@ priv fn fixed_enc_frame(
     from: u64,
     n: u64,
     j: OpusEncJob,
+    info:OpusInfo,
     mut toc: u8,
     to: u64,
 ) -> u64 {
@@ -567,6 +633,9 @@ priv fn fixed_enc_frame(
 
     let active: i32 = -1
     if j.silent {active=0}
+    else if info.valid {
+        active=if info.speech>=0.1||e.s.peak_energy.to_f32()<316.23*fixed_enc_energy(k.input16[from..from+n*chans]).to_f32() {1} else {0}
+    }
     else if e.s.mode==.Celt {active=if e.s.peak_energy.to_i64()<316*(fixed_enc_energy(k.input16[from..from+n*chans])>>1).to_i64() {1} else {0}}
     let redundancy = j.redundancy
     let celt_to_silk = j.celt_to_silk
@@ -638,6 +707,7 @@ priv fn fixed_enc_frame(
     }
     toc = enc_toc(e.s.mode, units, bandwidth, e.s.stream_channels)
     let bands: u64 = match bandwidth { 0 => 13, 1 | 2 => 17, 3 => 19, _ => 21 }
+    e.celt.s.info=info
     e.celt.lfe = e.lfe
     e.celt.complexity = e.config.complexity
     e.celt.loss = e.config.loss

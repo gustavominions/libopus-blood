@@ -1,0 +1,39 @@
+namespace opus
+
+test "fixed tonality frontend measures q27 signal" {
+    if celt_fixed_fft_new(480,480,true) is .Some(f) {
+        let s=FixedInfoState {}
+        let k=FixedInfoScratch {}
+        let x=[0i32;960]
+        for i in 0..960u64 {x[i]=if i%64<32 {4194304} else {-4194304}}
+        fixed_info_run(mut s,mut k,f,x,1,48000,16)
+        assert s.info.count==1
+        assert s.info.ring[0].valid
+    } else {assert false}
+}
+
+test "fixed encoder analysis is opt in and resettable" {
+    if OpusFixedEncoder.new(48000,1,.Audio) is .Some(e) {
+        let k=OpusFixedEncScratch.new()
+        let pcm=[0i16;960]
+        let packet=[0u8;1276]
+        for i in 0..pcm.len() {pcm[i]=((i*137)%4096).to_i16()-2048}
+        assert !e.analysis_enabled()
+        e.configure(OpusConfig {bitrate:64000,complexity:10})
+        assert e.encode(mut k,pcm,mut packet)!=.None
+        assert !e.analysis.info.started
+        e.set_analysis_enabled(true)
+        assert e.analysis_enabled()
+        assert e.encode(mut k,pcm,mut packet)!=.None
+        assert e.analysis.info.started
+        assert e.analysis.info.count==1
+        e.reset()
+        assert e.analysis_enabled()
+        assert !e.analysis.info.started
+        e.configure(OpusConfig {bitrate:64000,complexity:9})
+        assert e.encode(mut k,pcm,mut packet)!=.None
+        assert !e.analysis.info.started
+        e.set_analysis_enabled(false)
+        assert !e.analysis_enabled()
+    } else {assert false}
+}

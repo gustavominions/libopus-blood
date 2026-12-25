@@ -29,6 +29,12 @@ priv fn celt_fixed_boosts(mode:CeltMode,log:[i32],log2:[i32],old:[i32],start:u64
 @overflow(wrap)
 priv fn celt_fixed_boosts_mode(mode:CeltMode,log:[i32],log2:[i32],old:[i32],start:u64,end:u64,chans:u64,lm:u64,lsb:i32,transient:bool,
     vbr:bool,constrained:bool,bytes:i32,lfe:bool,surround:[i32],tone:CeltFixedTone,qext:bool) -> CeltFixedBoosts {
+    celt_fixed_boosts_info(mode,log,log2,old,start,end,chans,lm,lsb,transient,vbr,constrained,bytes,lfe,surround,tone,qext,OpusInfo {})
+}
+
+@overflow(wrap)
+priv fn celt_fixed_boosts_info(mode:CeltMode,log:[i32],log2:[i32],old:[i32],start:u64,end:u64,chans:u64,lm:u64,lsb:i32,transient:bool,
+    vbr:bool,constrained:bool,bytes:i32,lfe:bool,surround:[i32],tone:CeltFixedTone,qext:bool,info:OpusInfo) -> CeltFixedBoosts {
     let stride=mode.logn.len()
     let out=CeltFixedBoosts {}
     let floor=[0i32;25]
@@ -101,6 +107,7 @@ priv fn celt_fixed_boosts_mode(mode:CeltMode,log:[i32],log2:[i32],old:[i32],star
         }
         if bin>=mode.bands[end].to_i32() {follow[end-1]+=2*CELT_FIX_UNIT;follow[end-2]+=CELT_FIX_UNIT}
     }
+    if info.valid {for j in start..std.num.min(19,end) {follow[j]+=(CELT_FIX_UNIT>>6)*info.leak[j].to_i32()}}
     if bytes>320 {follow[0]+=fix_min(3*(CELT_FIX_UNIT>>1),16777*(bytes-320))}
     for j in start..end {
         let width=(chans.to_i32()*(mode.bands[j+1]-mode.bands[j]).to_i32())<<lm.to_i32()
@@ -123,6 +130,11 @@ priv fn celt_fixed_boosts_mode(mode:CeltMode,log:[i32],log2:[i32],old:[i32],star
 
 @overflow(wrap)
 priv fn celt_fixed_trim(mode:CeltMode,x:[i32],log:[i32],end:u64,lm:u64,chans:u64,mut saving:i32,estimate:i32,intensity:u64,rate:i32,surround_trim:i32) -> i32 {
+    celt_fixed_trim_info(mode,x,log,end,lm,chans,mut saving,estimate,intensity,rate,surround_trim,OpusInfo {})
+}
+
+@overflow(wrap)
+priv fn celt_fixed_trim_info(mode:CeltMode,x:[i32],log:[i32],end:u64,lm:u64,chans:u64,mut saving:i32,estimate:i32,intensity:u64,rate:i32,surround_trim:i32,info:OpusInfo) -> i32 {
     let n=mode.short<<lm
     let trim:i32=1280
     if rate<64000 {trim=1024}
@@ -157,17 +169,25 @@ priv fn celt_fixed_trim(mode:CeltMode,x:[i32],log:[i32],end:u64,lm:u64,chans:u64
     trim-=fix_max(-512,fix_min(512,((diff+(1<<19))>>11)/6))
     trim-=surround_trim>>16
     trim-=2*(estimate>>6)
+    if info.valid {trim-=fix_limit((512.0*(info.slope+0.05)).to_i32(),-512,512)}
     fix_max(0,fix_min(10,celt_fix_pshr(trim.to_i16().to_i32(),8)))
 }
 
 @overflow(wrap)
 priv fn celt_fixed_vbr_target(mode:CeltMode,base:i32,lm:u64,rate:i32,last:u64,chans:u64,intensity:u64,constrained:bool,saving0:i32,boost:i32,
     estimate:i32,depth:i32,lfe:bool,has_mask:bool,masking:i32,temporal:i32,qext:bool) -> i32 {
+    celt_fixed_vbr_target_info(mode,base,lm,rate,last,chans,intensity,constrained,saving0,boost,estimate,depth,lfe,has_mask,masking,temporal,qext,OpusInfo {},false)
+}
+
+@overflow(wrap)
+priv fn celt_fixed_vbr_target_info(mode:CeltMode,base:i32,lm:u64,rate:i32,last:u64,chans:u64,intensity:u64,constrained:bool,saving0:i32,boost:i32,
+    estimate:i32,depth:i32,lfe:bool,has_mask:bool,masking:i32,temporal:i32,qext:bool,info:OpusInfo,pitch_change:bool) -> i32 {
     let bands=if last!=0 {last} else {mode.logn.len()}
     let bins=mode.bands[bands].to_i32()<<lm.to_i32()
     let stereo=std.num.min(intensity,bands)
     if chans==2 {bins+=mode.bands[stereo].to_i32()<<lm.to_i32()}
     let target=base
+    if info.valid&&info.activity<0.4 {target-=((bins<<3).to_f32()*(0.4-info.activity)).to_i32()}
     if chans==2 {
         let dof=(mode.bands[stereo].to_i32()<<lm.to_i32())-stereo.to_i32()
         let frac=26214*dof/bins
@@ -176,6 +196,11 @@ priv fn celt_fixed_vbr_target(mode:CeltMode,base:i32,lm:u64,rate:i32,last:u64,ch
     }
     target+=boost-(19<<lm.to_i32())
     target+=celt_fix_mul16(estimate-721,target)<<1
+    if info.valid&&!lfe {
+        let tonal=std.f32.max(0.0,info.tonality-0.15)-0.12
+        target+=((bins<<3).to_f32()*1.2*tonal).to_i32()
+        if pitch_change {target+=((bins<<3).to_f32()*0.8).to_i32()}
+    }
     if has_mask && !lfe {target=fix_max(target/4,target+(fix_mulbb(masking>>14,bins<<3)>>10))}
     let low=celt_fix_mul16(chans.to_i32()*((if qext {mode.short.to_i32()} else {mode.bands[mode.logn.len()-2].to_i32()})<<lm.to_i32())<<3,depth)>>9
     target=fix_min(target,fix_max(low,target>>2))

@@ -3,6 +3,7 @@
 namespace opus
 
 priv struct CeltFixedEncState {
+    info:OpusInfo=OpusInfo {}
     preemph:[i32;2]=[0;2]
     pf:CeltFixedPrefilter=CeltFixedPrefilter {}
     energy:CeltFixedEnergy=CeltFixedEnergy {delayed:1}
@@ -160,7 +161,10 @@ priv fn celt_fixed_encode_input(mut e:CeltFixedEncoder,mode:CeltMode,m:CeltFixed
     tone.strength=fix_min(tone.strength,536870912-(tr.estimate<<15))
     let enabled=((e.lfe && avail>3)||avail>12*ch)&&!hybrid&&!silence&&tell+16<=total&&e.prediction>1
     let tap=e.s.spread.tapset.to_u64()
-    let code=celt_fixed_prefilter(mode,m,mut e.s.pf,mut k.pf,mut k.input,n,cc,tap,enabled,e.complexity,e.loss,tr.estimate,avail,tone)
+    let old=e.s.pf.comb
+    let code=celt_fixed_prefilter_info(mode,m,mut e.s.pf,mut k.pf,mut k.input,n,cc,tap,enabled,e.complexity,e.loss,tr.estimate,avail,tone,e.s.info)
+    let now=e.s.pf.comb
+    let pitch_change=(now.gain>13107||old.gain>13107)&&(!e.s.info.valid||e.s.info.tonality>0.3)&&(now.period.to_f64()>1.26*old.period.to_f64()||now.period.to_f64()<0.79*old.period.to_f64())
     if code==0 {
         if !hybrid && tell+16<=total {r.bit_logp(false,1)}
     } else {
@@ -203,7 +207,7 @@ priv fn celt_fixed_encode_input(mut e:CeltFixedEncoder,mode:CeltMode,m:CeltFixed
     if lm>0 && r.tell()+3<=total {r.bit_logp(tr.on,3)}
     celt_fixed_normalise(mode,k.freq,mut k.norm,amp,effective_end,chans,lm)
     let surround=if !hybrid&&e.has_mask&&!e.lfe {fixed_surround_rate(mode,e.mask,chans,e.s.coded)} else {FixedSurroundRate {}}
-    let b=celt_fixed_boosts_mode(mode,log,log2,e.s.energy.old,start,end,chans,lm,e.lsb,tr.on,e.vbr,e.constrained,effective,e.lfe,surround.dynalloc,tone,m.qext)
+    let b=celt_fixed_boosts_info(mode,log,log2,e.s.energy.old,start,end,chans,lm,e.lsb,tr.on,e.vbr,e.constrained,effective,e.lfe,surround.dynalloc,tone,m.qext,e.s.info)
     let tf=[0i32;25]
     let select=false
     if effective>=15*ch && !hybrid && e.complexity>=2 && !e.lfe && tone.strength<526133504 {
@@ -265,7 +269,7 @@ priv fn celt_fixed_encode_input(mut e:CeltFixedEncoder,mode:CeltMode,m:CeltFixed
     let trim:i32=5
     if tell+48<=total-total_boost {
         if hybrid||e.lfe {e.s.saving=0}
-        else {trim=celt_fixed_trim(mode,k.norm,log,end,lm,chans,mut e.s.saving,tr.estimate,e.s.intensity,equiv,surround.trim)}
+        else {trim=celt_fixed_trim_info(mode,k.norm,log,end,lm,chans,mut e.s.saving,tr.estimate,e.s.intensity,equiv,surround.trim,e.s.info)}
         r.icdf(trim,CELT_TRIM_ICDF,0,7)
         tell=r.tell_frac()
     }
@@ -278,7 +282,7 @@ priv fn celt_fixed_encode_input(mut e:CeltFixedEncoder,mode:CeltMode,m:CeltFixed
         if e.constrained {base+=e.s.vbr_offset>>diff}
         let target=base
         if !hybrid {
-            target=celt_fixed_vbr_target(mode,base,lm,equiv,e.s.coded,chans,e.s.intensity,e.constrained,e.s.saving,b.total,tr.estimate,b.depth,e.lfe,e.has_mask,surround.masking,temporal,e.qext)
+            target=celt_fixed_vbr_target_info(mode,base,lm,equiv,e.s.coded,chans,e.s.intensity,e.constrained,e.s.saving,b.total,tr.estimate,b.depth,e.lfe,e.has_mask,surround.masking,temporal,e.qext,e.s.info,pitch_change)
         } else {
             if e.silk_offset<100 {target+=96>>(3-slm)}
             if e.silk_offset>100 {target-=144>>(3-slm)}
@@ -318,7 +322,12 @@ priv fn celt_fixed_encode_input(mut e:CeltFixedEncoder,mode:CeltMode,m:CeltFixed
     let anti:i32=if tr.on&&lm>=2&&bits>=(slm+2)<<3 {8} else {0}
     bits-=anti
     let view=CeltRateView {bands:mode.bands,allocation:mode.allocation,logn:mode.logn}
-    let a=enc_allocate_mode(view,mut r,start,end,b.offsets,cap,trim,bits,chans,lm,e.s.intensity,dual,e.s.coded,if e.lfe {1} else {end-1})
+    let width=end-1
+    if e.s.info.valid {
+        let least=if equiv<32000*ch {13} else if equiv<48000*ch {16} else if equiv<60000*ch {18} else if equiv<80000*ch {19} else {20}
+        width=fix_max(e.s.info.bandwidth,least).to_u64()
+    }
+    let a=enc_allocate_mode(view,mut r,start,end,b.offsets,cap,trim,bits,chans,lm,e.s.intensity,dual,e.s.coded,if e.lfe {1} else {width})
     e.s.intensity=a.intensity
     if e.s.coded!=0 {e.s.coded=std.num.min(e.s.coded+1,std.num.max(e.s.coded-1,a.coded))}
     else {e.s.coded=a.coded}

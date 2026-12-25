@@ -1,0 +1,116 @@
+// Copyright (c) 2011 Xiph.Org Foundation. See LICENSE.CELT.
+namespace opus
+
+priv struct FixedInfoState {
+    info:InfoState=InfoState {}
+    input:[i32;720]=[0;720]
+    fill:u64=240
+    offset:u64=0
+    down:[i32;3]=[0;3]
+    high_pass:f32=0.0
+}
+
+priv struct FixedInfoScratch {
+    info:InfoScratch=InfoScratch {}
+    mono:[i32;960]=[0;960]
+    wave:[i32;960]=[0;960]
+    fft_in:[CeltFixedComplex;480]=[CeltFixedComplex {};480]
+    fft_out:[CeltFixedComplex;480]=[CeltFixedComplex {};480]
+}
+
+@overflow(wrap)
+priv fn fixed_info_down2(mut s:[i32;3],mut out:[i32],input:[i32],n:u64) -> i32 {
+    let hp:i64=0
+    for i in 0..n/2 {
+        let a=input[2*i]
+        let x=celt_fix_mul16(19904,a-s[0])
+        let low=s[0]+x
+        s[0]=a+x
+        let high=low
+        let b=input[2*i+1]
+        x=celt_fix_mul16(4936,b-s[1])
+        low+=s[1]+x
+        s[1]=b+x
+        x=celt_fix_mul16(4936,-b-s[2])
+        high+=s[2]+x
+        s[2]=-b+x
+        hp+=(high.to_i64()*high.to_i64())>>8
+        out[i]=low>>1
+    }
+    std.num.min(2147483647i64,hp>>24).to_i32()
+}
+
+@overflow(wrap)
+priv fn fixed_info_resample(mut s:FixedInfoState,mut k:FixedInfoScratch,pcm:[i32],ch:u64,rate:u64,at:u64,count:u64,to:u64) -> f32 {
+    if count==0 {return 0.0}
+    let from=at*rate/24000
+    let n=count*rate/24000
+    for i in 0..n {
+        k.mono[i]=if ch==2 {(pcm[2*(from+i)]+pcm[2*(from+i)+1])>>1} else {pcm[from+i]}
+    }
+    if rate==48000 {return fixed_info_down2(mut s.down,mut s.input[to..to+count],k.mono,n).to_f32()}
+    if rate==24000 {
+        for i in 0..count {s.input[to+i]=k.mono[i]}
+        return 0.0
+    }
+    for i in 0..3*n {k.wave[i]=k.mono[i/3]}
+    fixed_info_down2(mut s.down,mut s.input[to..to+count],k.wave,3*n).to_f32()
+}
+
+@overflow(wrap)
+priv fn fixed_info_step(mut s:FixedInfoState,mut k:FixedInfoScratch,f:CeltFixedFft,pcm:[i32],ch:u64,rate:u64,at:u64,n:u64,depth:i32) {
+    let head=std.num.min(n,720-s.fill)
+    let fill=s.fill
+    s.high_pass+=fixed_info_resample(mut s,mut k,pcm,ch,rate,at,head,fill)
+    if s.fill+n<720 {s.fill+=n;return}
+    let hp=s.high_pass
+    let slot=s.info.write_pos
+    s.info.write_pos=(slot+1)%INFO_RING
+    let silent=true
+    for v in s.input {if v!=0 {silent=false}}
+    for i in 0..240u64 {
+        let w=INFO_WINDOW[i]
+        k.fft_in[i]=CeltFixedComplex {r:(w*s.input[i].to_f32()).to_i32(),i:(w*s.input[240+i].to_f32()).to_i32()}
+        k.fft_in[479-i]=CeltFixedComplex {r:(w*s.input[479-i].to_f32()).to_i32(),i:(w*s.input[719-i].to_f32()).to_i32()}
+    }
+    for i in 0..240u64 {s.input[i]=s.input[480+i]}
+    let rest=n-head
+    s.high_pass=fixed_info_resample(mut s,mut k,pcm,ch,rate,at+head,rest,240)
+    s.fill=240+rest
+    if silent {s.info.ring[slot]=s.info.ring[(slot+INFO_RING-1)%INFO_RING];return}
+    celt_fixed_fft(f,k.fft_in,mut k.fft_out,false)
+    for i in 0..480u64 {
+        k.info.fft.re2[i]=k.fft_out[i].r.to_f32()/134217728.0
+        k.info.fft.im2[i]=k.fft_out[i].i.to_f32()/134217728.0
+    }
+    s.info.ring[slot]=info_measure(mut s.info,mut k.info,hp/4194304.0,rate,depth)
+}
+
+@overflow(wrap)
+priv fn fixed_info_run(mut s:FixedInfoState,mut k:FixedInfoScratch,f:CeltFixedFft,pcm:[i32],ch:u64,rate:u64,depth:i32) {
+    fixed_info_run_lookahead(mut s,mut k,f,pcm,ch,rate,depth,pcm.len()/ch)
+}
+
+@overflow(wrap)
+priv fn fixed_info_run_lookahead(mut s:FixedInfoState,mut k:FixedInfoScratch,f:CeltFixedFft,pcm:[i32],ch:u64,rate:u64,depth:i32,frame:u64) {
+    s.info.started=true
+    let count=std.num.min(pcm.len()/ch&(~1u64),95*rate/50)
+    let offset=std.num.min(s.offset,count)
+    let pcm=pcm[offset*ch..count*ch]
+    let left=pcm.len()/ch*24000/rate
+    let at:u64=0
+    while left>0 {
+        let n=std.num.min(480,left)
+        fixed_info_step(mut s,mut k,f,pcm,ch,rate,at,n,depth)
+        at+=n
+        left-=n
+    }
+    s.offset=count-frame
+}
+
+priv fn fixed_info_float_signal(v:f32) -> i32 {
+    let x=std.f32.max(-268435456.0,std.f32.min(268435456.0,v*134217728.0))
+    let f=x.floor()
+    let t=x-f
+    (if t>0.5||(t==0.5&&(f.to_i32()&1)!=0) {f+1.0} else {f}).to_i32()
+}

@@ -54,7 +54,7 @@ pub fn main() -> u8 needs {std.sys.Stdio} fails {std.sys.IoError} {
                         let bitrate=16000+trial.to_i32()*3400
                         let intensity=end-trial%4
                         let trim=celt_fixed_trim(m,x,log,end,lm,ch,mut saving,estimate,intensity,bitrate,masking)
-                        let v=celt_fixed_vbr_target(m,bytes*64,lm,bitrate,if trial%3==0 {0} else {end},ch,intensity,constrained,saving,b.total,estimate,b.depth,lfe,trial%4==0,masking,masking*2)
+                        let v=celt_fixed_vbr_target(m,bytes*64,lm,bitrate,if trial%3==0 {0} else {end},ch,intensity,constrained,saving,b.total,estimate,b.depth,lfe,trial%4==0,masking,masking*2,false)
                         let h=fixed_rate_digest(b.offsets)
                         let imp=fixed_rate_digest(b.importance)
                         let spread=fixed_rate_digest(b.spread_weight)

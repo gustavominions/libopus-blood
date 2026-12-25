@@ -3,6 +3,8 @@ priv const ORACLE_RES24:bool=false
 priv const ORACLE_RESTRICTED:bool=false
 priv const ORACLE_QEXT:bool=false
 priv const ORACLE_RATE96:bool=false
+priv const ORACLE_ANALYSIS:bool=false
+priv const ORACLE_FLOAT:bool=false
 
 priv fn oracle_fixed_encoder(rate:u64,ch:u64,app:OpusApplication) -> Option<OpusFixedEncoder> {
     if ORACLE_QEXT {return OpusFixedEncoder.new_qext(rate,ch,app,ORACLE_RES24)}
@@ -11,6 +13,14 @@ priv fn oracle_fixed_encoder(rate:u64,ch:u64,app:OpusApplication) -> Option<Opus
 
 @overflow(wrap)
 priv fn oracle_fixed_encode(mut e:OpusFixedEncoder,mut k:OpusFixedEncScratch,pcm:[i16],trial:u64,mut out:[u8]) -> Option<u64> {
+    if ORACLE_FLOAT {
+        let f=Vec.with_capacity<f32>(pcm.len())
+        for i in 0..pcm.len() {
+            let x=pcm[i].to_i32()*256+if pcm[i]==0 {0} else {((i*137+trial*19)%256).to_i32()}
+            f.push(x.to_f32()/8388608.0)
+        }
+        return e.encode_float(mut k,f,mut out)
+    }
     if !ORACLE_RES24 {return e.encode(mut k,pcm,mut out)}
     let input=[0i32;23040]
     for i in 0..pcm.len() {input[i]=pcm[i].to_i32()*256+if pcm[i]==0 {0} else {((i*137+trial*19)%256).to_i32()}}
@@ -25,6 +35,7 @@ priv fn fixed_opus_enc_digest(x:[i32],h0:u64) -> u64 {
 @overflow(wrap)
 pub fn main() -> u8 needs {std.sys.Stdio} fails {std.sys.IoError} {
     for rate in [8000u64,12000,16000,24000,48000,96000] {
+        if ORACLE_ANALYSIS&&(rate<16000||rate>48000) {continue}
         if ORACLE_QEXT&&rate<48000 {continue}
         if !ORACLE_QEXT&&(rate==96000)!=ORACLE_RATE96 {continue}
         for ch in [1u64,2] {
@@ -38,9 +49,10 @@ pub fn main() -> u8 needs {std.sys.Stdio} fails {std.sys.IoError} {
                         for mode in 0..4i32 {
                             let e=match oracle_fixed_encoder(rate,ch,match app {2048=>.Voip,2049=>.Audio,2052=>.SilkOnly,2053=>.CeltOnly,_=>.LowDelay}) {.Some(v)=>v,_=>return 2}
                             let k=OpusFixedEncScratch.new()
-                            let c=OpusConfig {bitrate,complexity:if mode%2!=0 {9} else {0},signal:if mode%3==0 {.Voice} else if mode%3==1 {.Music} else {.Auto},
+                            let c=OpusConfig {bitrate,complexity:if ORACLE_ANALYSIS {10} else if mode%2!=0 {9} else {0},signal:if mode%3==0 {.Voice} else if mode%3==1 {.Music} else {.Auto},
                                 vbr:mode%2==0,constrained:mode%3!=0,fec:mode%4==3,loss:if mode%4==3 {15} else {0}}
                             e.configure(c)
+                            if ORACLE_ANALYSIS {e.set_analysis_enabled(true)}
                             let len=rate*units/400
                             let pcm=[0i16;23040]
                             let out=[0u8;22956]
@@ -68,6 +80,7 @@ pub fn main() -> u8 needs {std.sys.Stdio} fails {std.sys.IoError} {
     }
     if ORACLE_QEXT {return 0}
     for rate in [8000u64,12000,16000,24000,48000] {
+        if ORACLE_ANALYSIS&&rate<16000 {continue}
         for ch in [1u64,2] {
             for app in [2048i32,2049,2051,2052,2053] {
                 if (app>=2052)!=ORACLE_RESTRICTED {continue}
@@ -76,9 +89,10 @@ pub fn main() -> u8 needs {std.sys.Stdio} fails {std.sys.IoError} {
                         for mode in 4..6i32 {
                             let e=match oracle_fixed_encoder(rate,ch,match app {2048=>.Voip,2049=>.Audio,2052=>.SilkOnly,2053=>.CeltOnly,_=>.LowDelay}) {.Some(v)=>v,_=>return 2}
                             let k=OpusFixedEncScratch.new()
-                            let c=OpusConfig {bitrate,complexity:if mode%2!=0 {9} else {0},signal:if mode%3==0 {.Voice} else if mode%3==1 {.Music} else {.Auto},
+                            let c=OpusConfig {bitrate,complexity:if ORACLE_ANALYSIS {10} else if mode%2!=0 {9} else {0},signal:if mode%3==0 {.Voice} else if mode%3==1 {.Music} else {.Auto},
                                 vbr:mode%2==0,constrained:mode%3!=0,fec:mode%4==3,loss:if mode%4==3 {15} else {0}}
                             e.configure(c)
+                            if ORACLE_ANALYSIS {e.set_analysis_enabled(true)}
                             let len=rate*units/400
                             let pcm=[0i16;23040]
                             let out=[0u8;7664]
@@ -115,6 +129,7 @@ pub fn main() -> u8 needs {std.sys.Stdio} fails {std.sys.IoError} {
         }
     }
     for rate in [8000u64,12000,16000,24000,48000] {
+        if ORACLE_ANALYSIS&&rate<16000 {continue}
         for ch in [1u64,2] {
             for app in [2051i32,2053] {
                 if (app>=2052)!=ORACLE_RESTRICTED {continue}
@@ -123,11 +138,12 @@ pub fn main() -> u8 needs {std.sys.Stdio} fails {std.sys.IoError} {
                         for mode in 6..7i32 {
                             let e=match oracle_fixed_encoder(rate,ch,match app {2048=>.Voip,2049=>.Audio,2052=>.SilkOnly,2053=>.CeltOnly,_=>.LowDelay}) {.Some(v)=>v,_=>return 2}
                             let k=OpusFixedEncScratch.new()
-                            let c=OpusConfig {bitrate,complexity:if mode%2!=0 {9} else {0},signal:if mode%3==0 {.Voice} else if mode%3==1 {.Music} else {.Auto},
+                            let c=OpusConfig {bitrate,complexity:if ORACLE_ANALYSIS {10} else if mode%2!=0 {9} else {0},signal:if mode%3==0 {.Voice} else if mode%3==1 {.Music} else {.Auto},
                                 vbr:mode%2==0,constrained:mode%3!=0,fec:mode%4==3,loss:if mode%4==3 {15} else {0}}
                             c.dtx=true
                             c.signal=.Music
                             e.configure(c)
+                            if ORACLE_ANALYSIS {e.set_analysis_enabled(true)}
                             let len=rate*units/400
                             let pcm=[0i16;23040]
                             let out=[0u8;7664]
@@ -148,6 +164,37 @@ pub fn main() -> u8 needs {std.sys.Stdio} fails {std.sys.IoError} {
                                 std.sys.Stdio.write_out(std.bytes.of_str("$rate $ch $app $units $bitrate $mode $trial $h\n"))?
                             }
                         }
+                    }
+                }
+            }
+        }
+    }
+    if ORACLE_ANALYSIS {
+        for rate in [16000u64,24000,48000] {
+            for ch in [1u64,2] {
+                for units in [1u64,4,8,16,48] {
+                    let app:i32=if ORACLE_RESTRICTED {2053} else {2049}
+                    let e=match oracle_fixed_encoder(rate,ch,if ORACLE_RESTRICTED {.CeltOnly} else {.Audio}) {.Some(v)=>v,_=>return 2}
+                    e.set_analysis_enabled(true)
+                    let bitrate=32000*ch.to_i32()
+                    e.configure(OpusConfig {bitrate,complexity:10})
+                    if !e.set_frame_duration(units) {return 2}
+                    let k=OpusFixedEncScratch.new()
+                    let n=rate*units/400
+                    let pcm=[0i16;23040]
+                    let out=[0u8;22956]
+                    for trial in 0..12u64 {
+                        let len=n+if trial%3==0 {rate/25} else if trial%3==1 {rate/50} else {0}
+                        for i in 0..len*ch {
+                            let q=celt_rand((trial*n*ch+i).to_u32())
+                            pcm[i]=((q>>16).to_i32()-32768).to_i16()/4
+                        }
+                        let used=match oracle_fixed_encode(mut e,mut k,pcm[..len*ch],trial,mut out) {.Some(v)=>v,_=>return 3}
+                        let range=e.final_range()
+                        let h:u64=14695981039346656037
+                        for v in out[..used] {h=fixed_opus_enc_digest([v.to_i32()],h)}
+                        h=fixed_opus_enc_digest([used.to_i32(),range.to_i32(),out[0].to_i32()],h)
+                        std.sys.Stdio.write_out(std.bytes.of_str("$rate $ch $app $units $bitrate 7 $trial $h\n"))?
                     }
                 }
             }

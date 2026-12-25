@@ -17,7 +17,9 @@ int main(void)
     OpusEncoder *st=NULL;
     while(scanf("%d %d %d %d %d %d %d %" SCNu64,&rate,&ch,&app,&units,&bitrate,&mode,&trial,&expected)==8) {
         uint32_t seed=0x78a5b431+trial;
-        int len=rate*units/400;
+        int frame=rate*units/400;
+        int len=frame;
+        if(mode==7)len+=trial%3==0?rate/25:trial%3==1?rate/50:0;
         if(trial==0){
             if(st)opus_encoder_destroy(st);
             int err=0;st=opus_encoder_create(rate,ch,app,&err);if(!st||err)return 3;
@@ -25,7 +27,11 @@ int main(void)
 #ifdef ORACLE_QEXT
             opus_encoder_ctl(st,OPUS_SET_QEXT(1));
 #endif
+#ifdef ORACLE_ANALYSIS
+            opus_encoder_ctl(st,OPUS_SET_COMPLEXITY(10));
+#else
             opus_encoder_ctl(st,OPUS_SET_COMPLEXITY(mode%2?9:0));
+#endif
             opus_encoder_ctl(st,OPUS_SET_SIGNAL(mode%3==0?OPUS_SIGNAL_VOICE:mode%3==1?OPUS_SIGNAL_MUSIC:OPUS_AUTO));
             opus_encoder_ctl(st,OPUS_SET_VBR(mode%2==0));opus_encoder_ctl(st,OPUS_SET_VBR_CONSTRAINT(mode%3!=0));
             opus_encoder_ctl(st,OPUS_SET_INBAND_FEC(mode%4==3));opus_encoder_ctl(st,OPUS_SET_PACKET_LOSS_PERC(mode%4==3?15:0));
@@ -40,16 +46,30 @@ int main(void)
             opus_encoder_ctl(st,OPUS_SET_INBAND_FEC(variation==0));
             opus_encoder_ctl(st,OPUS_SET_PACKET_LOSS_PERC(variation==0?15:0));
         }
+        if(mode==7&&trial==0){
+            int duration=units==1?5001:units==4?5003:units==8?5004:units==16?5005:5009;
+            opus_encoder_ctl(st,OPUS_SET_EXPERT_FRAME_DURATION(duration));
+            opus_encoder_ctl(st,OPUS_SET_SIGNAL(OPUS_AUTO));
+            opus_encoder_ctl(st,OPUS_SET_VBR(1));
+            opus_encoder_ctl(st,OPUS_SET_VBR_CONSTRAINT(1));
+            opus_encoder_ctl(st,OPUS_SET_INBAND_FEC(0));
+            opus_encoder_ctl(st,OPUS_SET_PACKET_LOSS_PERC(0));
+        }
         if(mode==6){opus_encoder_ctl(st,OPUS_SET_DTX(1));opus_encoder_ctl(st,OPUS_SET_SIGNAL(OPUS_SIGNAL_MUSIC));}
         int16_t pcm[23040];
         int period=rate/500*ch;
         for(int i=0;i<len*ch;i++){
+            if(mode==7){uint32_t q=(uint32_t)(trial*frame*ch+i)*1664525u+1013904223u;pcm[i]=((int)(q>>16)-32768)/4;continue;}
             int v=((int32_t)(next(&seed)&65535)-32768)>>(trial%7);
             if(i>=period && trial%4!=0)v=(v>>3)+(pcm[i-period]-(pcm[i-period]>>3));
             pcm[i]=(mode==5&&trial>=8&&trial<24)?0:mode==6&&trial>=4&&trial<84?(trial<44?v>>11:0):v;
         }
         unsigned char bytes[22956]={0};
-        #ifdef ENABLE_RES24
+#ifdef ORACLE_FLOAT
+        float input[23040];
+        for(int i=0;i<len*ch;i++)input[i]=((int32_t)pcm[i]*256+(pcm[i]==0?0:(i*137+trial*19)%256))/8388608.f;
+        int n=opus_encode_float(st,input,len,bytes,sizeof(bytes));
+#elif defined(ENABLE_RES24)
         int32_t input[23040];
         for(int i=0;i<len*ch;i++)input[i]=(int32_t)pcm[i]*256+(pcm[i]==0?0:(i*137+trial*19)%256);
         int n=opus_encode24(st,input,len,bytes,sizeof(bytes));

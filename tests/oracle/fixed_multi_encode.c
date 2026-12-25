@@ -12,6 +12,12 @@ static uint64_t digest(const unsigned char *x,int n)
     for(int i=0;i<n;i++)h=(h^x[i])*UINT64_C(1099511628211);
     return h;
 }
+#ifdef ORACLE_ANALYSIS
+#define ORACLE_COMPLEXITY 10
+#else
+#define ORACLE_COMPLEXITY 9
+#endif
+
 int main(void)
 {
     int rate,ch,family,ms,cbr,bps,trial,count=0,fail=0;
@@ -30,7 +36,7 @@ int main(void)
                 if(!p||err)return 3;
                 opus_projection_encoder_ctl(p,OPUS_SET_VBR(!cbr));
                 opus_projection_encoder_ctl(p,OPUS_SET_BITRATE(ch*bps));
-                opus_projection_encoder_ctl(p,OPUS_SET_COMPLEXITY(9));
+                opus_projection_encoder_ctl(p,OPUS_SET_COMPLEXITY(ORACLE_COMPLEXITY));
             }else{
                 if(family==99){
                     unsigned char m[]={2,1,0,0,255};
@@ -39,7 +45,7 @@ int main(void)
                 if(!e||err)return 4;
                 opus_multistream_encoder_ctl(e,OPUS_SET_VBR(!cbr));
                 opus_multistream_encoder_ctl(e,OPUS_SET_BITRATE(ch*bps));
-                opus_multistream_encoder_ctl(e,OPUS_SET_COMPLEXITY(9));
+                opus_multistream_encoder_ctl(e,OPUS_SET_COMPLEXITY(ORACLE_COMPLEXITY));
             }
         }
         int16_t *pcm=malloc(len*ch*sizeof(*pcm));

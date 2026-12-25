@@ -306,6 +306,12 @@ priv fn celt_fixed_tone_period(tone:CeltFixedTone) -> u64 {
 @overflow(wrap)
 priv fn celt_fixed_prefilter(mode:CeltMode,m:CeltFixedMdct,mut s:CeltFixedPrefilter,mut k:CeltFixedPrefilterScratch,mut input:[i32],n:u64,chans:u64,tapset:u64,
     enabled:bool,complexity:i32,loss:i32,estimate:i32,bytes:i32,tone:CeltFixedTone) -> i32 {
+    celt_fixed_prefilter_info(mode,m,mut s,mut k,mut input,n,chans,tapset,enabled,complexity,loss,estimate,bytes,tone,OpusInfo {})
+}
+
+@overflow(wrap)
+priv fn celt_fixed_prefilter_info(mode:CeltMode,m:CeltFixedMdct,mut s:CeltFixedPrefilter,mut k:CeltFixedPrefilterScratch,mut input:[i32],n:u64,chans:u64,tapset:u64,
+    enabled:bool,complexity:i32,loss:i32,estimate:i32,bytes:i32,tone:CeltFixedTone,info:OpusInfo) -> i32 {
     let scale=celt_mode_qscale(mode)
     let history=1024*scale
     let span=history+n
@@ -331,6 +337,7 @@ priv fn celt_fixed_prefilter(mode:CeltMode,m:CeltFixedMdct,mut s:CeltFixedPrefil
         if loss>4 {gain>>=1}
         if loss>8 {gain=0}
     }
+    if info.valid {gain=(gain.to_f32()*info.pitch_ratio).to_i32()}
     let threshold:i32=6554
     if (period.to_i32()-s.comb.period.to_i32()).abs()*10>period.to_i32() {
         threshold+=6554
