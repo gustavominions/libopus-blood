@@ -295,25 +295,23 @@ priv fn fft_run(mut f: CeltFft, n: u64) -> bool {
 /// Writes `out[60..60 + half]` and smooths the first 120 samples with the window.
 @overflow(wrap)
 priv fn celt_imdct(mut f: CeltFft, freq: [f32], first: u64, stride: u64, half: u64, mut out: [f32]) {
-    let n = half / 2
-    // Twiddles for smaller lengths follow each other in the table: 960, 480, 240, 120.
-    let trig = 1920 - 2 * half
-    let t0 = CELT_MDCT_TWIDDLES960[trig..trig + n]
-    let t1 = CELT_MDCT_TWIDDLES960[trig + n..trig + 2 * n]
-    let a = first
-    let b = first + stride * (half - 1)
+    let n=half/2
+    let trig=1920-2*half
+    let t=CELT_NATIVE_MDCT960[trig..trig+half]
+    let a=first
+    let b=first+stride*(half-1)
     for i in 0..n {
-        let x1 = freq[a]
-        let x2 = freq[b]
-        f.im[i] = x2 * t0[i] + x1 * t1[i]
-        f.re[i] = x1 * t0[i] - x2 * t1[i]
-        a += 2 * stride
-        b -= 2 * stride
+        let x1=freq[a]
+        let x2=freq[b]
+        f.im[i]=x2*t[2*i+1]+x1*t[2*i]
+        f.re[i]=x1*t[2*i+1]-x2*t[2*i]
+        a+=2*stride
+        b-=2*stride
     }
-    if fft_run(mut f, n) {
-        celt_unfold(f.re2, f.im2, t0, t1, mut out[60..60 + half])
-    } else {
-        celt_unfold(f.re, f.im, t0, t1, mut out[60..60 + half])
+    celt_float_fft_standard(mut f,n)
+    for i in 0..n {
+        out[60+2*i]=f.im2[i]*t[2*i+1]+f.re2[i]*t[2*i]
+        out[60+half-1-2*i]=f.im2[i]*t[2*i]-f.re2[i]*t[2*i+1]
     }
     for i in 0..60u64 {
         let x1 = out[119 - i]
@@ -322,16 +320,6 @@ priv fn celt_imdct(mut f: CeltFft, freq: [f32], first: u64, stride: u64, half: u
         let wb = CELT_WINDOW120[119 - i]
         out[i] = wb * x2 - wa * x1
         out[119 - i] = wa * x2 + wb * x1
-    }
-}
-
-/// Final MDCT rotation: even samples go from the start, odd ones from the end.
-@overflow(wrap)
-priv fn celt_unfold(re: [f32], im: [f32], t0: [f32], t1: [f32], mut out: [f32]) {
-    let n = t0.len()
-    for i in 0..n {
-        out[2 * i] = im[i] * t0[i] + re[i] * t1[i]
-        out[2 * n - 1 - 2 * i] = im[i] * t1[i] - re[i] * t0[i]
     }
 }
 
@@ -385,34 +373,13 @@ priv fn celt_taps(x: [f32], at: u64, g0: f32, g1: f32, g2: f32) -> simd<f32, 8> 
     std.simd.f32x8.load_slice(x, at) * std.simd.f32x8.splat(g0) + near * std.simd.f32x8.splat(g1) + far * std.simd.f32x8.splat(g2)
 }
 
-/// Powers of 0.85 for [[opus.celt_deemphasis]]: column `j` is the contribution of sample `j` to eight consecutive outputs.
-priv const CELT_DEEMPHASIS: [[f32; 8]; 8] = [
-    [1.0, 0.8500061, 0.72251037, 0.614138222, 0.522021235, 0.443721234, 0.377165756, 0.320593193],
-    [0.0, 1.0, 0.8500061, 0.72251037, 0.614138222, 0.522021235, 0.443721234, 0.377165756],
-    [0.0, 0.0, 1.0, 0.8500061, 0.72251037, 0.614138222, 0.522021235, 0.443721234],
-    [0.0, 0.0, 0.0, 1.0, 0.8500061, 0.72251037, 0.614138222, 0.522021235],
-    [0.0, 0.0, 0.0, 0.0, 1.0, 0.8500061, 0.72251037, 0.614138222],
-    [0.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.8500061, 0.72251037],
-    [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.8500061],
-    [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0],
-]
-
-/// De-emphasis `y[i] = x[i] + 0.85·y[i-1]`, scaled to [-1, 1]. Returns the last `0.85·y`.
-/// Computes eight samples at once: the recursion is unrolled into a sum of columns. The length of `x` is a multiple of eight.
 @overflow(wrap)
-priv fn celt_deemphasis(x: [f32], mut out: [f32], mem: f32) -> f32 {
-    let m = mem
-    let scale = std.simd.f32x8.splat(1.0 / 32768.0)
-    let col: [simd<f32, 8>; 8] = [std.simd.f32x8.splat(0.0); 8]
-    for j in 0..8u64 { col[j] = std.simd.f32x8.from_array(CELT_DEEMPHASIS[j]) }
-    let i: u64 = 0
-    while i + 8 <= x.len() {
-        // The addend keeps the tail out of slow denormal numbers.
-        let y = std.simd.f32x8.splat(x[i] + 1.0e-30 + m) * col[0]
-        for j in 1..8u64 { y = y + std.simd.f32x8.splat(x[i + j]) * col[j] }
-        std.simd.f32x8.store_slice(y * scale, mut out, i)
-        m = 0.85000610 * std.simd.f32x8.lane(y, 7)
-        i += 8
+priv fn celt_deemphasis(x:[f32],mut out:[f32],mem:f32) -> f32 {
+    let m=mem
+    for i in 0..x.len() {
+        let y=x[i]+1.0e-30+m
+        m=0.85000610*y
+        out[i]=y*(1.0/32768.0)
     }
     m
 }

@@ -120,7 +120,7 @@ priv fn shape_quant(mut s: CeltShape, mut r: OpusRangeEnc, x: u64, n: u64, k: u6
     let yy = shape_search(mut s.w[x..x + n], mut s.y, mut s.pulses, ki)
     shape_write_pulses(mut r, s.pulses[0..n], k)
     if s.resynth {
-        let g = gain / yy.sqrt()
+        let g=gain*(1.0/yy.sqrt())
         for j in 0..n { s.w[x + j] = g * s.pulses[j].to_f32() }
         celt_rotate(mut s.w[x..x + n], blocks, ki, s.band.spread, false)
     }

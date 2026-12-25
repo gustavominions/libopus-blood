@@ -121,8 +121,8 @@ priv fn celt_scale(mut x: [f32], g: f32) {
 
 /// Scales a vector to norm `gain`.
 priv fn celt_renormalise(mut x: [f32], gain: f32) {
-    let e = celt_energy(x) + 1.0e-15
-    celt_scale(mut x, gain / e.sqrt())
+    let e=plc_dot(x,x)+1.0e-15
+    celt_scale(mut x,gain*(1.0/e.sqrt()))
 }
 
 /// Haar transform over pairs of adjacent blocks.
@@ -208,11 +208,9 @@ priv fn celt_rotate(mut x: [f32], blocks: u64, pulses: i32, spread: i32, undo: b
     if spread == 0 || 2 * pulses >= n.to_i32() { return }
     let factor: i32 = match spread { 1 => 15, 2 => 10, _ => 5 }
     let gain = n.to_f32() / (n.to_i32() + factor * pulses).to_f32()
-    // The angle is between 0 and 45 degrees, so a short series is enough.
-    let a = 1.5707963 * 0.5 * gain * gain
-    let q = a * a
-    let c = 1.0 - q * (0.5 - q * (0.041666667 - q * (0.0013888889 - q * 0.000024801587)))
-    let s = a * (1.0 - q * (0.16666667 - q * (0.0083333333 - q * (0.00019841270 - q * 0.0000027557319))))
+    let theta=0.5*(gain*gain)
+    let c=std.f64.cos(1.5707963267948966*theta.to_f64()).to_f32()
+    let s=std.f64.cos(1.5707963267948966*(1.0f32-theta).to_f64()).to_f32()
     let stride2: u64 = 0
     if n >= 8 * blocks {
         stride2 = 1
@@ -331,7 +329,7 @@ priv fn celt_read_shape(mut r: OpusRange, mut x: [f32], pulses: u64, spread: i32
             }
         }
     }
-    celt_scale(mut x, gain / yy.sqrt())
+    celt_scale(mut x,gain*(1.0/yy.sqrt()))
     celt_rotate(mut x, blocks, pulses.to_i32(), spread, false)
     mask
 }
