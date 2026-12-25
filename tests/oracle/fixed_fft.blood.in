@@ -1,0 +1,46 @@
+namespace opus
+
+@overflow(wrap)
+priv fn fft_digest(x: [CeltFixedComplex]) -> u64 {
+    let h:u64=14695981039346656037
+    for v in x {
+        h=(h^v.r.to_u32().to_u64())*1099511628211
+        h=(h^v.i.to_u32().to_u64())*1099511628211
+    }
+    h
+}
+
+@overflow(wrap)
+pub fn main() -> u8 needs { std.sys.Stdio } fails { std.sys.IoError } {
+    for n in 2..513u64 {
+        for factor in [1u64,2,4,8] {
+            let base=n*factor
+            if base>512 { continue }
+            for standard in [false,true] {
+                if standard && base!=480 { continue }
+                if celt_fixed_fft_new(n,base,standard) is .Some(f) {
+                    let input=[CeltFixedComplex {};512]
+                    let out=[CeltFixedComplex {};512]
+                    let seed:u32=0x381073af
+                    let flag:u64=if standard { 1 } else { 0 }
+                    for trial in 0..3u64 {
+                        for i in 0..n {
+                            seed=celt_rand(seed)
+                            let a=(seed&65535).to_i32()-32768
+                            seed=celt_rand(seed)
+                            let b=(seed&65535).to_i32()-32768
+                            input[i]=CeltFixedComplex { r:a<<trial.to_i32(),i:b<<trial.to_i32() }
+                        }
+                        celt_fixed_fft(f,input[..n],mut out[..n],false)
+                        let forward=fft_digest(out[..n])
+                        celt_fixed_fft(f,input[..n],mut out[..n],true)
+                        let inverse=fft_digest(out[..n])
+                        let tw=fft_digest(f.twiddle)
+                        std.sys.Stdio.write_out(std.bytes.of_str("$n $base $flag $trial $tw $forward $inverse\n"))?
+                    }
+                }
+            }
+        }
+    }
+    0
+}

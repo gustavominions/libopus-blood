@@ -1,0 +1,42 @@
+namespace opus
+
+@overflow(wrap)
+priv fn fixed_mdct_digest(x: [i32]) -> u64 {
+    let h:u64=14695981039346656037
+    for v in x { h=(h^v.to_u32().to_u64())*1099511628211 }
+    h
+}
+
+@overflow(wrap)
+pub fn main() -> u8 needs { std.sys.Stdio } fails { std.sys.IoError } {
+    for rate in [8000u64,16000,22050,32000,44100,48000,64000,96000] {
+        for frame in [80u64,120,160,240,320,480,512,720,960,1024] {
+            if celt_mode_new(rate,frame) is .Some(mode) {
+                if celt_fixed_mdct_new(mode) is .Some(m) {
+                    let k=CeltFixedMdctScratch {}
+                    for lm in 0..m.max_lm+1 {
+                        let n=m.short<<lm
+                        let input=[0i32;1536]
+                        let freq=[0i32;1024]
+                        let out=[0i32;1536]
+                        let seed:u32=0x783defad
+                        for trial in 0..4u64 {
+                            for i in 0..n+m.overlap {
+                                seed=celt_rand(seed)
+                                let v=(seed&65535).to_i32()-32768
+                                input[i]=v<<((trial*3).to_i32())
+                            }
+                            if !celt_fixed_mdct_forward(m,mut k,input[..n+m.overlap],lm,mut freq[..n]) { return 1 }
+                            if !celt_fixed_mdct_backward(m,mut k,freq[..n],lm,mut out[..n+m.overlap/2]) { return 2 }
+                            let forward=fixed_mdct_digest(freq[..n])
+                            let inverse=fixed_mdct_digest(out[..n+m.overlap/2])
+                            std.sys.Stdio.write_out(std.bytes.of_str("$rate $frame $lm $trial $forward $inverse\n"))?
+                            out.copy_within(0,n,m.overlap/2)
+                        }
+                    }
+                } else { return 3 }
+            }
+        }
+    }
+    0
+}

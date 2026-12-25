@@ -1,0 +1,297 @@
+// Copyright (c) 2003-2004 Mark Borgerding; 2005-2008 Xiph.Org Foundation; 2008 CSIRO.
+// See LICENSE.FFT.
+namespace opus
+
+@derive(Copy)
+priv struct CeltFixedComplex {
+    r: i32 = 0
+    i: i32 = 0
+}
+
+priv struct CeltFixedFft {
+    n: u64
+    base: u64
+    levels: u64 = 0
+    radix: [u64;10] = [0;10]
+    remaining: [u64;10] = [0;10]
+    reverse: [u64;512] = [0;512]
+    twiddle: Vec<CeltFixedComplex>
+    scale: i32
+    scale_shift: i32
+}
+
+@inline(always)
+@overflow(wrap)
+priv fn celt_ff_add(a: CeltFixedComplex,b: CeltFixedComplex) -> CeltFixedComplex {
+    CeltFixedComplex { r:a.r+b.r,i:a.i+b.i }
+}
+
+@inline(always)
+@overflow(wrap)
+priv fn celt_ff_sub(a: CeltFixedComplex,b: CeltFixedComplex) -> CeltFixedComplex {
+    CeltFixedComplex { r:a.r-b.r,i:a.i-b.i }
+}
+
+@inline(always)
+@overflow(wrap)
+priv fn celt_ff_mul(a: CeltFixedComplex,b: CeltFixedComplex) -> CeltFixedComplex {
+    CeltFixedComplex { r:celt_fix_mul16(b.r,a.r)-celt_fix_mul16(b.i,a.i),i:celt_fix_mul16(b.i,a.r)+celt_fix_mul16(b.r,a.i) }
+}
+
+@inline(always)
+@overflow(wrap)
+priv fn celt_ff_scale(a: CeltFixedComplex,b: i32) -> CeltFixedComplex {
+    CeltFixedComplex { r:celt_fix_mul16(b,a.r),i:celt_fix_mul16(b,a.i) }
+}
+
+@inline(always)
+@overflow(wrap)
+priv fn celt_ff_scale16(a: CeltFixedComplex,b: i32) -> CeltFixedComplex {
+    CeltFixedComplex { r:((a.r.to_i64()*b.to_i16().to_i64())>>16).to_i32(),i:((a.i.to_i64()*b.to_i16().to_i64())>>16).to_i32() }
+}
+
+@overflow(wrap)
+priv fn celt_fixed_fft_new(n: u64,base: u64,standard: bool) -> Option<CeltFixedFft> {
+    if n<2 || n>512 || base<n || base>512 || base%n!=0 { return .None }
+    let ratio=base/n
+    if ratio&(ratio-1)!=0 { return .None }
+    let scale_shift=celt_fix_logi(n.to_i32())
+    let scale=if n==1u64<<scale_shift.to_u64() { 32767 } else { ((1073741824+n.to_i32()/2)/n.to_i32())>>(15-scale_shift) }
+    let f=CeltFixedFft { n,base,twiddle:Vec.with_capacity<CeltFixedComplex>(base),scale,scale_shift }
+    let value=n
+    let p:u64=4
+    loop {
+        while value%p!=0 {
+            p=match p { 4=>2,2=>3,_=>p+2 }
+            if p*p>value { p=value }
+        }
+        if p>5 || f.levels>=10 { return .None }
+        value/=p
+        f.radix[f.levels]=p
+        if p==2 && f.levels>1 { f.radix[f.levels]=4; f.radix[1]=2 }
+        f.levels+=1
+        if value<=1 { break }
+    }
+    for i in 0..f.levels/2 {
+        let a=f.radix[i]
+        let b=f.levels-1-i
+        f.radix[i]=f.radix[b]
+        f.radix[b]=a
+    }
+    value=n
+    for i in 0..f.levels { value/=f.radix[i]; f.remaining[i]=value }
+    for i in 0..n {
+        let v=i
+        let index:u64=0
+        for j in 0..f.levels {
+            index+=(v%f.radix[j])*f.remaining[j]
+            v/=f.radix[j]
+        }
+        f.reverse[i]=index
+    }
+    for i in 0..base {
+        if standard && base==480 {
+            f.twiddle.push(CeltFixedComplex { r:CELT_FIX_TWIDDLE480[2*i].to_i32(),i:CELT_FIX_TWIDDLE480[2*i+1].to_i32() })
+        } else {
+            let phase=-(i.to_i32()<<17)/base.to_i32()
+            f.twiddle.push(CeltFixedComplex { r:celt_fix_cos(phase),i:celt_fix_cos(phase-32768) })
+        }
+    }
+    .Some(f)
+}
+
+@overflow(wrap)
+priv fn celt_ff_radix2(mut x: [CeltFixedComplex],at: u64,m: u64) {
+    for j in 0..m {
+        let a=x[at+j]
+        let b=x[at+j+m]
+        let t=b
+        if m==4 {
+            t=match j {
+                1=>CeltFixedComplex { r:celt_fix_mul16(23170,b.r+b.i),i:celt_fix_mul16(23170,b.i-b.r) },
+                2=>CeltFixedComplex { r:b.i,i:-b.r },
+                3=>CeltFixedComplex { r:celt_fix_mul16(23170,b.i-b.r),i:celt_fix_mul16(23170,-(b.r+b.i)) },
+                _=>b
+            }
+        }
+        x[at+j]=celt_ff_add(a,t)
+        x[at+j+m]=celt_ff_sub(a,t)
+    }
+}
+
+@overflow(wrap)
+priv fn celt_ff_radix4(mut x: [CeltFixedComplex],at: u64,m: u64,j: u64,f: CeltFixedFft,step: u64) {
+    let a=x[at+j]
+    let b=x[at+j+m]
+    let c=x[at+j+2*m]
+    let d=x[at+j+3*m]
+    if m!=1 {
+        b=celt_ff_mul(b,f.twiddle[j*step])
+        c=celt_ff_mul(c,f.twiddle[2*j*step])
+        d=celt_ff_mul(d,f.twiddle[3*j*step])
+    }
+    let s0=celt_ff_sub(a,c)
+    let s1=celt_ff_add(a,c)
+    let s2=celt_ff_add(b,d)
+    let s3=celt_ff_sub(b,d)
+    x[at+j]=celt_ff_add(s1,s2)
+    x[at+j+2*m]=celt_ff_sub(s1,s2)
+    x[at+j+m]=CeltFixedComplex { r:s0.r+s3.i,i:s0.i-s3.r }
+    x[at+j+3*m]=CeltFixedComplex { r:s0.r-s3.i,i:s0.i+s3.r }
+}
+
+@overflow(wrap)
+priv fn celt_ff_radix3(mut x: [CeltFixedComplex],at: u64,m: u64,j: u64,f: CeltFixedFft,step: u64) {
+    let a=x[at+j]
+    let b=celt_ff_mul(x[at+j+m],f.twiddle[j*step])
+    let c=celt_ff_mul(x[at+j+2*m],f.twiddle[2*j*step])
+    let sum=celt_ff_add(b,c)
+    let diff=celt_ff_scale(celt_ff_sub(b,c),-28378)
+    let t=CeltFixedComplex { r:a.r-(sum.r>>1),i:a.i-(sum.i>>1) }
+    x[at+j]=celt_ff_add(a,sum)
+    x[at+j+m]=CeltFixedComplex { r:t.r-diff.i,i:t.i+diff.r }
+    x[at+j+2*m]=CeltFixedComplex { r:t.r+diff.i,i:t.i-diff.r }
+}
+
+@overflow(wrap)
+priv fn celt_ff_radix5(mut x: [CeltFixedComplex],at: u64,m: u64,j: u64,f: CeltFixedFft,step: u64) {
+    let a=x[at+j]
+    let b=celt_ff_mul(x[at+j+m],f.twiddle[j*step])
+    let c=celt_ff_mul(x[at+j+2*m],f.twiddle[2*j*step])
+    let d=celt_ff_mul(x[at+j+3*m],f.twiddle[3*j*step])
+    let e=celt_ff_mul(x[at+j+4*m],f.twiddle[4*j*step])
+    let s7=celt_ff_add(b,e)
+    let s10=celt_ff_sub(b,e)
+    let s8=celt_ff_add(c,d)
+    let s9=celt_ff_sub(c,d)
+    let ya_r:i32=10126
+    let ya_i:i32=-31164
+    let yb_r:i32=-26510
+    let yb_i:i32=-19261
+    let s5=celt_ff_add(a,celt_ff_add(celt_ff_scale(s7,ya_r),celt_ff_scale(s8,yb_r)))
+    let s6=CeltFixedComplex { r:celt_fix_mul16(ya_i,s10.i)+celt_fix_mul16(yb_i,s9.i),i:-(celt_fix_mul16(ya_i,s10.r)+celt_fix_mul16(yb_i,s9.r)) }
+    let s11=celt_ff_add(a,celt_ff_add(celt_ff_scale(s7,yb_r),celt_ff_scale(s8,ya_r)))
+    let s12=CeltFixedComplex { r:celt_fix_mul16(ya_i,s9.i)-celt_fix_mul16(yb_i,s10.i),i:celt_fix_mul16(yb_i,s10.r)-celt_fix_mul16(ya_i,s9.r) }
+    x[at+j]=celt_ff_add(a,celt_ff_add(s7,s8))
+    x[at+j+m]=celt_ff_sub(s5,s6)
+    x[at+j+4*m]=celt_ff_add(s5,s6)
+    x[at+j+2*m]=celt_ff_add(s11,s12)
+    x[at+j+3*m]=celt_ff_sub(s11,s12)
+}
+
+@overflow(wrap)
+priv fn celt_ff_downshift(mut x: [CeltFixedComplex],mut left: i32,bits: i32) {
+    let shift=fix_min(left,bits)
+    left-=shift
+    if shift==1 {
+        for i in 0..x.len() { x[i].r>>=1; x[i].i>>=1 }
+    } else if shift>0 {
+        for i in 0..x.len() {
+            x[i].r=celt_fix_pshr(x[i].r,shift)
+            x[i].i=celt_fix_pshr(x[i].i,shift)
+        }
+    }
+}
+
+@overflow(wrap)
+priv fn celt_fixed_fft_impl(f: CeltFixedFft,mut x: [CeltFixedComplex],downshift: i32) {
+    let left=downshift
+    let i=f.levels
+    while i>0 {
+        i-=1
+        let p=f.radix[i]
+        let m=f.remaining[i]
+        let group=m*p
+        let step=f.base/group
+        celt_ff_downshift(mut x,mut left,if p==2 { 1 } else if p==5 { 3 } else { 2 })
+        for at in 0..f.n/group {
+            let base=at*group
+            if p==2 { celt_ff_radix2(mut x,base,m) }
+            else {
+                for j in 0..m {
+                    match p {
+                        3=>celt_ff_radix3(mut x,base,m,j,f,step),
+                        4=>celt_ff_radix4(mut x,base,m,j,f,step),
+                        5=>celt_ff_radix5(mut x,base,m,j,f,step),
+                        _=>{}
+                    }
+                }
+            }
+        }
+    }
+    let rest=left
+    celt_ff_downshift(mut x,mut left,rest)
+}
+
+@overflow(wrap)
+priv fn celt_fixed_fft(f: CeltFixedFft,input: [CeltFixedComplex],mut out: [CeltFixedComplex],inverse: bool) {
+    for i in 0..f.n {
+        let v=input[i]
+        out[f.reverse[i]]=if inverse { CeltFixedComplex { r:v.r,i:-v.i } } else { celt_ff_scale16(v,f.scale) }
+    }
+    celt_fixed_fft_impl(f,mut out[..f.n],if inverse { 0 } else { f.scale_shift-1 })
+    if inverse { for i in 0..f.n { out[i].i = -out[i].i } }
+}
+
+priv const CELT_FIX_TWIDDLE480: [i16;960] = [
+    32767, 0, 32765, -429, 32757, -858, 32743, -1286, 32723, -1715, 32698, -2143, 32667, -2571, 32631, -2998,
+    32588, -3425, 32541, -3851, 32488, -4277, 32429, -4702, 32365, -5126, 32295, -5549, 32219, -5971, 32138, -6393,
+    32052, -6813, 31960, -7232, 31863, -7650, 31760, -8066, 31651, -8481, 31538, -8895, 31419, -9307, 31294, -9717,
+    31164, -10126, 31029, -10533, 30888, -10938, 30743, -11342, 30592, -11743, 30435, -12142, 30274, -12540, 30107, -12935,
+    29935, -13328, 29758, -13719, 29576, -14107, 29389, -14493, 29197, -14876, 28999, -15257, 28797, -15636, 28590, -16011,
+    28378, -16384, 28161, -16754, 27939, -17121, 27713, -17485, 27482, -17847, 27246, -18205, 27005, -18560, 26760, -18912,
+    26510, -19261, 26255, -19606, 25997, -19948, 25733, -20286, 25466, -20622, 25193, -20953, 24917, -21281, 24636, -21605,
+    24351, -21926, 24062, -22243, 23769, -22556, 23472, -22865, 23170, -23170, 22865, -23472, 22556, -23769, 22243, -24062,
+    21926, -24351, 21605, -24636, 21281, -24917, 20953, -25193, 20622, -25466, 20286, -25733, 19948, -25997, 19606, -26255,
+    19261, -26510, 18912, -26760, 18560, -27005, 18205, -27246, 17847, -27482, 17485, -27713, 17121, -27939, 16754, -28161,
+    16384, -28378, 16011, -28590, 15636, -28797, 15257, -28999, 14876, -29197, 14493, -29389, 14107, -29576, 13719, -29758,
+    13328, -29935, 12935, -30107, 12540, -30274, 12142, -30435, 11743, -30592, 11342, -30743, 10938, -30888, 10533, -31029,
+    10126, -31164, 9717, -31294, 9307, -31419, 8895, -31538, 8481, -31651, 8066, -31760, 7650, -31863, 7232, -31960,
+    6813, -32052, 6393, -32138, 5971, -32219, 5549, -32295, 5126, -32365, 4702, -32429, 4277, -32488, 3851, -32541,
+    3425, -32588, 2998, -32631, 2571, -32667, 2143, -32698, 1715, -32723, 1286, -32743, 858, -32757, 429, -32765,
+    0, -32767, -429, -32765, -858, -32757, -1286, -32743, -1715, -32723, -2143, -32698, -2571, -32667, -2998, -32631,
+    -3425, -32588, -3851, -32541, -4277, -32488, -4702, -32429, -5126, -32365, -5549, -32295, -5971, -32219, -6393, -32138,
+    -6813, -32052, -7232, -31960, -7650, -31863, -8066, -31760, -8481, -31651, -8895, -31538, -9307, -31419, -9717, -31294,
+    -10126, -31164, -10533, -31029, -10938, -30888, -11342, -30743, -11743, -30592, -12142, -30435, -12540, -30274, -12935, -30107,
+    -13328, -29935, -13719, -29758, -14107, -29576, -14493, -29389, -14876, -29197, -15257, -28999, -15636, -28797, -16011, -28590,
+    -16384, -28378, -16754, -28161, -17121, -27939, -17485, -27713, -17847, -27482, -18205, -27246, -18560, -27005, -18912, -26760,
+    -19261, -26510, -19606, -26255, -19948, -25997, -20286, -25733, -20622, -25466, -20953, -25193, -21281, -24917, -21605, -24636,
+    -21926, -24351, -22243, -24062, -22556, -23769, -22865, -23472, -23170, -23170, -23472, -22865, -23769, -22556, -24062, -22243,
+    -24351, -21926, -24636, -21605, -24917, -21281, -25193, -20953, -25466, -20622, -25733, -20286, -25997, -19948, -26255, -19606,
+    -26510, -19261, -26760, -18912, -27005, -18560, -27246, -18205, -27482, -17847, -27713, -17485, -27939, -17121, -28161, -16754,
+    -28378, -16384, -28590, -16011, -28797, -15636, -28999, -15257, -29197, -14876, -29389, -14493, -29576, -14107, -29758, -13719,
+    -29935, -13328, -30107, -12935, -30274, -12540, -30435, -12142, -30592, -11743, -30743, -11342, -30888, -10938, -31029, -10533,
+    -31164, -10126, -31294, -9717, -31419, -9307, -31538, -8895, -31651, -8481, -31760, -8066, -31863, -7650, -31960, -7232,
+    -32052, -6813, -32138, -6393, -32219, -5971, -32295, -5549, -32365, -5126, -32429, -4702, -32488, -4277, -32541, -3851,
+    -32588, -3425, -32631, -2998, -32667, -2571, -32698, -2143, -32723, -1715, -32743, -1286, -32757, -858, -32765, -429,
+    -32767, 0, -32765, 429, -32757, 858, -32743, 1286, -32723, 1715, -32698, 2143, -32667, 2571, -32631, 2998,
+    -32588, 3425, -32541, 3851, -32488, 4277, -32429, 4702, -32365, 5126, -32295, 5549, -32219, 5971, -32138, 6393,
+    -32052, 6813, -31960, 7232, -31863, 7650, -31760, 8066, -31651, 8481, -31538, 8895, -31419, 9307, -31294, 9717,
+    -31164, 10126, -31029, 10533, -30888, 10938, -30743, 11342, -30592, 11743, -30435, 12142, -30274, 12540, -30107, 12935,
+    -29935, 13328, -29758, 13719, -29576, 14107, -29389, 14493, -29197, 14876, -28999, 15257, -28797, 15636, -28590, 16011,
+    -28378, 16384, -28161, 16754, -27939, 17121, -27713, 17485, -27482, 17847, -27246, 18205, -27005, 18560, -26760, 18912,
+    -26510, 19261, -26255, 19606, -25997, 19948, -25733, 20286, -25466, 20622, -25193, 20953, -24917, 21281, -24636, 21605,
+    -24351, 21926, -24062, 22243, -23769, 22556, -23472, 22865, -23170, 23170, -22865, 23472, -22556, 23769, -22243, 24062,
+    -21926, 24351, -21605, 24636, -21281, 24917, -20953, 25193, -20622, 25466, -20286, 25733, -19948, 25997, -19606, 26255,
+    -19261, 26510, -18912, 26760, -18560, 27005, -18205, 27246, -17847, 27482, -17485, 27713, -17121, 27939, -16754, 28161,
+    -16384, 28378, -16011, 28590, -15636, 28797, -15257, 28999, -14876, 29197, -14493, 29389, -14107, 29576, -13719, 29758,
+    -13328, 29935, -12935, 30107, -12540, 30274, -12142, 30435, -11743, 30592, -11342, 30743, -10938, 30888, -10533, 31029,
+    -10126, 31164, -9717, 31294, -9307, 31419, -8895, 31538, -8481, 31651, -8066, 31760, -7650, 31863, -7232, 31960,
+    -6813, 32052, -6393, 32138, -5971, 32219, -5549, 32295, -5126, 32365, -4702, 32429, -4277, 32488, -3851, 32541,
+    -3425, 32588, -2998, 32631, -2571, 32667, -2143, 32698, -1715, 32723, -1286, 32743, -858, 32757, -429, 32765,
+    0, 32767, 429, 32765, 858, 32757, 1286, 32743, 1715, 32723, 2143, 32698, 2571, 32667, 2998, 32631,
+    3425, 32588, 3851, 32541, 4277, 32488, 4702, 32429, 5126, 32365, 5549, 32295, 5971, 32219, 6393, 32138,
+    6813, 32052, 7232, 31960, 7650, 31863, 8066, 31760, 8481, 31651, 8895, 31538, 9307, 31419, 9717, 31294,
+    10126, 31164, 10533, 31029, 10938, 30888, 11342, 30743, 11743, 30592, 12142, 30435, 12540, 30274, 12935, 30107,
+    13328, 29935, 13719, 29758, 14107, 29576, 14493, 29389, 14876, 29197, 15257, 28999, 15636, 28797, 16011, 28590,
+    16384, 28378, 16754, 28161, 17121, 27939, 17485, 27713, 17847, 27482, 18205, 27246, 18560, 27005, 18912, 26760,
+    19261, 26510, 19606, 26255, 19948, 25997, 20286, 25733, 20622, 25466, 20953, 25193, 21281, 24917, 21605, 24636,
+    21926, 24351, 22243, 24062, 22556, 23769, 22865, 23472, 23170, 23170, 23472, 22865, 23769, 22556, 24062, 22243,
+    24351, 21926, 24636, 21605, 24917, 21281, 25193, 20953, 25466, 20622, 25733, 20286, 25997, 19948, 26255, 19606,
+    26510, 19261, 26760, 18912, 27005, 18560, 27246, 18205, 27482, 17847, 27713, 17485, 27939, 17121, 28161, 16754,
+    28378, 16384, 28590, 16011, 28797, 15636, 28999, 15257, 29197, 14876, 29389, 14493, 29576, 14107, 29758, 13719,
+    29935, 13328, 30107, 12935, 30274, 12540, 30435, 12142, 30592, 11743, 30743, 11342, 30888, 10938, 31029, 10533,
+    31164, 10126, 31294, 9717, 31419, 9307, 31538, 8895, 31651, 8481, 31760, 8066, 31863, 7650, 31960, 7232,
+    32052, 6813, 32138, 6393, 32219, 5971, 32295, 5549, 32365, 5126, 32429, 4702, 32488, 4277, 32541, 3851,
+    32588, 3425, 32631, 2998, 32667, 2571, 32698, 2143, 32723, 1715, 32743, 1286, 32757, 858, 32765, 429,
+]

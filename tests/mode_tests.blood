@@ -140,3 +140,21 @@ test "fixed celt pvq round trip" {
     assert d.rng==range
     for i in 0..32u64 { assert x[i]==y[i] }
 }
+
+test "fixed celt fft and mdct" {
+    if celt_mode_new(44100,480) is .Some(mode) {
+        if celt_fixed_mdct_new(mode) is .Some(m) {
+            let k=CeltFixedMdctScratch {}
+            let input=[0i32;1536]
+            let freq=[0i32;1024]
+            let output=[0i32;1536]
+            let n=mode.short<<mode.max_lm
+            for i in 0..n+mode.overlap { input[i]=(((i*149)%307).to_i32()-153)<<12 }
+            assert celt_fixed_mdct_forward(m,mut k,input[..n+mode.overlap],mode.max_lm,mut freq[..n])
+            assert celt_fixed_mdct_backward(m,mut k,freq[..n],mode.max_lm,mut output[..n+mode.overlap/2])
+            let some=false
+            for i in 0..n { some=some||output[i]!=0 }
+            assert some
+        } else { assert false }
+    } else { assert false }
+}
