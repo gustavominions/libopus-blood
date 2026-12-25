@@ -1,0 +1,37 @@
+namespace opus
+@overflow(wrap)
+priv fn rdovae_hash(h0:u64,x:[f32]) -> u64 {
+    let h=h0
+    for v in x {h=(h^v.to_bits().to_u64())*1099511628211}
+    h
+}
+
+@overflow(wrap)
+pub fn main() -> u8 needs {std.sys.Stdio,std.sys.Fs} fails {std.sys.IoError} {
+    let data=std.sys.Fs.read("weights_blob_dred.bin")?
+    let weights=match NeuralWeights.new(data) {.Some(v)=>v,_=>return 1}
+    let e=match DredNeuralEncoder.new(weights) {.Some(v)=>v,_=>return 2}
+    let d=match DredNeuralDecoder.new(weights) {.Some(v)=>v,_=>return 3}
+    for trial in 0..128u64 {
+        let seed:u32=0x49371f13+trial.to_u32()
+        let st=DredNeuralEncState.new()
+        let p=DredLatentPacket {count:1+trial%26}
+        let input=[0.0f32;40]
+        let h:u64=14695981039346656037
+        for i in 0..p.count {
+            for j in 0..40u64 {
+                seed=celt_rand(seed)
+                input[j]=((seed>>16).to_i32()-32768).to_f32()/32768.0
+            }
+            if !e.frame(mut st,input,mut p.latents[i][..25],mut p.state) {return 4}
+            h=rdovae_hash(h,p.latents[i][..25])
+            h=rdovae_hash(h,p.state)
+            p.latents[i][25]=(trial%16).to_f32()*0.125-1.0
+        }
+        let output=[0.0f32;2080]
+        if d.features(p,mut output)!=.Some(4*p.count) {return 5}
+        h=rdovae_hash(h,output[..80*p.count])
+        std.sys.Stdio.write_out(std.bytes.of_str("$trial $h\n"))?
+    }
+    0
+}

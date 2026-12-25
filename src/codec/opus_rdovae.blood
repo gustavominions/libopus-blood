@@ -1,0 +1,176 @@
+// Copyright (c) 2022 Amazon.
+// See LICENSE.
+namespace opus
+
+priv struct DredNeuralBlock {
+    input:NeuralLinear
+    recurrent:NeuralLinear
+    dense:NeuralLinear
+    conv:NeuralLinear
+    glu:Option<NeuralLinear>=.None
+}
+
+pub struct DredNeuralDecoder {
+    dense:NeuralLinear
+    hidden:NeuralLinear
+    init:NeuralLinear
+    output:NeuralLinear
+    blocks:Vec<DredNeuralBlock>
+}
+
+pub struct DredNeuralEncoder {
+    dense:NeuralLinear
+    output:NeuralLinear
+    state_hidden:NeuralLinear
+    state_output:NeuralLinear
+    blocks:Vec<DredNeuralBlock>
+}
+
+pub struct DredNeuralEncState {
+    gru:[[f32;32];5]=[[0.0;32];5]
+    conv:[[f32;128];5]=[[0.0;128];5]
+}
+
+pub fn DredNeuralEncState.new() -> DredNeuralEncState {DredNeuralEncState {}}
+pub fn DredNeuralEncState.reset(mut s:DredNeuralEncState) {s=DredNeuralEncState {}}
+
+pub fn DredNeuralDecoder.new(w:NeuralWeights) -> Option<DredNeuralDecoder> {
+    let blocks=Vec.new<DredNeuralBlock>()
+    blocks.push(DredNeuralBlock {
+        input:neural_load_linear(w,NeuralLinearSpec {bias:"dec_gru1_input_bias", subias:"dec_gru1_input_subias", weights:"dec_gru1_input_weights_int8", floats:"dec_gru1_input_weights_float", indices:"dec_gru1_input_weights_idx", scale:"dec_gru1_input_scale", inputs:96, outputs:192})?,
+        recurrent:neural_load_linear(w,NeuralLinearSpec {bias:"dec_gru1_recurrent_bias", subias:"dec_gru1_recurrent_subias", weights:"dec_gru1_recurrent_weights_int8", floats:"dec_gru1_recurrent_weights_float", scale:"dec_gru1_recurrent_scale", inputs:64, outputs:192})?,
+        dense:neural_load_linear(w,NeuralLinearSpec {bias:"dec_conv_dense1_bias", subias:"dec_conv_dense1_subias", weights:"dec_conv_dense1_weights_int8", floats:"dec_conv_dense1_weights_float", indices:"dec_conv_dense1_weights_idx", scale:"dec_conv_dense1_scale", inputs:160, outputs:32})?,
+        conv:neural_load_linear(w,NeuralLinearSpec {bias:"dec_conv1_bias", subias:"dec_conv1_subias", weights:"dec_conv1_weights_int8", floats:"dec_conv1_weights_float", scale:"dec_conv1_scale", inputs:64, outputs:32})?,
+        glu:.Some(neural_load_linear(w,NeuralLinearSpec {bias:"dec_glu1_bias", subias:"dec_glu1_subias", weights:"dec_glu1_weights_int8", floats:"dec_glu1_weights_float", scale:"dec_glu1_scale", inputs:64, outputs:64})?),
+    })
+    blocks.push(DredNeuralBlock {
+        input:neural_load_linear(w,NeuralLinearSpec {bias:"dec_gru2_input_bias", subias:"dec_gru2_input_subias", weights:"dec_gru2_input_weights_int8", floats:"dec_gru2_input_weights_float", indices:"dec_gru2_input_weights_idx", scale:"dec_gru2_input_scale", inputs:192, outputs:192})?,
+        recurrent:neural_load_linear(w,NeuralLinearSpec {bias:"dec_gru2_recurrent_bias", subias:"dec_gru2_recurrent_subias", weights:"dec_gru2_recurrent_weights_int8", floats:"dec_gru2_recurrent_weights_float", scale:"dec_gru2_recurrent_scale", inputs:64, outputs:192})?,
+        dense:neural_load_linear(w,NeuralLinearSpec {bias:"dec_conv_dense2_bias", subias:"dec_conv_dense2_subias", weights:"dec_conv_dense2_weights_int8", floats:"dec_conv_dense2_weights_float", indices:"dec_conv_dense2_weights_idx", scale:"dec_conv_dense2_scale", inputs:256, outputs:32})?,
+        conv:neural_load_linear(w,NeuralLinearSpec {bias:"dec_conv2_bias", subias:"dec_conv2_subias", weights:"dec_conv2_weights_int8", floats:"dec_conv2_weights_float", scale:"dec_conv2_scale", inputs:64, outputs:32})?,
+        glu:.Some(neural_load_linear(w,NeuralLinearSpec {bias:"dec_glu2_bias", subias:"dec_glu2_subias", weights:"dec_glu2_weights_int8", floats:"dec_glu2_weights_float", scale:"dec_glu2_scale", inputs:64, outputs:64})?),
+    })
+    blocks.push(DredNeuralBlock {
+        input:neural_load_linear(w,NeuralLinearSpec {bias:"dec_gru3_input_bias", subias:"dec_gru3_input_subias", weights:"dec_gru3_input_weights_int8", floats:"dec_gru3_input_weights_float", indices:"dec_gru3_input_weights_idx", scale:"dec_gru3_input_scale", inputs:288, outputs:192})?,
+        recurrent:neural_load_linear(w,NeuralLinearSpec {bias:"dec_gru3_recurrent_bias", subias:"dec_gru3_recurrent_subias", weights:"dec_gru3_recurrent_weights_int8", floats:"dec_gru3_recurrent_weights_float", scale:"dec_gru3_recurrent_scale", inputs:64, outputs:192})?,
+        dense:neural_load_linear(w,NeuralLinearSpec {bias:"dec_conv_dense3_bias", subias:"dec_conv_dense3_subias", weights:"dec_conv_dense3_weights_int8", floats:"dec_conv_dense3_weights_float", indices:"dec_conv_dense3_weights_idx", scale:"dec_conv_dense3_scale", inputs:352, outputs:32})?,
+        conv:neural_load_linear(w,NeuralLinearSpec {bias:"dec_conv3_bias", subias:"dec_conv3_subias", weights:"dec_conv3_weights_int8", floats:"dec_conv3_weights_float", scale:"dec_conv3_scale", inputs:64, outputs:32})?,
+        glu:.Some(neural_load_linear(w,NeuralLinearSpec {bias:"dec_glu3_bias", subias:"dec_glu3_subias", weights:"dec_glu3_weights_int8", floats:"dec_glu3_weights_float", scale:"dec_glu3_scale", inputs:64, outputs:64})?),
+    })
+    blocks.push(DredNeuralBlock {
+        input:neural_load_linear(w,NeuralLinearSpec {bias:"dec_gru4_input_bias", subias:"dec_gru4_input_subias", weights:"dec_gru4_input_weights_int8", floats:"dec_gru4_input_weights_float", indices:"dec_gru4_input_weights_idx", scale:"dec_gru4_input_scale", inputs:384, outputs:192})?,
+        recurrent:neural_load_linear(w,NeuralLinearSpec {bias:"dec_gru4_recurrent_bias", subias:"dec_gru4_recurrent_subias", weights:"dec_gru4_recurrent_weights_int8", floats:"dec_gru4_recurrent_weights_float", scale:"dec_gru4_recurrent_scale", inputs:64, outputs:192})?,
+        dense:neural_load_linear(w,NeuralLinearSpec {bias:"dec_conv_dense4_bias", subias:"dec_conv_dense4_subias", weights:"dec_conv_dense4_weights_int8", floats:"dec_conv_dense4_weights_float", indices:"dec_conv_dense4_weights_idx", scale:"dec_conv_dense4_scale", inputs:448, outputs:32})?,
+        conv:neural_load_linear(w,NeuralLinearSpec {bias:"dec_conv4_bias", subias:"dec_conv4_subias", weights:"dec_conv4_weights_int8", floats:"dec_conv4_weights_float", scale:"dec_conv4_scale", inputs:64, outputs:32})?,
+        glu:.Some(neural_load_linear(w,NeuralLinearSpec {bias:"dec_glu4_bias", subias:"dec_glu4_subias", weights:"dec_glu4_weights_int8", floats:"dec_glu4_weights_float", scale:"dec_glu4_scale", inputs:64, outputs:64})?),
+    })
+    blocks.push(DredNeuralBlock {
+        input:neural_load_linear(w,NeuralLinearSpec {bias:"dec_gru5_input_bias", subias:"dec_gru5_input_subias", weights:"dec_gru5_input_weights_int8", floats:"dec_gru5_input_weights_float", indices:"dec_gru5_input_weights_idx", scale:"dec_gru5_input_scale", inputs:480, outputs:192})?,
+        recurrent:neural_load_linear(w,NeuralLinearSpec {bias:"dec_gru5_recurrent_bias", subias:"dec_gru5_recurrent_subias", weights:"dec_gru5_recurrent_weights_int8", floats:"dec_gru5_recurrent_weights_float", scale:"dec_gru5_recurrent_scale", inputs:64, outputs:192})?,
+        dense:neural_load_linear(w,NeuralLinearSpec {bias:"dec_conv_dense5_bias", subias:"dec_conv_dense5_subias", weights:"dec_conv_dense5_weights_int8", floats:"dec_conv_dense5_weights_float", indices:"dec_conv_dense5_weights_idx", scale:"dec_conv_dense5_scale", inputs:544, outputs:32})?,
+        conv:neural_load_linear(w,NeuralLinearSpec {bias:"dec_conv5_bias", subias:"dec_conv5_subias", weights:"dec_conv5_weights_int8", floats:"dec_conv5_weights_float", scale:"dec_conv5_scale", inputs:64, outputs:32})?,
+        glu:.Some(neural_load_linear(w,NeuralLinearSpec {bias:"dec_glu5_bias", subias:"dec_glu5_subias", weights:"dec_glu5_weights_int8", floats:"dec_glu5_weights_float", scale:"dec_glu5_scale", inputs:64, outputs:64})?),
+    })
+    .Some(DredNeuralDecoder {blocks,
+        dense:neural_load_linear(w,NeuralLinearSpec {bias:"dec_dense1_bias", floats:"dec_dense1_weights_float", inputs:26, outputs:96})?,
+        hidden:neural_load_linear(w,NeuralLinearSpec {bias:"dec_hidden_init_bias", floats:"dec_hidden_init_weights_float", inputs:50, outputs:128})?,
+        init:neural_load_linear(w,NeuralLinearSpec {bias:"dec_gru_init_bias", subias:"dec_gru_init_subias", weights:"dec_gru_init_weights_int8", floats:"dec_gru_init_weights_float", indices:"dec_gru_init_weights_idx", scale:"dec_gru_init_scale", inputs:128, outputs:320})?,
+        output:neural_load_linear(w,NeuralLinearSpec {bias:"dec_output_bias", subias:"dec_output_subias", weights:"dec_output_weights_int8", floats:"dec_output_weights_float", indices:"dec_output_weights_idx", scale:"dec_output_scale", inputs:576, outputs:80})?,
+    })
+}
+
+pub fn DredNeuralEncoder.new(w:NeuralWeights) -> Option<DredNeuralEncoder> {
+    let blocks=Vec.new<DredNeuralBlock>()
+    blocks.push(DredNeuralBlock {
+        input:neural_load_linear(w,NeuralLinearSpec {bias:"enc_gru1_input_bias", subias:"enc_gru1_input_subias", weights:"enc_gru1_input_weights_int8", floats:"enc_gru1_input_weights_float", indices:"enc_gru1_input_weights_idx", scale:"enc_gru1_input_scale", inputs:64, outputs:96})?,
+        recurrent:neural_load_linear(w,NeuralLinearSpec {bias:"enc_gru1_recurrent_bias", subias:"enc_gru1_recurrent_subias", weights:"enc_gru1_recurrent_weights_int8", floats:"enc_gru1_recurrent_weights_float", scale:"enc_gru1_recurrent_scale", inputs:32, outputs:96})?,
+        dense:neural_load_linear(w,NeuralLinearSpec {bias:"enc_conv_dense1_bias", subias:"enc_conv_dense1_subias", weights:"enc_conv_dense1_weights_int8", floats:"enc_conv_dense1_weights_float", indices:"enc_conv_dense1_weights_idx", scale:"enc_conv_dense1_scale", inputs:96, outputs:64})?,
+        conv:neural_load_linear(w,NeuralLinearSpec {bias:"enc_conv1_bias", subias:"enc_conv1_subias", weights:"enc_conv1_weights_int8", floats:"enc_conv1_weights_float", scale:"enc_conv1_scale", inputs:128, outputs:64})?,
+    })
+    blocks.push(DredNeuralBlock {
+        input:neural_load_linear(w,NeuralLinearSpec {bias:"enc_gru2_input_bias", subias:"enc_gru2_input_subias", weights:"enc_gru2_input_weights_int8", floats:"enc_gru2_input_weights_float", indices:"enc_gru2_input_weights_idx", scale:"enc_gru2_input_scale", inputs:160, outputs:96})?,
+        recurrent:neural_load_linear(w,NeuralLinearSpec {bias:"enc_gru2_recurrent_bias", subias:"enc_gru2_recurrent_subias", weights:"enc_gru2_recurrent_weights_int8", floats:"enc_gru2_recurrent_weights_float", scale:"enc_gru2_recurrent_scale", inputs:32, outputs:96})?,
+        dense:neural_load_linear(w,NeuralLinearSpec {bias:"enc_conv_dense2_bias", subias:"enc_conv_dense2_subias", weights:"enc_conv_dense2_weights_int8", floats:"enc_conv_dense2_weights_float", indices:"enc_conv_dense2_weights_idx", scale:"enc_conv_dense2_scale", inputs:192, outputs:64})?,
+        conv:neural_load_linear(w,NeuralLinearSpec {bias:"enc_conv2_bias", subias:"enc_conv2_subias", weights:"enc_conv2_weights_int8", floats:"enc_conv2_weights_float", scale:"enc_conv2_scale", inputs:128, outputs:64})?,
+    })
+    blocks.push(DredNeuralBlock {
+        input:neural_load_linear(w,NeuralLinearSpec {bias:"enc_gru3_input_bias", subias:"enc_gru3_input_subias", weights:"enc_gru3_input_weights_int8", floats:"enc_gru3_input_weights_float", indices:"enc_gru3_input_weights_idx", scale:"enc_gru3_input_scale", inputs:256, outputs:96})?,
+        recurrent:neural_load_linear(w,NeuralLinearSpec {bias:"enc_gru3_recurrent_bias", subias:"enc_gru3_recurrent_subias", weights:"enc_gru3_recurrent_weights_int8", floats:"enc_gru3_recurrent_weights_float", scale:"enc_gru3_recurrent_scale", inputs:32, outputs:96})?,
+        dense:neural_load_linear(w,NeuralLinearSpec {bias:"enc_conv_dense3_bias", subias:"enc_conv_dense3_subias", weights:"enc_conv_dense3_weights_int8", floats:"enc_conv_dense3_weights_float", indices:"enc_conv_dense3_weights_idx", scale:"enc_conv_dense3_scale", inputs:288, outputs:64})?,
+        conv:neural_load_linear(w,NeuralLinearSpec {bias:"enc_conv3_bias", subias:"enc_conv3_subias", weights:"enc_conv3_weights_int8", floats:"enc_conv3_weights_float", scale:"enc_conv3_scale", inputs:128, outputs:64})?,
+    })
+    blocks.push(DredNeuralBlock {
+        input:neural_load_linear(w,NeuralLinearSpec {bias:"enc_gru4_input_bias", subias:"enc_gru4_input_subias", weights:"enc_gru4_input_weights_int8", floats:"enc_gru4_input_weights_float", indices:"enc_gru4_input_weights_idx", scale:"enc_gru4_input_scale", inputs:352, outputs:96})?,
+        recurrent:neural_load_linear(w,NeuralLinearSpec {bias:"enc_gru4_recurrent_bias", subias:"enc_gru4_recurrent_subias", weights:"enc_gru4_recurrent_weights_int8", floats:"enc_gru4_recurrent_weights_float", scale:"enc_gru4_recurrent_scale", inputs:32, outputs:96})?,
+        dense:neural_load_linear(w,NeuralLinearSpec {bias:"enc_conv_dense4_bias", subias:"enc_conv_dense4_subias", weights:"enc_conv_dense4_weights_int8", floats:"enc_conv_dense4_weights_float", indices:"enc_conv_dense4_weights_idx", scale:"enc_conv_dense4_scale", inputs:384, outputs:64})?,
+        conv:neural_load_linear(w,NeuralLinearSpec {bias:"enc_conv4_bias", subias:"enc_conv4_subias", weights:"enc_conv4_weights_int8", floats:"enc_conv4_weights_float", scale:"enc_conv4_scale", inputs:128, outputs:64})?,
+    })
+    blocks.push(DredNeuralBlock {
+        input:neural_load_linear(w,NeuralLinearSpec {bias:"enc_gru5_input_bias", subias:"enc_gru5_input_subias", weights:"enc_gru5_input_weights_int8", floats:"enc_gru5_input_weights_float", indices:"enc_gru5_input_weights_idx", scale:"enc_gru5_input_scale", inputs:448, outputs:96})?,
+        recurrent:neural_load_linear(w,NeuralLinearSpec {bias:"enc_gru5_recurrent_bias", subias:"enc_gru5_recurrent_subias", weights:"enc_gru5_recurrent_weights_int8", floats:"enc_gru5_recurrent_weights_float", scale:"enc_gru5_recurrent_scale", inputs:32, outputs:96})?,
+        dense:neural_load_linear(w,NeuralLinearSpec {bias:"enc_conv_dense5_bias", subias:"enc_conv_dense5_subias", weights:"enc_conv_dense5_weights_int8", floats:"enc_conv_dense5_weights_float", indices:"enc_conv_dense5_weights_idx", scale:"enc_conv_dense5_scale", inputs:480, outputs:64})?,
+        conv:neural_load_linear(w,NeuralLinearSpec {bias:"enc_conv5_bias", subias:"enc_conv5_subias", weights:"enc_conv5_weights_int8", floats:"enc_conv5_weights_float", scale:"enc_conv5_scale", inputs:128, outputs:64})?,
+    })
+    .Some(DredNeuralEncoder {blocks,
+        dense:neural_load_linear(w,NeuralLinearSpec {bias:"enc_dense1_bias", floats:"enc_dense1_weights_float", inputs:40, outputs:64})?,
+        output:neural_load_linear(w,NeuralLinearSpec {bias:"enc_zdense_bias", subias:"enc_zdense_subias", weights:"enc_zdense_weights_int8", floats:"enc_zdense_weights_float", scale:"enc_zdense_scale", inputs:544, outputs:32})?,
+        state_hidden:neural_load_linear(w,NeuralLinearSpec {bias:"gdense1_bias", subias:"gdense1_subias", weights:"gdense1_weights_int8", floats:"gdense1_weights_float", indices:"gdense1_weights_idx", scale:"gdense1_scale", inputs:544, outputs:128})?,
+        state_output:neural_load_linear(w,NeuralLinearSpec {bias:"gdense2_bias", subias:"gdense2_subias", weights:"gdense2_weights_int8", floats:"gdense2_weights_float", scale:"gdense2_scale", inputs:128, outputs:56})?,
+    })
+}
+
+
+pub fn DredNeuralDecoder.features(m:DredNeuralDecoder,p:DredLatentPacket,mut output:[f32]) -> Option<u64> {
+    if p.count>26||output.len()<80*p.count {return .None}
+    let gru=[[0.0f32;64];5]
+    let conv=[[0.0f32;32];5]
+    let hidden=[0.0f32;128]
+    let initial=[0.0f32;320]
+    neural_dense(m.hidden,mut hidden,p.state,.Tanh)
+    neural_dense(m.init,mut initial,hidden,.Tanh)
+    for j in 0..5u64 {for i in 0..64u64 {gru[j][i]=initial[j*64+i]}}
+    let buf=[0.0f32;576]
+    let tmp=[0.0f32;32]
+    for f in 0..p.count {
+        neural_dense(m.dense,mut buf[..96],p.latents[f],.Tanh)
+        let at:u64=96
+        for j in 0..5u64 {
+            let b=m.blocks[j]
+            neural_gru(b.input,b.recurrent,mut gru[j],buf[..at])
+            if b.glu is .Some(g) {neural_glu(g,mut buf[at..at+64],gru[j])}
+            else {return .None}
+            at+=64
+            neural_dense(b.dense,mut tmp,buf[..at],.Tanh)
+            neural_conv1d(b.conv,mut buf[at..at+32],mut conv[j],tmp,1,.Tanh)
+            at+=32
+        }
+        neural_dense(m.output,mut output[f*80..(f+1)*80],buf,.Linear)
+    }
+    .Some(4*p.count)
+}
+
+pub fn DredNeuralEncoder.frame(m:DredNeuralEncoder,mut s:DredNeuralEncState,features:[f32],mut latent:[f32],mut initial:[f32]) -> bool {
+    if features.len()!=40||latent.len()<25||initial.len()<50 {return false}
+    let buf=[0.0f32;544]
+    let tmp=[0.0f32;64]
+    neural_dense(m.dense,mut buf[..64],features,.Tanh)
+    let at:u64=64
+    for j in 0..5u64 {
+        let b=m.blocks[j]
+        neural_gru(b.input,b.recurrent,mut s.gru[j],buf[..at])
+        for i in 0..32u64 {buf[at+i]=s.gru[j][i]}
+        at+=32
+        neural_dense(b.dense,mut tmp,buf[..at],.Tanh)
+        neural_conv1d(b.conv,mut buf[at..at+64],mut s.conv[j],tmp,if j==0 {1} else {2},.Tanh)
+        at+=64
+    }
+    let z=[0.0f32;32]
+    neural_dense(m.output,mut z,buf,.Linear)
+    for i in 0..25u64 {latent[i]=z[i]}
+    let hidden=[0.0f32;128]
+    let padded=[0.0f32;56]
+    neural_dense(m.state_hidden,mut hidden,buf,.Tanh)
+    neural_dense(m.state_output,mut padded,hidden,.Linear)
+    for i in 0..50u64 {initial[i]=padded[i]}
+    true
+}

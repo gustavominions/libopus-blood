@@ -587,3 +587,21 @@ test "dred latent payload" {
         } else {assert false}
     } else {assert false}
 }
+
+test "neural weight validation" {
+    let data=[0u8;128]
+    data[0]=68;data[1]=78;data[2]=78;data[3]=119
+    data[12]=4;data[16]=64;data[20]=120
+    data[66]=128;data[67]=63
+    if NeuralWeights.new(data) is .Some(w) {
+        assert w.count()==1
+        if neural_load_linear(w,NeuralLinearSpec {floats:"x",inputs:1,outputs:1}) is .Some(l) {
+            let y=[0.0f32;1]
+            neural_dense(l,mut y,[0.5f32],.Linear)
+            assert y[0]==0.5
+        } else {assert false}
+    } else {assert false}
+    assert NeuralWeights.new(data[..127]) is .None
+    data[12]=65
+    assert NeuralWeights.new(data) is .None
+}

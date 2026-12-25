@@ -21,3 +21,6 @@ out/
 *.bit
 *.profraw
 *.profdata
+
+# local neural model blobs
+weights_blob*.bin
