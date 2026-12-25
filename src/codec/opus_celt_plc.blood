@@ -58,8 +58,10 @@ priv fn plc_pitch(mem: [f32], chans: u64, mut w: [f32], mut t: [f32]) -> u64 {
 priv fn celt_conceal(mut s: CeltDecoder, mut k: CeltScratch, n: u64, lm: u64, start: u64, end: u64) {
     let neural=false
     let dred=false
+    let last_neural=false
     if start==0&&s.neural is .Some(original) {
         let v=original
+        last_neural=v.last
         dred=v.state.fill_pos>v.state.read_pos
         neural=dred||(s.neural_complexity>=5&&s.plc_duration<80&&!s.plc_noise)
         if neural&&!v.last {celt_neural_prepare(s,mut v)}
@@ -98,9 +100,10 @@ priv fn celt_conceal(mut s: CeltDecoder, mut k: CeltScratch, n: u64, lm: u64, st
         s.fold = false
         s.plc_noise = true
     } else {
-        if !s.fold { s.plc_pitch = plc_pitch(s.mem, s.chans, mut k.w, mut k.pitch) }
-        let fade: f32 = if s.fold && duration.to_u64() * 120 >= s.plc_pitch { 0.8 } else { 1.0 }
-        for c in 0..s.chans { plc_repeat(mut s, mut k.w, c, n, fade) }
+        let fresh=!s.fold||(last_neural&&!neural)
+        if fresh {s.plc_pitch=plc_pitch(s.mem,s.chans,mut k.w,mut k.pitch)}
+        let fade:f32=if !fresh&&duration.to_u64()*120>=s.plc_pitch {0.8} else {1.0}
+        for c in 0..s.chans {plc_repeat(mut s,mut k.w,c,n,fade,fresh)}
         if neural {
             if s.neural is .Some(original) {
                 let v=original
@@ -122,14 +125,14 @@ priv fn celt_conceal(mut s: CeltDecoder, mut k: CeltScratch, n: u64, lm: u64, st
 
 /// Continues channel `c` by repeating the last period through the LPC filter.
 @overflow(wrap)
-priv fn plc_repeat(mut s: CeltDecoder, mut w: [f32], c: u64, n: u64, fade: f32) {
+priv fn plc_repeat(mut s: CeltDecoder, mut w: [f32], c: u64, n: u64, fade: f32,fresh:bool) {
     let base = c * CELT_MEM
     let pitch = s.plc_pitch
     let len = if 2 * pitch > 1024 { 2 * pitch } else { 1024 }
     let end = len + 24
     let exc = 1464u64
     opus_copy(mut w[..end], s.mem[base + CELT_HISTORY - end..base + CELT_HISTORY])
-    if !s.fold {
+    if fresh {
         for i in 0..1024u64 { w[exc + i] = w[end - 1024 + i] }
         for i in 0..120u64 {
             w[exc + i] *= CELT_WINDOW120[i]
@@ -146,7 +149,7 @@ priv fn plc_repeat(mut s: CeltDecoder, mut w: [f32], c: u64, n: u64, fade: f32) 
     for i in 0..24u64 { back[i] = s.lpc[c * 24 + 23 - i] }
     for i in 0..len { w[exc + i] = w[24 + i] + plc_dot(back, w[i..i + 24]) }
     let e1 = 1.0 + celt_energy(w[exc + len - pitch..exc + len])
-    if !s.fold {
+    if fresh {
         let e2 = 1.0 + celt_energy(w[exc + len - 2 * pitch..exc + len - pitch])
         s.plc_decay[c] = (std.f32.min(e1, e2) / e2).sqrt()
     }
