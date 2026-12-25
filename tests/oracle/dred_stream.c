@@ -33,7 +33,7 @@ int main(int argc,char **argv)
         float pcm[23040];
         unsigned char act[416]={0},buf[1000];
         uint64_t h=UINT64_C(14695981039346656037);
-        for(int i=0;i<24;i++){
+        for(int i=0;i<72;i++){
             int n=rate*durations[(trial/12+i)%7]/400;
             int active=trial%3==0?1:trial%3==1?i%8<4:i%7>=4;
             for(int j=0;j<n*channels;j++)pcm[j]=((int32_t)(next(&seed)>>16)-32768)*(1.f/65536);
