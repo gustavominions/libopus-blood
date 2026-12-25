@@ -38,7 +38,7 @@ int main(void)
             opus_encoder_ctl(st,OPUS_SET_PACKET_LOSS_PERC(variation==0?15:0));
         }
         if(mode==6){opus_encoder_ctl(st,OPUS_SET_DTX(1));opus_encoder_ctl(st,OPUS_SET_SIGNAL(OPUS_SIGNAL_MUSIC));}
-        int16_t pcm[11520];
+        int16_t pcm[23040];
         int period=rate/500*ch;
         for(int i=0;i<len*ch;i++){
             int v=((int32_t)(next(&seed)&65535)-32768)>>(trial%7);
@@ -47,7 +47,7 @@ int main(void)
         }
         unsigned char bytes[7664]={0};
         #ifdef ENABLE_RES24
-        int32_t input[11520];
+        int32_t input[23040];
         for(int i=0;i<len*ch;i++)input[i]=(int32_t)pcm[i]*256+(pcm[i]==0?0:(i*137+trial*19)%256);
         int n=opus_encode24(st,input,len,bytes,sizeof(bytes));
 #else

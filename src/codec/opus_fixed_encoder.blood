@@ -751,7 +751,7 @@ priv fn fixed_enc_silk_control(mut e: OpusFixedEncoder, total: i32, limit: i32, 
     e.control.bitrate = total
     if hybrid {
         e.control.bitrate = enc_hybrid_rate(total, e.s.bandwidth, long, e.config.vbr, e.control.lbrr, stream)
-        if !e.celt.has_mask {gain=32767-(celt_fix_exp2(e.control.bitrate-total)>>1)}
+        if !e.celt.has_mask {gain=(32767-(celt_fix_exp2(e.control.bitrate-total)>>1)).to_i16().to_i32()}
     }
     if e.celt.has_mask&&e.config.vbr&&!e.lfe {
         let bands:u64=if e.s.bandwidth==0 {13} else if e.s.bandwidth==1 {15} else {17}

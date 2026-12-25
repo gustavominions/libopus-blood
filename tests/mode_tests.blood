@@ -1371,3 +1371,12 @@ test "96k surround preserves qext in self delimited streams" {
         } else {assert false}
     } else {assert false}
 }
+
+test "fixed hybrid gain keeps q15 width" {
+    if OpusFixedEncoder.new(96000,1,.Voip) is .Some(e) {
+        e.s.mode=.Hybrid
+        e.s.bandwidth=4
+        e.config.vbr=false
+        assert fixed_enc_silk_control(mut e,95600,240,1920,false,0)==32767
+    } else {assert false}
+}

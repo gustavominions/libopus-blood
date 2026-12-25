@@ -8,7 +8,7 @@ priv fn oracle_fixed_encoder(rate:u64,ch:u64,app:OpusApplication) -> Option<Opus
 @overflow(wrap)
 priv fn oracle_fixed_encode(mut e:OpusFixedEncoder,mut k:OpusFixedEncScratch,pcm:[i16],trial:u64,mut out:[u8]) -> Option<u64> {
     if !ORACLE_RES24 {return e.encode(mut k,pcm,mut out)}
-    let input=[0i32;11520]
+    let input=[0i32;23040]
     for i in 0..pcm.len() {input[i]=pcm[i].to_i32()*256+if pcm[i]==0 {0} else {((i*137+trial*19)%256).to_i32()}}
     e.encode24(mut k,input[..pcm.len()],mut out)
 }
@@ -32,7 +32,7 @@ pub fn main() -> u8 needs {std.sys.Stdio} fails {std.sys.IoError} {
                                 vbr:mode%2==0,constrained:mode%3!=0,fec:mode%4==3,loss:if mode%4==3 {15} else {0}}
                             e.configure(c)
                             let len=rate*units/400
-                            let pcm=[0i16;11520]
+                            let pcm=[0i16;23040]
                             let out=[0u8;7664]
                             let period=rate/500*ch
                             for trial in 0..3u64 {
@@ -68,7 +68,7 @@ pub fn main() -> u8 needs {std.sys.Stdio} fails {std.sys.IoError} {
                                 vbr:mode%2==0,constrained:mode%3!=0,fec:mode%4==3,loss:if mode%4==3 {15} else {0}}
                             e.configure(c)
                             let len=rate*units/400
-                            let pcm=[0i16;11520]
+                            let pcm=[0i16;23040]
                             let out=[0u8;7664]
                             let period=rate/500*ch
                             for trial in 0..32u64 {
@@ -116,7 +116,7 @@ pub fn main() -> u8 needs {std.sys.Stdio} fails {std.sys.IoError} {
                             c.signal=.Music
                             e.configure(c)
                             let len=rate*units/400
-                            let pcm=[0i16;11520]
+                            let pcm=[0i16;23040]
                             let out=[0u8;7664]
                             let period=rate/500*ch
                             for trial in 0..90u64 {
