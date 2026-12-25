@@ -1,0 +1,35 @@
+namespace opus
+@overflow(wrap)
+pub fn main()->u8 needs {std.sys.Stdio,std.sys.Env} fails {std.sys.IoError} {
+    let args=std.os.args()
+    if args.len()!=1 {return 1}
+    if args[0]!="scalar"&&args[0]!="tile" {return 1}
+    let tile=args[0]=="tile"
+    let rows=169u64
+    let dim=171u64
+    let samples=960u64
+    let matrix=match projection_matrix(rows) {.Some(v)=>v,_=>return 2}
+    let input=Vec.filled(rows*samples,0.0f32)
+    let output=Vec.filled(rows*samples,0.0f32)
+    let seed:u32=0x7319c421
+    for i in 0..input.len() {
+        seed=celt_rand(seed)
+        input[i]=((seed>>16).to_i16()>>3).to_f32()/32768.0
+    }
+    let h:u64=0
+    for trial in 0..64u64 {
+        input[trial]=(trial.to_f32()-32.0)/32768.0
+        if tile {
+            for i in 0..samples/4 {
+                project_mix_float4(matrix,dim,input[i*4*rows..(i+1)*4*rows],mut output[i*4*rows..(i+1)*4*rows],1.0/32768.0)
+            }
+        } else {
+            for i in 0..samples {
+                for j in 0..rows {output[i*rows+j]=project_input(matrix,dim,j,rows,i,[],input,[])}
+            }
+        }
+        for i in 0..output.len() {h+=output[i].to_bits().to_u64()}
+    }
+    std.sys.Stdio.write_out(std.bytes.of_str("$h\n"))?
+    0
+}
