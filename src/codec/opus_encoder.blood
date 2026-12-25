@@ -79,6 +79,7 @@ pub struct OpusEncoder {
     prediction_disabled: bool = false
     force_celt: bool = false
     lfe: bool = false
+    qext:bool=false
     control: SilkEncControl = SilkEncControl {}
     silk: SilkEncoder
     celt: CeltEncoder
@@ -145,6 +146,9 @@ pub struct OpusEncScratch {
     /// Frames of the packet, one after another.
     frames: [u8; 7680] = [0; 7680]
     sizes: [u64; 6] = [0; 6]
+    qext_data:[u8;22950]=[0;22950]
+    qext_sizes:[u64;6]=[0;6]
+    qext_used:u64=0
     celt: CeltEncScratch = CeltEncScratch {}
     silk: SilkEncScratch = SilkEncScratch {}
     analysis: InfoScratch = InfoScratch {}
@@ -210,7 +214,7 @@ pub fn OpusEncoder.bitrate(e: OpusEncoder) -> i32 {
         -1 => 1500000
         _ => e.config.bitrate
     }
-    fix_min(rate, (1276 * 8 * e.rate / n).to_i32())
+    fix_min(rate, ((if e.qext {3826u64} else {1276u64}) * 8 * e.rate / n).to_i32())
 }
 
 pub fn OpusEncoder.configure_checked(mut e: OpusEncoder, config: OpusConfig) -> bool {
@@ -300,6 +304,9 @@ pub fn OpusEncoder.set_dred_duration(mut e:OpusEncoder,duration:u64) -> bool {
     }
     true
 }
+
+pub fn OpusEncoder.set_qext(mut e:OpusEncoder,enabled:bool) {e.qext=enabled}
+pub fn OpusEncoder.qext(e:OpusEncoder) -> bool {e.qext}
 
 pub fn OpusEncoder.dred_duration(e:OpusEncoder) -> u64 {e.dred_duration}
 
@@ -664,7 +671,10 @@ priv fn enc_packet(mut e: OpusEncoder, mut k: OpusEncScratch, n: u64, depth: i32
     let chans = e.channels
     let rate = e.rate.to_i32()
     let size = n.to_i32()
-    let limit: i32 = if out.len() < 7656 { out.len().to_i32() } else { 7656 }
+    let packet_cap=if e.qext {22956u64} else {7656u64}
+    let limit=std.num.min(out.len(),packet_cap).to_i32()
+    k.qext_sizes.fill(0)
+    k.qext_used=0
     e.s.range = 0
     if limit == 1 && rate == size * 10 { return .None }
     let frames = rate / size
@@ -777,15 +787,20 @@ priv fn enc_packet(mut e: OpusEncoder, mut k: OpusEncScratch, n: u64, depth: i32
     if e.s.mode == .Silk && e.s.bandwidth > 2 { e.s.mode = .Hybrid }
     if e.s.mode == .Hybrid && e.s.bandwidth <= 2 { e.s.mode = .Silk }
 
-    let job = OpusEncJob { limit: fix_min(limit, 1276), redundancy, celt_to_silk, prefill, equiv, to_celt, silent,dred_bytes:e.s.dred_bitrate*6/(6*rate/size)/8 }
+    let job = OpusEncJob { limit: fix_min(limit,if e.qext&&e.s.mode==.Celt {3826} else {1276}), redundancy, celt_to_silk, prefill, equiv, to_celt, silent,dred_bytes:e.s.dred_bitrate*6/(6*rate/size)/8 }
     let fiftieth = rate / 50
     if !((size > fiftieth && e.s.mode != .Silk) || size > 3 * fiftieth) {
         let toc: u8 = 0
         let used = enc_frame(mut e, mut k, 0, n, job, info, mut toc, 0)
         k.sizes[0] = used
+        if used!=0&&k.celt.qext_len!=0 {enc_save_qext(mut k,0)}
         if used == 0 {
             out[0] = toc
             return .Some(1)
+        }
+        if k.qext_used!=0 {
+            let dred=match enc_dred_payload(mut e,limit.to_u64(),used+k.qext_used+5+k.qext_used/254) {.Some(v)=>v,_=>Vec.new<u8>()}
+            return enc_pack_qext(toc,k.frames,k.sizes[..1],limit.to_u64(),!c.vbr,mut out,k.qext_data[..k.qext_used],k.qext_sizes[..1],dred,0)
         }
         return enc_pack_dred(mut e,toc,k.frames,k.sizes[..1],limit.to_u64(),!c.vbr,mut out)
     }
@@ -802,7 +817,7 @@ priv fn enc_packet(mut e: OpusEncoder, mut k: OpusEncScratch, n: u64, depth: i32
     }
     let header: i32 = if count == 2 { 3 } else { 2 + (count - 1) * 2 }
     let room = limit
-    let sum = count + room - header
+    let sum = count + room - header - if e.qext&&e.s.mode==.Celt {6*count} else {0}
     let to_mono = e.control.to_mono
     let forced = e.config.channels
     if to_mono { forced = 1 } else { e.s.prev_channels = e.s.stream_channels }
@@ -819,7 +834,7 @@ priv fn enc_packet(mut e: OpusEncoder, mut k: OpusEncScratch, n: u64, depth: i32
         j.to_celt = to_celt && i == count - 1
         j.redundancy = redundancy && (j.to_celt || (!to_celt && i == 0))
         j.limit = fix_min(3 * e.s.bitrate / (24 * rate / part), sum / count)
-        j.limit = fix_min(1276, fix_min(sum - at.to_i32() - dred_room.to_i32() - i, j.limit))
+        j.limit = fix_min(if e.qext&&e.s.mode==.Celt {3826} else {1276},fix_min(sum-at.to_i32()-dred_room.to_i32()-k.qext_used.to_i32()-i,j.limit))
         if e.dred_duration>0&&e.dred_model is .Some(_) {
             j.limit=fix_min(j.limit,fix_max(1,(sum-job.dred_bytes)/count))
             if i==quiet {j.limit=fix_min(1276,j.limit+job.dred_bytes)}
@@ -831,6 +846,7 @@ priv fn enc_packet(mut e: OpusEncoder, mut k: OpusEncScratch, n: u64, depth: i32
         j.silent = enc_silent(k.input[from..from + part.to_u64() * chans], e.celt.lsb)
         let used = enc_frame(mut e, mut k, i.to_u64() * part.to_u64() * chans, part.to_u64(), j, info, mut toc, at)
         k.sizes[i.to_u64()] = used
+        if used!=0&&k.celt.qext_len!=0 {enc_save_qext(mut k,i.to_u64())}
         if used == 0 { quiet += 1 }
         else if i==quiet&&dred_payload.is_empty() {
             if enc_dred_payload(mut e,j.limit.to_u64(),used+1) is .Some(p) {dred_payload=p;dred_frame=i.to_u64()}
@@ -841,10 +857,39 @@ priv fn enc_packet(mut e: OpusEncoder, mut k: OpusEncScratch, n: u64, depth: i32
     e.s.more = false
     e.config.channels = forced
     e.control.to_mono = to_mono
+    if k.qext_used!=0 {return enc_pack_qext(toc,k.frames,k.sizes[..count.to_u64()],room.to_u64(),!c.vbr,mut out,k.qext_data[..k.qext_used],k.qext_sizes[..count.to_u64()],dred_payload,dred_frame)}
     if !dred_payload.is_empty() {
         if enc_pack_extension(toc,k.frames,k.sizes[..count.to_u64()],room.to_u64(),!c.vbr,mut out,dred_payload,dred_frame) is .Some(n) {return .Some(n)}
     }
     enc_pack(toc, k.frames, k.sizes[..count.to_u64()], room.to_u64(), !c.vbr && quiet != count, mut out)
+}
+
+priv fn enc_save_qext(mut k:OpusEncScratch,frame:u64) {
+    let n=k.celt.qext_len
+    opus_copy_bytes(mut k.qext_data[k.qext_used..k.qext_used+n],k.celt.qext.output())
+    k.qext_sizes[frame]=n
+    k.qext_used+=n
+}
+
+@overflow(wrap)
+priv fn enc_pack_qext(toc:u8,frames:[u8],sizes:[u64],limit:u64,pad:bool,mut out:[u8],payload:[u8],ext_sizes:[u64],dred:[u8],dred_frame:u64) -> Option<u64> {
+    let exts=Vec.new<opus.packet.PacketExtension>()
+    let at:u64=0
+    for i in 0..ext_sizes.len() {
+        if ext_sizes[i]>0 {
+            exts.push(opus.packet.PacketExtension {id:124,frame:i,offset:at,len:ext_sizes[i]})
+            at+=ext_sizes[i]
+        }
+    }
+    if !dred.is_empty() {
+        let data=payload.to_vec()
+        data.push(68);data.push(DRED_VERSION)
+        for b in dred {data.push(b)}
+        exts.push(opus.packet.PacketExtension {id:DRED_EXTENSION_ID,frame:dred_frame,offset:at,len:dred.len()+2})
+        if enc_pack_extensions(toc,frames,sizes,limit,pad,mut out,data,exts) is .Some(n) {return .Some(n)}
+        return enc_pack_extensions(toc,frames,sizes,limit,pad,mut out,payload,exts[..exts.len()-1])
+    }
+    enc_pack_extensions(toc,frames,sizes,limit,pad,mut out,payload,exts)
 }
 
 @overflow(wrap)
@@ -973,6 +1018,8 @@ priv fn enc_frame(
     let kept = rate / 100
     let quarter = rate / 400
     e.s.range = 0
+    k.celt.qext_len=0
+    e.celt.qext=false
 
     let active: i32 = -1
     if j.silent {
@@ -1135,6 +1182,7 @@ priv fn enc_frame(
             e.celt.frame(mut k.celt, mut r, k.warm[..quarter * chans], 120, 2, e.s.stream_channels, start, bands)
             e.celt.prediction = 0
         }
+        e.celt.qext=e.qext&&e.s.mode==.Celt
         if k.range.tell() <= 8 * used {
             used = e.celt.frame(mut k.celt, mut k.range, k.pcm[..n * chans], units * 120, used.to_u64(), e.s.stream_channels, start, bands).to_i32()
         } else {
@@ -1154,7 +1202,7 @@ priv fn enc_frame(
         extra_range = e.celt.s.rng
     }
 
-    e.s.range = k.range.s.rng ^ extra_range
+    e.s.range = (if k.celt.qext_len!=0 {e.celt.s.rng} else {k.range.s.rng}) ^ extra_range
     e.s.prev_mode = if j.to_celt { .Celt } else { e.s.mode }
     e.s.prev_channels = e.s.stream_channels
     e.s.first = false

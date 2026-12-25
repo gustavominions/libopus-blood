@@ -974,3 +974,30 @@ test "qext shape encoder range" {
     assert r.tell_frac()==1008
     assert q.r.tell_frac()==1782
 }
+
+test "qext float encoder emits extensions" {
+    if OpusEncoder.new(48000,2,.LowDelay) is .Some(e) {
+        e.set_qext(true)
+        e.config.bitrate=512000
+        e.config.vbr=false
+        e.config.bandwidth=.Full
+        let k=OpusEncScratch.new()
+        let pcm=[0.0f32;1920]
+        let seed:u32=0x6d289a33
+        for i in 0..1920u64 {seed=celt_rand(seed);pcm[i]=((seed>>16).to_i32()-32768).to_f32()/65536.0}
+        let packet=[0u8;3826]
+        if e.encode_float(mut k,pcm,mut packet) is .Some(n) {
+            let p=packet[..n]
+            if opus_parse_packet(p) is .Some(info) {
+                let padding=p[info.consumed-info.padding..info.consumed]
+                if opus.packet.ExtensionIterator.new(padding.len(),info.count) is .Some(it) {
+                    assert it.find(padding,124) is .Some(_)
+                } else {assert false}
+            } else {assert false}
+            let d=OpusDecoder.new(2)
+            let scratch=OpusScratch.new()
+            assert d.decode_float(mut scratch,p,mut pcm)==.Some(960)
+            assert d.final_range()==e.final_range()
+        } else {assert false}
+    } else {assert false}
+}

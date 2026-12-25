@@ -23,14 +23,14 @@ priv struct OpusRangeState {
 }
 
 struct OpusRangeEnc {
-    buf: [u8; 1276] = [0; 1276]
+    buf: [u8; 3826] = [0; 3826]
     s: OpusRangeState
 }
 
-pub fn OpusRangeEnc.new(size: u64) -> OpusRangeEnc { OpusRangeEnc { s: OpusRangeState { storage: size } } }
+pub fn OpusRangeEnc.new(size: u64) -> OpusRangeEnc { OpusRangeEnc { s: OpusRangeState { storage: std.num.min(size,3825) } } }
 
 /// Starts a new frame of at most `size` bytes.
-pub fn OpusRangeEnc.start(mut r: OpusRangeEnc, size: u64) { r.s = OpusRangeState { storage: size } }
+pub fn OpusRangeEnc.start(mut r: OpusRangeEnc, size: u64) { r.s = OpusRangeState { storage: std.num.min(size,3825) } }
 
 @inline
 @overflow(wrap)

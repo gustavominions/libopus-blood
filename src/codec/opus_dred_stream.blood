@@ -217,7 +217,12 @@ priv fn enc_pack_extension(toc:u8,frames:[u8],sizes:[u64],limit:u64,pad:bool,mut
     let data=Vec.new<u8>()
     data.push(68);data.push(DRED_VERSION)
     for v in payload {data.push(v)}
-    let ext=opus.packet.generate_extensions(data,[opus.packet.PacketExtension {id:DRED_EXTENSION_ID,frame,offset:0,len:data.len()}],sizes.len(),limit,false)?
+    enc_pack_extensions(toc,frames,sizes,limit,pad,mut out,data,[opus.packet.PacketExtension {id:DRED_EXTENSION_ID,frame,offset:0,len:data.len()}])
+}
+
+@overflow(wrap)
+priv fn enc_pack_extensions(toc:u8,frames:[u8],sizes:[u64],limit:u64,pad:bool,mut out:[u8],data:[u8],extensions:[opus.packet.PacketExtension]) -> Option<u64> {
+    let ext=opus.packet.generate_extensions(data,extensions,sizes.len(),limit,false)?
     let body:u64=0
     let same=true
     for n in sizes {body+=n;if n!=sizes[0] {same=false}}

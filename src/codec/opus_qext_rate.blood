@@ -79,12 +79,17 @@ priv fn qext_decode_allocation_view(bands:[i16],high:[i16],s:QextRateSpec,mut r:
 }
 
 priv fn qext_encode_depth(m:CeltMode,s:QextRateSpec,mut r:OpusRangeEnc,mut depth:[i32;40]) -> QextAllocation {
+    let high=if m.short*48000==90*m.rate {QEXT_BANDS_180} else {QEXT_BANDS_240}
+    qext_encode_depth_view(m.bands,high,s,mut r,mut depth)
+}
+
+priv fn qext_encode_depth_view(bands:[i16],high:[i16],s:QextRateSpec,mut r:OpusRangeEnc,mut depth:[i32;40]) -> QextAllocation {
     let last:i32=0
     for i in s.start..s.end+s.high {
         if r.tell_frac()+80 < (r.s.storage*64).to_i32() {qext_depth_encode(mut r,depth[i],mut last)}
         else {depth[i]=0}
     }
-    qext_allocation_from_depth(m,s,depth)
+    qext_allocation_from_depth_view(bands,high,s,depth)
 }
 
 priv fn qext_medianf(x:[f32]) -> f32 {
@@ -105,6 +110,13 @@ priv fn qext_mediani(x:[i32]) -> i32 {
 }
 
 priv fn qext_encode_allocation(m:CeltMode,s:QextRateSpec,log:[f32],highlog:[f32],tone:f32,toneish:f32,mut r:OpusRangeEnc) -> QextAllocation {
+    let high=if m.short*48000==90*m.rate {QEXT_BANDS_180} else {QEXT_BANDS_240}
+    let hl=if m.short*48000==90*m.rate {QEXT_LOGN_180} else {QEXT_LOGN_240}
+    qext_encode_allocation_view(m.bands,m.logn,high,hl,s,log,highlog,tone,toneish,mut r)
+}
+
+@overflow(wrap)
+priv fn qext_encode_allocation_view(bands:[i16],logn:[i16],high:[i16],hl:[i16],s:QextRateSpec,log:[f32],highlog:[f32],tone:f32,toneish:f32,mut r:OpusRangeEnc) -> QextAllocation {
     let depth=[0i32;40]
     if s.total<=0 {return QextAllocation {}}
     let ncoeff=[0i32;40]
@@ -114,19 +126,19 @@ priv fn qext_encode_allocation(m:CeltMode,s:QextRateSpec,log:[f32],highlog:[f32]
     let cap=[0.0f32;40]
     let tot=s.end+s.high
     let samples:i32=0
-    let hl=if m.short*48000==90*m.rate {QEXT_LOGN_180} else {QEXT_LOGN_240}
     let high_samples:i32=0
     for i in s.start..tot {
-        ncoeff[i]=qext_width(m,s,i)*s.chans.to_i32()
+        let width=if i<s.end {bands[i+1]-bands[i]} else {high[i-s.end+1]-high[i-s.end]}
+        ncoeff[i]=(width.to_i32()<<s.lm.to_i32())*s.chans.to_i32()
         samples+=ncoeff[i]
         if i>=s.end {high_samples+=ncoeff[i]}
         let j=if i<s.end {i} else {i-s.end}
-        let ln=if i<s.end {m.logn[i]} else {hl[j]}
+        let ln=if i<s.end {logn[i]} else {hl[j]}
         let k=(i+5).to_f32()
         let e=if i<s.end {log[j]} else {highlog[j]}
         let v=e-0.0625*ln.to_f32()+CELT_EMEANS[j]-0.0062*k*k
         if s.chans==2 {
-            let e2=if i<s.end {log[m.bands.len()-1+j]} else {highlog[14+j]}
+            let e2=if i<s.end {log[bands.len()-1+j]} else {highlog[14+j]}
             v=std.f32.max(v,e2-0.0625*ln.to_f32()+CELT_EMEANS[j]-0.0062*k*k)
         }
         flat[i]=v
@@ -170,7 +182,7 @@ priv fn qext_encode_allocation(m:CeltMode,s:QextRateSpec,log:[f32],highlog:[f32]
         }
         for i in s.start..tot {depth[i]=(0.5+4.0*std.f32.min(cap[i],std.f32.max(minimum[i],flat[i]-fill))).floor().to_i32()}
     }
-    qext_encode_depth(m,s,mut r,mut depth)
+    qext_encode_depth_view(bands,high,s,mut r,mut depth)
 }
 
 @overflow(wrap)
