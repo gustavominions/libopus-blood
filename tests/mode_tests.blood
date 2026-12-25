@@ -287,3 +287,16 @@ test "fixed celt spectrum encoding" {
         }
     } else { assert false }
 }
+
+test "fixed celt spread and stereo decisions" {
+    if celt_mode_new(48000,960) is .Some(m) {
+        let s=CeltFixedSpread {average:256,hf_average:20,tapset:1}
+        let x=[0i32;1920]
+        let weight=[4i32;25]
+        let d=celt_fixed_spread(m,x,mut s,2,m.effective,2,3,true,weight)
+        assert d==0
+        assert !celt_fixed_stereo_analysis(m,x,3)
+        for i in 0..960u64 { x[i]=16777216; x[960+i]=16777216 }
+        assert !celt_fixed_stereo_analysis(m,x,3)
+    } else { assert false }
+}

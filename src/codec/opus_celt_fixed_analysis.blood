@@ -1,0 +1,68 @@
+// Copyright (c) 2007-2008 CSIRO; 2007-2009 Xiph.Org Foundation.
+// See LICENSE.CELT.
+namespace opus
+
+priv struct CeltFixedSpread {
+    average:i32
+    hf_average:i32
+    tapset:i32
+}
+
+@overflow(wrap)
+priv fn celt_fixed_spread(mode:CeltMode,x:[i32],mut s:CeltFixedSpread,previous:i32,end:u64,chans:u64,lm:u64,update:bool,weight:[i32]) -> i32 {
+    if ((mode.bands[end]-mode.bands[end-1]).to_u64()<<lm)<=8 { return 0 }
+    let n=mode.short<<lm
+    let sum:i32=0
+    let count:i32=0
+    let hf:i32=0
+    for c in 0..chans {
+        for i in 0..end {
+            let width=(mode.bands[i+1]-mode.bands[i]).to_u64()<<lm
+            if width<=8 { continue }
+            let at=c*n+(mode.bands[i].to_u64()<<lm)
+            let t=[0i32;3]
+            for j in at..at+width {
+                let v=x[j]>>(CELT_NORM_SHIFT-14)
+                let q=celt_fix_q15(v,v)*width.to_i32()
+                if q<2048 {t[0]+=1}
+                if q<512 {t[1]+=1}
+                if q<128 {t[2]+=1}
+            }
+            if i.to_i32()>mode.logn.len().to_i32()-4 { hf+=32*(t[0]+t[1])/width.to_i32() }
+            for j in 0..3u64 { if 2*t[j]>=width.to_i32() {sum+=weight[i]} }
+            count+=weight[i]
+        }
+    }
+    if update {
+        if hf!=0 { hf/=chans.to_i32()*(4-mode.logn.len().to_i32()+end.to_i32()) }
+        s.hf_average=(s.hf_average+hf)>>1
+        hf=s.hf_average
+        if s.tapset==2 {hf+=4}
+        else if s.tapset==0 {hf-=4}
+        s.tapset=if hf>22 {2} else if hf>18 {1} else {0}
+    }
+    if count==0 { return 0 }
+    sum=(sum<<8)/count
+    sum=(sum+s.average)>>1
+    s.average=sum
+    sum=(3*sum+((3-previous)<<7)+66)>>2
+    if sum<80 {3} else if sum<256 {2} else if sum<384 {1} else {0}
+}
+
+@overflow(wrap)
+priv fn celt_fixed_stereo_analysis(mode:CeltMode,x:[i32],lm:u64) -> bool {
+    if mode.logn.len()<13 { return false }
+    let n=mode.short<<lm
+    let at=mode.bands[13].to_u64()<<lm
+    let lr:i32=1
+    let ms:i32=1
+    for j in 0..at {
+        let l=x[j]>>(CELT_NORM_SHIFT-14)
+        let r=x[n+j]>>(CELT_NORM_SHIFT-14)
+        lr+=l.abs()+r.abs()
+        ms+=(l+r).abs()+(l-r).abs()
+    }
+    ms=celt_fix_mul16(23170,ms)
+    let thetas=if lm<=1 {5} else {13}
+    celt_fix_mul16(2*at.to_i32()+thetas,ms)>celt_fix_mul16(2*at.to_i32(),lr)
+}
