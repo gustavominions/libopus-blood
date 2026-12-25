@@ -1,0 +1,34 @@
+namespace opus
+@overflow(wrap)
+pub fn main() -> u8 needs {std.sys.Stdio} fails {std.sys.IoError} {
+    let seed:u32=0x69bcae21
+    let index:u64=0
+    for pass in 0..2u64 {
+        for rate in [8000u64,12000,16000,24000,48000,96000] {
+            for ch in [1u64,2] {
+                let d=match OpusDecoder.new_rate(rate,ch) {.Some(v)=>v,_=>return 2}
+                let k=OpusScratch.new()
+                let pcm=[0.0f32;23040]
+                let packet=[0u8;128]
+                for toc in 0..256u64 {
+                    for n in [1u64,2,5,17,64] {
+                        if pass==0 {d.reset()}
+                        packet[0]=toc.to_u8()
+                        for i in 1..n {seed=celt_rand(seed);packet[i]=(seed>>24).to_u8()}
+                        pcm.fill(-12345.0)
+                        let got=match d.decode_float(mut k,packet[..n],mut pcm) {.Some(v)=>v.to_i32(),_=>-1}
+                        if got>0 {
+                            let end=got.to_u64()*ch
+                            if end>pcm.len() {return 3}
+                            for v in pcm[..end] {if !v.is_finite() {return 4}}
+                            if end<pcm.len()&&pcm[end]!= -12345.0 {return 5}
+                        }
+                        index+=1
+                        std.sys.Stdio.write_out(std.bytes.of_str("$index $rate $ch $toc $n $got\n"))?
+                    }
+                }
+            }
+        }
+    }
+    0
+}

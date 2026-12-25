@@ -1,0 +1,41 @@
+#include <stdio.h>
+#include <stdint.h>
+#include <math.h>
+#include "opus.h"
+int main(void){
+    uint32_t seed=0x69bcae21;
+    int rates[]={8000,12000,16000,24000,48000,96000},lengths[]={1,2,5,17,64};
+    int index=0;
+    for(int pass=0;pass<2;pass++)for(int r=0;r<6;r++)for(int ch=1;ch<=2;ch++){
+        int err;
+        OpusDecoder *d=opus_decoder_create(rates[r],ch,&err);
+        if(!d||err)return 2;
+        for(int toc=0;toc<256;toc++)for(int l=0;l<5;l++){
+            unsigned char p[128];
+#ifdef FIXED_POINT
+            int16_t pcm[23040];
+#else
+            float pcm[23040];
+#endif
+            int n=lengths[l];p[0]=toc;
+            if(pass==0)opus_decoder_ctl(d,OPUS_RESET_STATE);
+            for(int i=1;i<n;i++){seed=1664525u*seed+1013904223u;p[i]=seed>>24;}
+            for(int i=0;i<23040;i++)pcm[i]=-12345;
+#ifdef FIXED_POINT
+            int got=opus_decode(d,p,n,pcm,23040/ch,0);
+#else
+            int got=opus_decode_float(d,p,n,pcm,23040/ch,0);
+#endif
+            if(got>0){
+                int end=got*ch;
+                if(end>23040)return 3;
+#ifndef FIXED_POINT
+                for(int i=0;i<end;i++)if(!isfinite(pcm[i]))return 4;
+#endif
+                if(end<23040&&pcm[end]!=-12345)return 5;
+            }
+            printf("%d %d %d %d %d %d\n",++index,rates[r],ch,toc,n,got<0?-1:got);
+        }
+        opus_decoder_destroy(d);
+    }
+}
