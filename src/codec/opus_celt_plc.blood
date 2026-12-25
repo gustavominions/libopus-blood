@@ -22,6 +22,11 @@ priv fn plc_dot(x: [f32], y: [f32]) -> f32 {
 /// Levinson-Durbin: coefficients of order `p` from the autocorrelation.
 @overflow(wrap)
 priv fn plc_lpc(ac: [f32], mut out: [f32], p: u64) {
+    plc_lpc_limit(ac,mut out,p,0.001)
+}
+
+@overflow(wrap)
+priv fn plc_lpc_limit(ac:[f32],mut out:[f32],p:u64,limit:f32) {
     opus_zero(mut out[..p])
     if ac[0] <= 1.0e-10 { return }
     let error = ac[0]
@@ -37,7 +42,7 @@ priv fn plc_lpc(ac: [f32], mut out: [f32], p: u64) {
             out[i - 1 - j] = b + r * a
         }
         error -= r * r * error
-        if error <= 0.001 * ac[0] { return }
+        if error <= limit * ac[0] { return }
     }
 }
 

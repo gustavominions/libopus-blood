@@ -31,7 +31,7 @@ priv fn celt_fixed_plc_fir(sig:[i16],lpc:[i16],mut exc:[i16]) {
 
 @overflow(wrap)
 priv fn celt_fixed_plc_iir(mut x:[i32],lpc:[i16],history:[i32]) {
-    let y=[0i16;1560]
+    let y=[0i16;2184]
     for j in 0..24u64 { y[j]=-celt_fix_sround(history[j]) }
     let full=x.len()&~3u64
     for i in 0..full {
@@ -51,17 +51,18 @@ priv fn celt_fixed_plc_iir(mut x:[i32],lpc:[i16],history:[i32]) {
 @overflow(wrap)
 priv fn celt_fixed_plc_fold(mut s:CeltFixedDecoder,m:CeltFixedMdct,n:u64) {
     let overlap=m.overlap
-    let size=CELT_HISTORY+overlap
+    let history=CELT_HISTORY*m.qscale
+    let size=history+overlap
     let tmp=[0i32;1024]
     let a=s.comb_old
     let b=s.comb
     a.gain=-a.gain
     b.gain=-b.gain
     for c in 0..s.chans {
-        let at=c*size+CELT_HISTORY-n
-        celt_fixed_comb_copy(mut tmp[..overlap],s.mem,at,overlap,a,b,[])
+        let at=c*size+history-n
+        celt_fixed_comb_copy_mode(mut tmp[..overlap],s.mem,at,overlap,a,b,m,false)
         for i in 0..overlap/2 {
-            s.mem[at+i]=celt_fix_mul16(m.window[i].to_i32(),tmp[overlap-1-i])+celt_fix_mul16(m.window[overlap-1-i].to_i32(),tmp[i])
+            s.mem[at+i]=celt_fix_mul16(celt_plc_window(m,i),tmp[overlap-1-i])+celt_fix_mul16(celt_plc_window(m,overlap-1-i),tmp[i])
         }
     }
 }
@@ -69,28 +70,33 @@ priv fn celt_fixed_plc_fold(mut s:CeltFixedDecoder,m:CeltFixedMdct,n:u64) {
 @overflow(wrap)
 priv fn celt_fixed_periodic_plc(mut s:CeltFixedDecoder,mode:CeltMode,m:CeltFixedMdct,n:u64,lm:u64) {
     let overlap=mode.overlap
-    let size=CELT_HISTORY+overlap
+    let scale=m.qscale
+    let history=CELT_HISTORY*scale
+    let period=1024*scale
+    let size=history+overlap
     let fade:i32=32767
     if !s.fold {
         let lp=[0i16;1024]
-        celt_fixed_pitch_downsample(s.mem[..CELT_HISTORY],if s.chans==2 {s.mem[size..size+CELT_HISTORY]} else {s.mem[..0]},mut lp)
-        s.pitch=720-celt_fixed_pitch_search(lp[360..],lp,1328,620)
+        celt_fixed_pitch_downsample_mode(s.mem[..history],if s.chans==2 {s.mem[size..size+history]} else {s.mem[..0]},mut lp,scale*2)
+        s.pitch=scale*(720-celt_fixed_pitch_search(lp[360..],lp,1328,620))
     } else if s.plc.to_u64()*mode.short>=s.pitch { fade=26214 }
-    let sig=[0i16;1464]
-    let exc=[0i16;1440]
+    let sig=[0i16;2904]
+    let exc=[0i16;2880]
     let saved=[0i32;512]
     let etmp=[0i32;1024]
-    let length=std.num.max(1024,2*s.pitch)
+    let length=std.num.max(period,2*s.pitch)
     for c in 0..s.chans {
         let base=c*size
-        let at=base+CELT_HISTORY-n
+        let at=base+history-n
         let pitch=s.pitch
-        for i in 0..length+24 { sig[i]=celt_fix_sround(s.mem[base+CELT_HISTORY-length-24+i]) }
+        for i in 0..length+24 { sig[i]=celt_fix_sround(s.mem[base+history-length-24+i]) }
         if !s.fold {
             let ac=[0i32;25]
-            let _=celt_fixed_autocorr(sig[length+24-1024..length+24],m.window,mut ac)
+            let win=[0i16;512]
+            for i in 0..overlap {win[i]=celt_plc_window(m,i).to_i16()}
+            let _=celt_fixed_autocorr(sig[length+24-period..length+24],win[..overlap],mut ac)
             celt_fixed_lpc_window(mut ac)
-            celt_fixed_lpc(ac,mut s.lpc[c*24..c*24+24])
+            celt_fixed_lpc_limit(ac,mut s.lpc[c*24..c*24+24],if scale==2 {64425} else {2147484})
             loop {
                 let sum:i32=4096
                 for j in 0..24u64 { sum+=s.lpc[c*24+j].to_i32().abs() }
@@ -105,13 +111,13 @@ priv fn celt_fixed_periodic_plc(mut s:CeltFixedDecoder,mode:CeltMode,m:CeltFixed
         celt_fixed_plc_fir(sig,s.lpc[c*24..c*24+24],mut exc[..length])
         let decay=s.decay[c]
         if !s.fold {
-            let shift=fix_max(0,2*celt_fix_logi(celt_fixed_plc_peak(exc[length-2*pitch..length]))-19)
+            let shift=fix_max(0,2*celt_fix_logi(celt_fixed_plc_peak(exc[length-2*pitch..length]))-19)+if scale==2 {1} else {0}
             let e1=celt_fixed_plc_energy(exc[length-pitch..length],shift)
             let e2=celt_fixed_plc_energy(exc[length-2*pitch..length-pitch],shift)
             decay=celt_fix_sqrt(celt_fix_frac(fix_min(e1,e2)>>1,e2))
             s.decay[c]=decay
         }
-        let sh=fix_max(0,2*celt_fix_logi(celt_fixed_plc_peak(exc[..length]))-19)
+        let sh=fix_max(0,2*celt_fix_logi(celt_fixed_plc_peak(exc[..length]))-19)+if scale==2 {1} else {0}
         let e0=celt_fixed_plc_energy(exc[length-pitch..length],sh)
         let k:u64=2
         while k<=length/pitch {
@@ -120,12 +126,12 @@ priv fn celt_fixed_periodic_plc(mut s:CeltFixedDecoder,mode:CeltMode,m:CeltFixed
             k+=1
         }
         pitch*=k-1
-        if s.normal { for i in 0..overlap/2 { saved[i]=s.mem[base+CELT_HISTORY+i] } }
-        s.mem.copy_within(base,base+n,CELT_HISTORY-n)
+        if s.normal { for i in 0..overlap/2 { saved[i]=s.mem[base+history+i] } }
+        s.mem.copy_within(base,base+n,history-n)
         let offset=length-pitch
         let ext=n+overlap
         let attenuation=celt_fix_q15(fade,decay)
-        let shift1=fix_max(0,2*celt_fix_logi(celt_fix_q15(attenuation,celt_fixed_plc_peak(sig[24+offset..24+length])))-18)
+        let shift1=fix_max(0,2*celt_fix_logi(celt_fix_q15(attenuation,celt_fixed_plc_peak(sig[24+offset..24+length])))-18)+if scale==2 {1} else {0}
         let energy1:i32=0
         let j:u64=0
         for i in 0..ext {
@@ -143,7 +149,7 @@ priv fn celt_fixed_periodic_plc(mut s:CeltFixedDecoder,mode:CeltMode,m:CeltFixed
             s.mem[at+i]=celt_fixed_sig_sat(s.mem[at+i])
             peak=fix_max(peak,s.mem[at+i].abs())
         }
-        let shift2=fix_max(shift1,fix_max(0,2*celt_fix_logi(celt_fix_sround(peak).to_i32())-18))
+        let shift2=fix_max(shift1,fix_max(0,2*celt_fix_logi(celt_fix_sround(peak).to_i32())-18)+if scale==2 {1} else {0})
         energy1>>=shift2-shift1
         let energy2:i32=0
         for i in 0..ext {
@@ -154,7 +160,7 @@ priv fn celt_fixed_periodic_plc(mut s:CeltFixedDecoder,mode:CeltMode,m:CeltFixed
         else if energy1<energy2 {
             let ratio=celt_fix_sqrt(celt_fix_frac((energy1>>1)+1,energy2+1))
             for i in 0..overlap {
-                let g=32767-celt_fix_q15(m.window[i].to_i32(),32767-ratio)
+                let g=32767-celt_fix_q15(celt_plc_window(m,i),32767-ratio)
                 s.mem[at+i]=celt_fix_mul16(g,s.mem[at+i])
             }
             for i in overlap..ext { s.mem[at+i]=celt_fix_mul16(ratio,s.mem[at+i]) }
@@ -162,16 +168,16 @@ priv fn celt_fixed_periodic_plc(mut s:CeltFixedDecoder,mode:CeltMode,m:CeltFixed
         if s.normal {
             let a=s.comb_old
             a.gain=-a.gain
-            celt_fixed_comb_copy(mut etmp[..overlap],s.mem,at,overlap,a,a,[])
+            celt_fixed_comb_copy_mode(mut etmp[..overlap],s.mem,at,overlap,a,a,m,false)
             for i in 0..overlap/2 {
-                let w1=m.window[i].to_i32()
-                let w2=m.window[overlap-1-i].to_i32()
+                let w1=celt_plc_window(m,i)
+                let w2=celt_plc_window(m,overlap-1-i)
                 let x2=saved[i]
                 let x1=celt_fix_mul16(w2,etmp[overlap-1-i])-celt_fix_mul16(w1,etmp[i])
                 s.mem[at+i]=celt_fixed_sig_sat(celt_fix_mul16(w2,x2)-celt_fix_mul16(w1,x1))
                 s.mem[at+overlap-1-i]=celt_fixed_sig_sat(celt_fix_mul16(w1,x2)+celt_fix_mul16(w2,x1))
             }
-            celt_fixed_comb(mut s.mem,at,overlap,s.comb_old,s.comb_old,[])
+            celt_fixed_comb_mode(mut s.mem,at,overlap,s.comb_old,s.comb_old,m)
         }
     }
     s.fold=true
@@ -180,3 +186,6 @@ priv fn celt_fixed_periodic_plc(mut s:CeltFixedDecoder,mode:CeltMode,m:CeltFixed
     s.lost=fix_min(10000,s.lost+(1i32<<lm.to_i32()))
     s.plc=fix_min(10000,s.plc+(1i32<<lm.to_i32()))
 }
+
+@inline
+priv fn celt_plc_window(m:CeltFixedMdct,i:u64) -> i32 {if m.qext {m.qwindow[i]>>16} else {m.window[i].to_i32()}}

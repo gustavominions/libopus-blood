@@ -1149,3 +1149,31 @@ test "fixed custom qext encoder at 96k" {
         } else {assert false}
     } else {assert false}
 }
+
+test "96k qext packet loss and recovery" {
+    if OpusCustomEncoder.new_qext(96000,1920,1) is .Some(e) {
+        let _=e.set_bitrate(512000)
+        let input=[0.0f32;1920]
+        for i in 0..1920u64 {input[i]=0.3*std.f32.sin(i.to_f32()*0.025)}
+        let packet=[0u8;3826]
+        let pcm=[0.0f32;3840]
+        if OpusQext96Decoder.new(1) is .Some(d) {
+            assert d.conceal_float(1920,mut pcm)==1920
+            assert celt_energy(pcm[..1920])==0.0
+            for _ in 0..3u64 {
+                if e.encode(input,mut packet) is .Some(n) {
+                    assert d.decode_float(packet[..n],mut pcm)==.Some(1920)
+                    assert d.final_range()==e.final_range()
+                } else {assert false}
+            }
+            assert d.conceal_float(3840,mut pcm)==3840
+            assert d.final_range()==0
+            assert d.last_packet_duration()==3840
+            assert celt_energy(pcm)>0.0
+            if e.encode(input,mut packet) is .Some(n) {
+                assert d.decode_float(packet[..n],mut pcm)==.Some(1920)
+                assert d.final_range()==e.final_range()
+            } else {assert false}
+        } else {assert false}
+    } else {assert false}
+}

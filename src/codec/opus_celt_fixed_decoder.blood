@@ -206,7 +206,7 @@ priv fn celt_fixed_decode_output_ext(
     if lm>mode.max_lm || bytes>1275 || chans==0 || chans>2 || start>=end || end>stride { return false }
     if pcm.len()<n/s.downsample*s.chans&&res.len()<n/s.downsample*s.chans {return false}
     if bytes<=1 {
-        if s.plc>=40 || start!=0 || s.skip_plc||celt_mode_qscale(mode)==2 {
+        if s.plc>=40 || start!=0 || s.skip_plc {
             if !celt_fixed_noise_plc(mut s,mode,m,mut k,n,lm,start,end) { return false }
         } else { celt_fixed_periodic_plc(mut s,mode,m,n,lm) }
         if res.len()!=0 {celt_fixed_decoder_res(mut s,mode,mut res,n,accum,res24)} else {celt_fixed_decoder_output(mut s,mode,mut pcm,n,accum)}

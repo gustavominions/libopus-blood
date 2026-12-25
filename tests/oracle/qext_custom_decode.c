@@ -17,7 +17,17 @@ int main(void){
   opus_custom_encoder_ctl(e,OPUS_SET_BITRATE((b+2)*128000*ch));
   opus_custom_encoder_ctl(e,OPUS_SET_VBR(0));
   id++;
-  for(int t=0;t<6;t++){
+#ifdef PLC
+  const int frames=18;
+#else
+  const int frames=6;
+#endif
+  for(int t=0;t<frames;t++){
+#ifdef PLC
+    int lost=(t>=3&&t<=4)||(t>=7&&t<=16);
+#else
+    int lost=0;
+#endif
 #if defined(FIXED_POINT) && defined(ENABLE_RES24)
     int32_t pcm[3840],decoded[3840];
 #elif defined(FIXED_POINT)
@@ -48,16 +58,19 @@ int main(void){
 #endif
     if(len<=0){fprintf(stderr,"encode %d %d %d %d %d\n",rate,shortn,n,ch,len);return 4;}
 #if defined(FIXED_POINT) && defined(ENABLE_RES24)
-    int got=opus_custom_decode24(d,packet,len,decoded,n);
+    if(lost)len=0;
+    int got=opus_custom_decode24(d,lost?NULL:packet,len,decoded,n);
 #elif defined(FIXED_POINT)
-    int got=opus_custom_decode(d,packet,len,decoded,n);
+    if(lost)len=0;
+    int got=opus_custom_decode(d,lost?NULL:packet,len,decoded,n);
 #else
-    int got=opus_custom_decode_float(d,packet,len,decoded,n);
+    if(lost)len=0;
+    int got=opus_custom_decode_float(d,lost?NULL:packet,len,decoded,n);
 #endif
     if(got!=n){fprintf(stderr,"decode %d %d %d %d %d\n",rate,shortn,n,ch,got);return 5;}
     uint32_t range,erange;
     opus_custom_encoder_ctl(e,OPUS_GET_FINAL_RANGE(&erange));opus_custom_decoder_ctl(d,OPUS_GET_FINAL_RANGE(&range));
-    if(range!=erange)return 6;
+    if(!lost&&range!=erange)return 6;
     put32(id);put32(rate);put32(ch);put32(n);put32(len);put32(range);
     fwrite(packet,1,len,stdout);
 #ifdef FIXED_POINT

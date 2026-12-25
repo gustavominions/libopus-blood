@@ -39,11 +39,16 @@ priv fn celt_fixed_autocorr(x:[i16],window:[i16],mut ac:[i32]) -> i32 {
 
 @overflow(wrap)
 priv fn celt_fixed_lpc(ac:[i32],mut lpc:[i16]) {
+    celt_fixed_lpc_limit(ac,mut lpc,2147484)
+}
+
+@overflow(wrap)
+priv fn celt_fixed_lpc_limit(ac:[i32],mut lpc:[i16],bail:i32) {
     let p=lpc.len()
     let a=[0i32;24]
     let error=ac[0]
     if error!=0 {
-        let limit=celt_fix_q31(2147484,ac[0])
+        let limit=celt_fix_q31(bail,ac[0])
         for i in 0..p {
             let acc:i64=0
             for j in 0..i { acc+=a[j].to_i64()*ac[i-j].to_i64() }
@@ -89,20 +94,26 @@ priv fn celt_fixed_lpc_window(mut ac:[i32]) {
 
 @overflow(wrap)
 priv fn celt_fixed_pitch_downsample(left:[i32],right:[i32],mut lp:[i16]) {
+    celt_fixed_pitch_downsample_mode(left,right,mut lp,2)
+}
+
+@overflow(wrap)
+priv fn celt_fixed_pitch_downsample_mode(left:[i32],right:[i32],mut lp:[i16],factor:u64) {
+    let offset=factor/2
     let n=lp.len()
     let peak:i32=1
-    for i in 0..2*n {
+    for i in 0..factor*n {
         peak=fix_max(peak,left[i].abs())
         if right.len()!=0 { peak=fix_max(peak,right[i].abs()) }
     }
     let sh=fix_max(0,celt_fix_logi(peak)-10)+if right.len()!=0 {1} else {0}
     for i in 0..n {
-        let k=2*i
-        let v=(left[k]>>(sh+1))+(left[k+1]>>(sh+2))
-        if i!=0 { v+=left[k-1]>>(sh+2) }
+        let k=factor*i
+        let v=(left[k]>>(sh+1))+(left[k+offset]>>(sh+2))
+        if i!=0 { v+=left[k-offset]>>(sh+2) }
         if right.len()!=0 {
-            v+=(right[k]>>(sh+1))+(right[k+1]>>(sh+2))
-            if i!=0 { v+=right[k-1]>>(sh+2) }
+            v+=(right[k]>>(sh+1))+(right[k+offset]>>(sh+2))
+            if i!=0 { v+=right[k-offset]>>(sh+2) }
         }
         lp[i]=v.to_i16()
     }

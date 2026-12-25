@@ -48,7 +48,17 @@ int main(void)
         opus_encoder_ctl(enc, OPUS_SET_BANDWIDTH(OPUS_BANDWIDTH_FULLBAND));
         opus_encoder_ctl(enc, OPUS_SET_VBR(0));
         ++id;
-        for (int t = 0; t < 6; ++t) {
+        #ifdef PLC
+        const int frames=18;
+#else
+        const int frames=6;
+#endif
+        for (int t = 0; t < frames; ++t) {
+#ifdef PLC
+            int lost=(t>=3&&t<=4)||(t>=7&&t<=16);
+#else
+            int lost=0;
+#endif
             opus_uint32 range, enc_range;
             for (int i = 0; i < scale*n*ch; ++i) {
                 seed = seed*1664525u+1013904223u;
@@ -68,21 +78,24 @@ int main(void)
 # ifdef ENABLE_RES24
             int len = opus_encode24(enc, pcm, scale*n, packet, sizeof(packet));
             if (len <= 0) return 3;
-            if (opus_decode24(dec, packet, len, decoded, out, 0) != out) return 4;
+            if(lost)len=0;
+            if (opus_decode24(dec, lost?NULL:packet, len, decoded, out, 0) != out) return 4;
 # else
             int len = opus_encode(enc, pcm, scale*n, packet, sizeof(packet));
             if (len <= 0) return 3;
-            if (opus_decode(dec, packet, len, decoded16, out, 0) != out) return 4;
+            if(lost)len=0;
+            if (opus_decode(dec, lost?NULL:packet, len, decoded16, out, 0) != out) return 4;
             for (int i=0;i<out*ch;++i) decoded[i]=(int32_t)decoded16[i]*256;
 # endif
 #else
             int len = opus_encode_float(enc, pcm, scale*n, packet, sizeof(packet));
             if (len <= 0) return 3;
-            if (opus_decode_float(dec, packet, len, decoded, out, 0) != out) return 4;
+            if(lost)len=0;
+            if (opus_decode_float(dec, lost?NULL:packet, len, decoded, out, 0) != out) return 4;
 #endif
             opus_encoder_ctl(enc, OPUS_GET_FINAL_RANGE(&enc_range));
             opus_decoder_ctl(dec, OPUS_GET_FINAL_RANGE(&range));
-            if (range != enc_range) return 5;
+            if (!lost && range != enc_range) return 5;
             put32(id); put32(rate); put32(ch); put32(out); put32(len); put32(range);
             fwrite(packet, 1, len, stdout);
             fwrite(decoded, sizeof(*decoded), out*ch, stdout);

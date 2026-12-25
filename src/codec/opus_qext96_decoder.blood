@@ -5,6 +5,7 @@ pub struct OpusQext96Decoder {
     mode:CeltMode
     celt:CeltDynamicDecoder
     scratch:CeltDynamicScratch=CeltDynamicScratch {}
+    started:bool=false
     duration:u64=0
     range:u32=0
 }
@@ -19,6 +20,7 @@ pub fn OpusQext96Decoder.new(channels:u64) -> Option<OpusQext96Decoder> {
 
 pub fn OpusQext96Decoder.reset(mut d:OpusQext96Decoder) {
     celt_dynamic_reset(mut d.celt)
+    d.started=false
     d.duration=0
     d.range=0
 }
@@ -54,8 +56,10 @@ pub fn OpusQext96Decoder.decode_float(mut d:OpusQext96Decoder,packet:[u8],mut pc
     for i in 0..p.count {
         let bytes=p.size[i].to_u64()
         let r=OpusRange.new(packet[at..at+bytes])
+        if bytes>1 {d.started=true}
         let ext=padding[offsets[i]..offsets[i]+lengths[i]]
-        if !celt_dynamic_decode_ext(mut d.celt,d.mode,mut d.scratch,mut r,bytes,mut left,mut right,n,p.channels,0,p.end_band,ext) {return .None}
+        if !d.started {left.fill(0.0);right.fill(0.0)}
+        else if !celt_dynamic_decode_ext(mut d.celt,d.mode,mut d.scratch,mut r,bytes,mut left,mut right,n,p.channels,0,p.end_band,ext) {return .None}
         for j in 0..n {
             pcm[(i*n+j)*ch]=left[j]
             if ch==2 {pcm[(i*n+j)*ch+1]=right[j]}
@@ -88,6 +92,7 @@ pub struct OpusFixedQext96Decoder {
     celt:CeltFixedDecoder
     scratch:CeltFixedDecoderScratch=CeltFixedDecoderScratch {}
     res24:bool
+    started:bool=false
     duration:u64=0
     range:u32=0
 }
@@ -103,6 +108,7 @@ pub fn OpusFixedQext96Decoder.new(channels:u64,res24:bool) -> Option<OpusFixedQe
 
 pub fn OpusFixedQext96Decoder.reset(mut d:OpusFixedQext96Decoder) {
     celt_fixed_decoder_reset(mut d.celt,d.mode)
+    d.started=false
     d.duration=0
     d.range=0
 }
@@ -137,8 +143,10 @@ priv fn fixed_qext96_decode(mut d:OpusFixedQext96Decoder,packet:[u8],mut pcm:[i3
     for i in 0..p.count {
         let bytes=p.size[i].to_u64()
         let r=OpusRange.new(packet[at..at+bytes])
+        if bytes>1 {d.started=true}
         let ext=padding[offsets[i]..offsets[i]+lengths[i]]
-        if !celt_fixed_decode_output_ext(mut d.celt,d.mode,d.mdct,mut d.scratch,mut r,bytes,mut empty[..0],mut pcm[i*n*ch..(i+1)*n*ch],n,p.channels,0,p.end_band,false,d.res24,ext) {return .None}
+        if !d.started {for j in i*n*ch..(i+1)*n*ch {pcm[j]=0}}
+        else if !celt_fixed_decode_output_ext(mut d.celt,d.mode,d.mdct,mut d.scratch,mut r,bytes,mut empty[..0],mut pcm[i*n*ch..(i+1)*n*ch],n,p.channels,0,p.end_band,false,d.res24,ext) {return .None}
         d.range=if bytes<=1 {0} else {d.celt.rng}
         at+=bytes
     }
@@ -164,4 +172,81 @@ pub fn OpusFixedQext96Decoder.decode_float(mut d:OpusFixedQext96Decoder,packet:[
     let n=fixed_qext96_decode(mut d,packet,mut x)?
     for i in 0..n*d.celt.chans {pcm[i]=opus_fixed_res24(x[i],d.res24).to_f32()/8388608.0}
     .Some(n)
+}
+
+
+@overflow(wrap)
+pub fn OpusQext96Decoder.conceal_float(mut d:OpusQext96Decoder,samples:u64,mut pcm:[f32]) -> u64 {
+    let count=samples/240*240
+    let ch=d.celt.chans
+    if count==0||count>11520||count*ch>pcm.len() {return 0}
+    if !d.started {for j in 0..count*ch {pcm[j]=0.0}}
+    else {
+        let left=[0.0f32;1920]
+        let right=[0.0f32;1920]
+        let at:u64=0
+        while at<count {
+            let rem=count-at
+            let n=if rem>=1920 {1920u64} else if rem>=960 {960u64} else if rem>=480 {480u64} else {240u64}
+            let r=OpusRange.new([])
+            if !celt_dynamic_decode_ext(mut d.celt,d.mode,mut d.scratch,mut r,0,mut left,mut right,n,d.celt.coded,0,d.celt.end,[]) {return 0}
+            for j in 0..n {
+                pcm[(at+j)*ch]=left[j]
+                if ch==2 {pcm[(at+j)*ch+1]=right[j]}
+            }
+            at+=n
+        }
+    }
+    d.range=0
+    d.duration=count
+    count
+}
+
+pub fn OpusQext96Decoder.conceal16(mut d:OpusQext96Decoder,samples:u64,mut pcm:[i16]) -> u64 {
+    let x=Vec.filled(std.num.min(pcm.len(),23040),0.0f32)
+    let n=d.conceal_float(samples,mut x)
+    for i in 0..n*d.celt.chans {pcm[i]=opus_to_i16(x[i]).to_i16()}
+    n
+}
+
+pub fn OpusQext96Decoder.conceal24(mut d:OpusQext96Decoder,samples:u64,mut pcm:[i32]) -> u64 {
+    let x=Vec.filled(std.num.min(pcm.len(),23040),0.0f32)
+    let n=d.conceal_float(samples,mut x)
+    for i in 0..n*d.celt.chans {pcm[i]=opus_to_i24(x[i])}
+    n
+}
+
+@overflow(wrap)
+priv fn fixed_qext96_conceal(mut d:OpusFixedQext96Decoder,samples:u64,mut pcm:[i32]) -> u64 {
+    let count=samples/240*240
+    let ch=d.celt.chans
+    if count==0||count>11520||count*ch>pcm.len() {return 0}
+    if !d.started {for j in 0..count*ch {pcm[j]=0}}
+    else {
+        let empty=[0i16;1]
+        let at:u64=0
+        while at<count {
+            let rem=count-at
+            let n=if rem>=1920 {1920u64} else if rem>=960 {960u64} else if rem>=480 {480u64} else {240u64}
+            let r=OpusRange.new([])
+            if !celt_fixed_decode_output_ext(mut d.celt,d.mode,d.mdct,mut d.scratch,mut r,0,mut empty[..0],mut pcm[at*ch..(at+n)*ch],n,d.celt.coded,0,d.celt.end,false,d.res24,[]) {return 0}
+            at+=n
+        }
+    }
+    d.range=0
+    d.duration=count
+    count
+}
+
+pub fn OpusFixedQext96Decoder.conceal24(mut d:OpusFixedQext96Decoder,samples:u64,mut pcm:[i32]) -> u64 {
+    let n=fixed_qext96_conceal(mut d,samples,mut pcm)
+    if !d.res24 {for i in 0..n*d.celt.chans {pcm[i]=opus_fixed_res24(pcm[i],false)}}
+    n
+}
+
+pub fn OpusFixedQext96Decoder.conceal(mut d:OpusFixedQext96Decoder,samples:u64,mut pcm:[i16]) -> u64 {
+    let x=Vec.filled(std.num.min(pcm.len(),23040),0i32)
+    let n=fixed_qext96_conceal(mut d,samples,mut x)
+    for i in 0..n*d.celt.chans {pcm[i]=opus_fixed_res16(x[i],d.res24)}
+    n
 }
