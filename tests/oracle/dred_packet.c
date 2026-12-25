@@ -14,32 +14,32 @@ int main(void)
     float pcm[23040];
     int expected_qext;
     OpusDecoder *d=NULL;
-#ifdef ENABLE_QEXT
     OpusEncoder *e=NULL;
     uint32_t seed=0;
     int trial=0,exact=0;
-#endif
     OpusDREDDecoder *dd=opus_dred_decoder_create(&err);
     OpusDRED *dred=opus_dred_alloc(&err);
     if(!dd||!dred)return 1;
     while(scanf("%d %d %d %d %" SCNu32 " %d %d %d %45912s",&id,&rate,&channels,&n,&rng,&offset,&count,&expected_qext,hex)==9){
         if(id!=last){
             if(d)opus_decoder_destroy(d);d=opus_decoder_create(rate,channels,&err);last=id;if(!d)return 1;
-#ifdef ENABLE_QEXT
             if(e)opus_encoder_destroy(e);
             int app=(id-1)/8%3;
             e=opus_encoder_create(rate,channels,app==0?OPUS_APPLICATION_VOIP:app==1?OPUS_APPLICATION_AUDIO:OPUS_APPLICATION_RESTRICTED_LOWDELAY,&err);
             if(!e||err)return 1;
             opus_encoder_ctl(e,OPUS_SET_DRED_DURATION(100));
+#ifdef ENABLE_QEXT
             opus_encoder_ctl(e,OPUS_SET_QEXT(1));
             opus_encoder_ctl(e,OPUS_SET_BITRATE(256000*channels));
+#else
+            opus_encoder_ctl(e,OPUS_SET_BITRATE(64000*channels));
+#endif
             opus_encoder_ctl(e,OPUS_SET_PACKET_LOSS_PERC(20));
             opus_encoder_ctl(e,OPUS_SET_COMPLEXITY(9));
             opus_encoder_ctl(e,OPUS_SET_VBR((id-1)/4%2==0));
             opus_encoder_ctl(e,OPUS_SET_VBR_CONSTRAINT(0));
             seed=0x38eac92f+id;
             trial=0;
-#endif
         }
         int len=strlen(hex)/2;
 #ifdef ENABLE_QEXT
@@ -50,7 +50,6 @@ int main(void)
         int want_bytes=(int)((int64_t)n*bitrate*channels/rate/8);
         if(((id-1)/4)%2&&len!=want_bytes){fprintf(stderr,"size id=%d frame=%d got=%d want=%d\n",id,decoded,len,want_bytes);return 4;}
         for(int i=0;i<len;i++){unsigned v;if(sscanf(hex+2*i,"%2x",&v)!=1)return 1;packet[i]=v;}
-#ifdef ENABLE_QEXT
         int16_t input[23040];
         unsigned char native[22956];
         for(int i=0;i<n*channels;i++) {
@@ -60,11 +59,11 @@ int main(void)
         int native_len=opus_encode(e,input,n,native,sizeof(native));
         uint32_t native_range;
         opus_encoder_ctl(e,OPUS_GET_FINAL_RANGE(&native_range));
-        if(native_len!=len||native_range!=rng||memcmp(native,packet,len)!=0) {
-            fprintf(stderr,"encode id=%d trial=%d size=%d/%d range=%u/%u\n",id,trial,native_len,len,native_range,rng);return 7;
-        }
-        exact++;trial++;
+        if(native_len==len&&native_range==rng&&memcmp(native,packet,len)==0) exact++;
+#ifdef ENABLE_QEXT
+        else {fprintf(stderr,"encode id=%d trial=%d size=%d/%d range=%u/%u\n",id,trial,native_len,len,native_range,rng);return 7;}
 #endif
+        trial++;
         int r=opus_decode_float(d,packet,len,pcm,n,0);uint32_t actual;
         opus_decoder_ctl(d,OPUS_GET_FINAL_RANGE(&actual));
         if(r!=n||actual!=rng){fprintf(stderr,"decode id=%d frame=%d got=%d range=%" PRIu32 "/%" PRIu32 "\n",id,decoded,r,actual,rng);return 2;}
@@ -90,11 +89,12 @@ int main(void)
     if(d)opus_decoder_destroy(d);
     opus_dred_free(dred);opus_dred_decoder_destroy(dd);
     printf("%d Opus packets decoded with exact range; %d DRED payloads parsed by native\n",decoded,extensions);
-#ifdef ENABLE_QEXT
     if(e)opus_encoder_destroy(e);
+#ifdef ENABLE_QEXT
     printf("%d exact encoder packets, %d QEXT extensions, %d packets with both features\n",exact,qext,both);
     return decoded!=1152||exact!=decoded||extensions==0||qext==0||both==0;
 #else
-    return decoded==0||extensions==0||qext!=0;
+    printf("%d exact encoder packets, %d mismatches\n",exact,decoded-exact);
+    return decoded!=2880||extensions==0||qext!=0||exact<2833;
 #endif
 }
