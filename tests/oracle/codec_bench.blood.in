@@ -1,0 +1,50 @@
+namespace opus
+
+@overflow(wrap)
+pub fn main() -> u8 needs {std.sys.Stdio,std.sys.Env} fails {std.sys.IoError} {
+    let args=std.os.args()
+    if args.len()!=2 {return 1}
+    let profile=args[0]
+    let decode=args[1]=="decode"
+    let rate:u64=if profile=="silk" {16000} else {48000}
+    let ch:u64=if profile=="celt" {2} else {1}
+    let app=if profile=="silk" {OpusApplication.Voip} else if profile=="hybrid" {OpusApplication.Voip} else {OpusApplication.LowDelay}
+    let bitrate=if profile=="silk" {16000i32} else if profile=="hybrid" {32000} else {128000}
+    let e=match OpusEncoder.new(rate,ch,app) {.Some(v)=>v,_=>return 2}
+    e.configure(OpusConfig {bitrate,complexity:9,signal:if profile=="celt" {.Music} else {.Voice},vbr:false,bandwidth:if profile=="hybrid" {.Full} else {.Auto}})
+    let d=match OpusDecoder.new_rate(rate,ch) {.Some(v)=>v,_=>return 2}
+    let k=OpusEncScratch.new()
+    let dk=OpusScratch.new()
+    let n=rate/50
+    let all=Vec.filled(64*n*ch,0i16)
+    let seed:u32=0x418bd721
+    for i in 0..all.len() {
+        seed=celt_rand(seed)
+        all[i]=(((seed>>16).to_i32()-32768)>>3).to_i16()
+    }
+    let packets=Vec.filled(64*1276,0u8)
+    let lengths=[0u64;64]
+    let pcm=[0i16;1920]
+    let out=[0u8;1276]
+    for i in 0..64u64 {
+        lengths[i]=match e.encode(mut k,all[i*n*ch..(i+1)*n*ch],mut packets[i*1276..(i+1)*1276]) {.Some(v)=>v,_=>return 3}
+    }
+    let modes=[0u64;3]
+    for i in 0..64u64 {
+        let config=packets[i*1276]>>3
+        modes[if config<12 {0} else if config<16 {1} else {2}]+=1
+    }
+    let h:u64=0
+    for i in 0..if decode {16384u64} else {2048u64} {
+        let j=i%64
+        if decode {
+            let used=match d.decode(mut dk,packets[j*1276..j*1276+lengths[j]],mut pcm[..n*ch]) {.Some(v)=>v,_=>return 4}
+            h+=d.final_range().to_u64()+used+pcm[0].to_i32().to_u32().to_u64()
+        } else {
+            let used=match e.encode(mut k,all[j*n*ch..(j+1)*n*ch],mut out) {.Some(v)=>v,_=>return 5}
+            h+=e.final_range().to_u64()+used+out[0].to_u64()
+        }
+    }
+    std.sys.Stdio.write_out(std.bytes.of_str("$h ${modes[0]} ${modes[1]} ${modes[2]}\n"))?
+    0
+}
