@@ -444,3 +444,43 @@ test "parallel projection encoding preserves budgets and qext state" {
         }
     }
 }
+
+test "finite cbr projection parallel prefix matches ordered streams" {
+    let ch=64u64
+    let seed:u32=0x10293847
+    provide {std.tasks.PoolTasks} {
+        for rate in [8000u64,16000,48000,96000] {
+            let a=match OpusProjectionEncoder.new_extended(rate,ch,.Audio) {.Some(v)=>v,_=>{assert false;return}}
+            let b=match OpusProjectionEncoder.new_extended(rate,ch,.Audio) {.Some(v)=>v,_=>{assert false;return}}
+            let pcm=Vec.filled(ch*rate*3/25,0i16)
+            for target in [0i32,500,3200,12000,32000,128000] {
+                let cfg=OpusConfig {complexity:0,bitrate:target*ch.to_i32(),vbr:false,dtx:true}
+                assert a.configure_checked(cfg)&&b.configure_checked(cfg)
+                a.set_qext(target>=128000)
+                b.set_qext(target>=128000)
+                for units in [1u64,4,8,16,48] {
+                    let n=rate*units/400
+                    for i in 0..ch*n {
+                        seed=celt_rand(seed)
+                        pcm[i]=if units==4||target==500 {0} else {seed.to_i16()>>4}
+                    }
+                    let x=a.encode(pcm[..ch*n])
+                    let y=b.encode_parallel(pcm[..ch*n])
+                    assert x==y&&a.final_range()==b.final_range()
+                }
+            }
+            assert a.configure_checked(OpusConfig {complexity:0,bitrate:(ch*32000).to_i32(),vbr:false})
+            assert b.configure_checked(OpusConfig {complexity:0,bitrate:(ch*32000).to_i32(),vbr:false})
+            let n=rate/50
+            let x=a.encode(pcm[..ch*n])
+            let y=b.encode_parallel(pcm[..ch*n])
+            assert x==y&&x is .Some(_)
+            if std.tasks.Tasks.width()>1&&n>=64 {
+                assert !b.multistream.parallel.is_empty()
+                let covered=0u64
+                for group in b.multistream.parallel {covered=std.num.max(covered,group.end)}
+                assert covered>=ch/2-2
+            }
+        }
+    }
+}
