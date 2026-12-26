@@ -92,7 +92,7 @@ pub fn OpusMultiEncoder.new_surround(rate: u64, channels: u64, family: u64, appl
     let layout = opus_multistream_layout(channels, family)?
     let e = OpusMultiEncoder.new(rate, channels, layout.streams, layout.coupled, layout.mapping, application)?
     e.family = family
-    if family == 1 && channels >= 6 { e.lfe = (e.streams - 1).to_i32() }
+    if family == 1 && channels >= 6 { e.lfe = (e.streams - 1).to_i32();e.encoders[e.streams-1].set_lfe(true) }
     .Some(e)
 }
 
@@ -469,8 +469,7 @@ priv fn multi_alloc_rates(mut e: OpusMultiEncoder, samples: u64) -> i32 {
             let count = e.channels.to_i32()
             e.encoders[stream].config.bandwidth = if equiv > 10000*count { .Full } else if equiv > 7000*count { .SuperWide } else if equiv > 5000*count { .Wide } else { .Narrow }
             if stream < e.coupled { e.encoders[stream].config.channels = 2 }
-            e.encoders[stream].force_celt = bass || stream < e.coupled
-            e.encoders[stream].lfe = bass
+            e.encoders[stream].force_celt = stream < e.coupled
         }
     }
     total
@@ -787,6 +786,7 @@ priv fn multi_prepare_surround(mut e:OpusMultiEncoder,samples:u64,pcm16:[i16],pc
         for stream in 0..e.streams {
             let first = if stream < e.coupled { 2*stream } else { stream + e.coupled }
             let coded: u64 = if stream < e.coupled { 2 } else { 1 }
+            e.encoders[stream].energy_masking = true
             e.encoders[stream].celt.has_mask = true
             for c in 0..coded {
                 let source = e.sources[first+c]

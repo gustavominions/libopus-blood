@@ -29,7 +29,7 @@ pub fn main()->u8 needs {std.sys.Stdio} fails {std.sys.IoError} {
             if !e.set_bitrate((if t<4 {16000} else if t<8 {64000} else {256000})*ch.to_i32()) {return 5}
             e.set_lfe(t%4>=2)
             for i in 0..l {mask[i]=((i*17+t*5)%41).to_i32().to_f32()/16.0-1.5}
-            if !e.set_energy_mask(if t%2==1 {mask[..l]} else {mask[..0]}) {return 6}
+            if t!=8&&!e.set_energy_mask(if t%2==1 {mask[..l]} else {mask[..0]}) {return 6}
             let len=match e.encode(pcm[..n*ch],mut p[..if qext {3826} else {1276}]) {.Some(v)=>v,_=>return 7}
             let range=e.final_range()
             let h:u64=14695981039346656037

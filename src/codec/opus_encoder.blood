@@ -90,6 +90,7 @@ pub struct OpusEncoder {
     prediction_disabled: bool = false
     force_celt: bool = false
     lfe: bool = false
+    energy_masking:bool=false
     qext:bool=false
     control: SilkEncControl = SilkEncControl {}
     silk:Vec<SilkEncoder>=Vec.new<SilkEncoder>()
@@ -113,6 +114,7 @@ priv fn enc_copy_plain(mut dst:OpusEncoder,src:OpusEncoder) {
     dst.prediction_disabled=src.prediction_disabled
     dst.force_celt=src.force_celt
     dst.lfe=src.lfe
+    dst.energy_masking=src.energy_masking
     dst.qext=src.qext
     dst.dred_duration=src.dred_duration
     dst.control=src.control.clone()
@@ -426,9 +428,23 @@ pub fn OpusEncoder.qext(e:OpusEncoder) -> bool {e.qext}
 
 pub fn OpusEncoder.dred_duration(e:OpusEncoder) -> u64 {e.dred_duration}
 
+pub fn OpusEncoder.set_lfe(mut e:OpusEncoder,value:bool) {e.lfe=value;e.celt.lfe=value}
+
+pub fn OpusEncoder.set_energy_mask(mut e:OpusEncoder,mask:[f32])->bool {
+    if !mask.is_empty() {
+        if mask.len()!=21*e.channels {return false}
+        for v in mask {if !v.is_finite() {return false}}
+        for i in 0..mask.len() {e.celt.mask[i]=mask[i]}
+    }
+    e.energy_masking=!mask.is_empty()
+    e.celt.has_mask=e.energy_masking
+    true
+}
+
 pub fn OpusEncoder.reset(mut e: OpusEncoder) {
     if !e.dred_state.is_empty() {e.dred_state[0].reset()}
     e.s = OpusEncState { stream_channels:e.channels,voice:e.s.voice }
+    e.energy_masking=false
     e.delay=[0f32;1920]
     e.silk.clear()
     e.control = SilkEncControl {}
@@ -1296,7 +1312,7 @@ priv fn enc_empty(e: OpusEncoder, frames: i32, limit: i32, mut out: [u8]) -> Opt
 @overflow(wrap)
 priv fn enc_choose_mode(e: OpusEncoder, voice: i32, width: f32, equiv: i32, frames: i32, limit: i32, size: i32) -> OpusMode {
     if e.application==.SilkOnly {return .Silk}
-    if e.force_celt || e.application == .LowDelay||e.application==.CeltOnly || size < e.rate.to_i32() / 100 { return .Celt }
+    if e.lfe || e.force_celt || e.application == .LowDelay||e.application==.CeltOnly || size < e.rate.to_i32() / 100 { return .Celt }
     match e.config.force_mode {
         .Silk=>return .Silk,
         .Hybrid=>return .Hybrid,
@@ -1531,7 +1547,7 @@ priv fn enc_frame(
     if e.s.mode != .Hybrid || e.s.stream_channels == 1 {
         e.control.width = if j.equiv > 32000 { 16384 } else if j.equiv < 16000 { 0 } else { 16384 - 2048 * (32000 - j.equiv) / (j.equiv - 14000) }
     }
-    if !e.celt.has_mask && chans == 2 && (e.s.stereo_width < 16384 || e.control.width < 16384) {
+    if !e.energy_masking && chans == 2 && (e.s.stereo_width < 16384 || e.control.width < 16384) {
         enc_stereo_fade(mut k.pcm[..n * 2], e.s.stereo_width.to_f32() / 16384.0, e.control.width.to_f32() / 16384.0, rate)
         e.s.stereo_width = e.control.width
     }
@@ -1656,9 +1672,9 @@ priv fn enc_silk_control(mut e: OpusEncoder, total: i32, limit: i32, size: i32, 
     e.control.bitrate = total
     if hybrid {
         e.control.bitrate = enc_hybrid_rate(total, e.s.bandwidth, long, e.config.vbr, e.control.lbrr, stream)
-        if !e.celt.has_mask { gain = 1.0 - celt_exp2((e.control.bitrate - total).to_f32() * (1.0 / 1024.0)) }
+        if !e.energy_masking { gain = 1.0 - celt_exp2((e.control.bitrate - total).to_f32() * (1.0 / 1024.0)) }
     }
-    if e.celt.has_mask && e.config.vbr && !e.lfe {
+    if e.energy_masking && e.config.vbr && !e.lfe {
         let end: u64 = match e.s.bandwidth { 0 => 13, 1 => 15, _ => 17 }
         let srate: i32 = match e.s.bandwidth { 0 => 8000, 1 => 12000, _ => 16000 }
         let sum: f32 = 0.0

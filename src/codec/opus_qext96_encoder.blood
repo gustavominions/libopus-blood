@@ -20,6 +20,8 @@ pub fn OpusQext96Encoder.set_lsb_depth(mut e:OpusQext96Encoder,v:i32) -> bool {e
 pub fn OpusQext96Encoder.set_prediction_disabled(mut e:OpusQext96Encoder,v:bool) {e.core.set_prediction_disabled(v)}
 pub fn OpusQext96Encoder.set_phase_inversion_disabled(mut e:OpusQext96Encoder,v:bool) {e.core.set_phase_inversion_disabled(v)}
 pub fn OpusQext96Encoder.set_qext(mut e:OpusQext96Encoder,v:bool) {e.core.set_qext(v)}
+pub fn OpusQext96Encoder.set_lfe(mut e:OpusQext96Encoder,v:bool) {e.core.set_lfe(v)}
+pub fn OpusQext96Encoder.set_energy_mask(mut e:OpusQext96Encoder,v:[f32])->bool {e.core.set_energy_mask(v)}
 pub fn OpusQext96Encoder.reset(mut e:OpusQext96Encoder) {e.core.reset()}
 
 pub fn OpusQext96Encoder.encode_float(mut e:OpusQext96Encoder,pcm:[f32],mut out:[u8]) -> Option<u64> {
@@ -54,6 +56,8 @@ pub fn OpusFixedQext96Encoder.set_lsb_depth(mut e:OpusFixedQext96Encoder,v:i32) 
 pub fn OpusFixedQext96Encoder.set_prediction_disabled(mut e:OpusFixedQext96Encoder,v:bool) {e.core.set_prediction_disabled(v)}
 pub fn OpusFixedQext96Encoder.set_phase_inversion_disabled(mut e:OpusFixedQext96Encoder,v:bool) {e.core.set_phase_inversion_disabled(v)}
 pub fn OpusFixedQext96Encoder.set_qext(mut e:OpusFixedQext96Encoder,v:bool) {let _=e.core.set_qext(v)}
+pub fn OpusFixedQext96Encoder.set_lfe(mut e:OpusFixedQext96Encoder,v:bool) {e.core.set_lfe(v)}
+pub fn OpusFixedQext96Encoder.set_energy_mask(mut e:OpusFixedQext96Encoder,v:[i32])->bool {e.core.set_energy_mask(v)}
 pub fn OpusFixedQext96Encoder.reset(mut e:OpusFixedQext96Encoder) {e.core.reset()}
 
 pub fn OpusFixedQext96Encoder.encode(mut e:OpusFixedQext96Encoder,pcm:[i16],mut out:[u8]) -> Option<u64> {

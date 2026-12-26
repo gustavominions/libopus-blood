@@ -1,0 +1,33 @@
+namespace opus
+@overflow(wrap)
+pub fn main()->u8 needs {std.sys.Stdio} fails {std.sys.IoError} {
+    let rates=[16000u64,48000]
+    let apps=[OpusApplication.Audio,.Voip,.LowDelay,.SilkOnly,.CeltOnly]
+    for r in 0..2u64 {for a in 0..5u64 {for ch in 1..3u64 {for vbr in 0..2u64 {
+        let rate=rates[r];let n=rate/50
+        let e=match OpusEncoder.new(rate,ch,apps[a]) {.Some(v)=>v,_=>return 1}
+        let k=OpusEncScratch.new()
+        let seed=0x734cb615u32+(r*1000+a*100+ch*10+vbr).to_u32()
+        let mask=[0.0f32;42]
+        if e.set_energy_mask(mask[..21*ch-1]) {return 2}
+        for t in 0..16u64 {
+            if t==4||t==13 {e.reset()}
+            if t==0||t==5||t==6||t==8||t==15 {
+                for i in 0..21*ch {mask[i]=(((i*17+t*5)%41).to_i32()-24).to_f32()/16.0}
+                if !e.set_energy_mask(mask[..21*ch]) {return 3}
+            } else if t==7 {if !e.set_energy_mask(mask[..0]) {return 3}}
+            if t==12 {e.set_lfe(true)}
+            if t==14 {e.set_lfe(false)}
+            let bitrate=(if t<2 {32000} else if t<5 {80000} else if t<9 {24000} else if t<12 {64000} else {48000})*ch.to_i32()
+            let mode:OpusForceMode=if a>=2 {.Auto} else if t<2 {.Silk} else if t<5 {.Celt} else if t<9 {.Silk} else if t<12 {.Hybrid} else if t<14 {.Silk} else {.Celt}
+            if !e.configure_checked(OpusConfig {bitrate,complexity:5,vbr:vbr!=0,constrained:false,force_mode:mode}) {return 4}
+            let pcm=[0i16;1920];let p=[0u8;1276]
+            for i in 0..n*ch {seed=celt_rand(seed);pcm[i]=((seed>>16).to_i16().to_i32()/(4+2*(i%ch).to_i32())).to_i16()}
+            let bytes=match e.encode(mut k,pcm[..n*ch],mut p) {.Some(v)=>v,_=>return 5}
+            let h=14695981039346656037u64
+            for v in p[..bytes] {h=(h^v.to_u64())*1099511628211}
+            std.sys.Stdio.write_out(std.bytes.of_str("$rate $a $ch $vbr $t $bytes ${e.final_range()} $h\n"))?
+        }
+    }}}}
+    0
+}

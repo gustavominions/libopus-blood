@@ -3426,3 +3426,19 @@ test "fixed plc rounding preserves scalar signal samples" {
         for i in 0..n {assert y[i]==celt_fix_sround(x[i])}
     }
 }
+
+test "energy mask resets with codec state while lfe persists" {
+    let mode=match OpusCustomMode.new(960,2) {.Some(v)=>v,_=>{assert false;return}}
+    let custom=OpusCustomEncoder.new(mode)
+    let custom_fixed=match OpusCustomFixedEncoder.new(mode) {.Some(v)=>v,_=>{assert false;return}}
+    let e=match OpusEncoder.new(48000,2,.Audio) {.Some(v)=>v,_=>{assert false;return}}
+    let f=match OpusFixedEncoder.new(48000,2,.Audio) {.Some(v)=>v,_=>{assert false;return}}
+    let mask=[-1.0f32;42];let fixed=[-16777216i32;42]
+    assert custom.set_energy_mask(mask)&&custom_fixed.set_energy_mask(fixed)
+    assert e.set_energy_mask(mask)&&f.set_energy_mask(fixed)
+    custom.set_lfe(true);custom_fixed.set_lfe(true);e.set_lfe(true);f.set_lfe(true)
+    custom.reset();custom_fixed.reset();e.reset();f.reset()
+    assert !custom.codec.has_mask&&!custom_fixed.codec.has_mask
+    assert !e.energy_masking&&!e.celt.has_mask&&!f.state.energy_masking&&!f.state.celt.has_mask
+    assert custom.codec.lfe&&custom_fixed.codec.lfe&&e.lfe&&f.state.lfe
+}

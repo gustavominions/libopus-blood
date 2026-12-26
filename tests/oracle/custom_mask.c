@@ -61,7 +61,7 @@ int main(void)
                 mask[i]=v/16.f;
 #endif
             }
-            opus_custom_encoder_ctl(e,OPUS_SET_ENERGY_MASK(usemask?mask:NULL));
+            if(t!=8)opus_custom_encoder_ctl(e,OPUS_SET_ENERGY_MASK(usemask?mask:NULL));
 #ifdef ENABLE_RES24
             int bytes=opus_custom_encode24(e,pcm,n,p,qext?3826:1276);
 #else
