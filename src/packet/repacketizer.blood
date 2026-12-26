@@ -1,56 +1,92 @@
 namespace opus.packet
 
 pub struct Repacketizer {
-    toc: u8,
-    frame_samples: u64,
-    frames: Vec<Vec<u8>>,
-    frame_padding: Vec<Vec<u8>>,
-    padding_frames:Vec<u64>,
-    initialized: bool,
+    toc:u8,
+    frame_samples:u64,
+    count:u64,
+    frames:Vec<u8>,
+    offsets:[u64;49],
+    padding:Vec<u8>,
+    padding_offsets:[u64;48],
+    padding_sizes:[u64;48],
+    padding_frames:[u64;48],
+    initialized:bool,
 }
 
-pub fn Repacketizer.new() -> Repacketizer {
+pub fn Repacketizer.new()->Repacketizer {
     Repacketizer {
-        toc: 0,
-        frame_samples: 0,
-        frames: Vec.new<Vec<u8>>(),
-        frame_padding: Vec.new<Vec<u8>>(),
-        padding_frames:Vec.new<u64>(),
-        initialized: false,
+        toc:0,frame_samples:0,count:0,
+        frames:Vec.new<u8>(),offsets:[0u64;49],
+        padding:Vec.new<u8>(),padding_offsets:[0u64;48],
+        padding_sizes:[0u64;48],padding_frames:[0u64;48],
+        initialized:false,
     }
 }
 
-pub fn Repacketizer.reset(mut r: Repacketizer) {
+pub fn Repacketizer.reset(mut r:Repacketizer) {
     r.frames.clear()
-    r.frame_padding.clear()
-    r.padding_frames.clear()
-    r.toc = 0
-    r.frame_samples = 0
-    r.initialized = false
+    r.padding.clear()
+    r.offsets[0]=0
+    r.count=0
+    r.toc=0
+    r.frame_samples=0
+    r.initialized=false
 }
 
-pub fn Repacketizer.frame_count(r: Repacketizer) -> u64 {
-    r.frames.len()
+pub fn Repacketizer.frame_count(r:Repacketizer)->u64 {r.count}
+
+fn rp_frame_size(r:Repacketizer,index:u64)->u64 {r.offsets[index+1]-r.offsets[index]}
+
+pub fn Repacketizer.cat(mut r:Repacketizer,packet:Packet) fails {PacketError} {
+    rp_cat(mut r,packet.bytes(),packet.layout)?
 }
 
-pub fn Repacketizer.cat(mut r: Repacketizer, packet: Packet) fails { PacketError } {
-    let count = packet.frame_count()
-    if count == 0 { fail .Empty }
-    let duration = packet.duration_48k()
-    let existing = r.frames.len() * r.frame_samples
-    if existing + duration > 5760 { fail .TooLong }
-    if r.initialized && (r.toc & 252) != (packet.toc() & 252) { fail .BadLayout }
+pub fn Repacketizer.cat_bytes(mut r:Repacketizer,data:[u8]) fails {PacketError} {
+    if !data.is_empty()&&data[0]&3==0 {
+        if data.len()>1276 {fail .BadFrameSize}
+        rp_check_cat(mut r,data[0],1)?
+        r.frames.push_bytes(data[1..])
+        r.offsets[r.count+1]=r.offsets[r.count]+data.len()-1
+        r.padding_sizes[r.count]=0
+        r.padding_frames[r.count]=0
+        r.count+=1
+        return
+    }
+    let layout=parse_layout(data,false)?
+    rp_cat(mut r,data,layout)?
+}
+
+@inline(always)
+fn rp_check_cat(mut r:Repacketizer,toc:u8,count:u64) fails {PacketError} {
+    let samples=frame_samples(toc)
+    if r.count*r.frame_samples+count*samples>5760 {fail .TooLong}
+    if r.initialized&&(r.toc&252)!=(toc&252) {fail .BadLayout}
+    if r.count+count>48 {fail .TooLong}
     if !r.initialized {
-        r.toc = packet.toc() & 252
-        r.frame_samples = packet.frame_samples
-        r.initialized = true
+        r.toc=toc&252
+        r.frame_samples=samples
+        r.initialized=true
     }
-    let padding = packet.padding_data()
+}
+
+fn rp_cat(mut r:Repacketizer,data:[u8],layout:FrameLayout) fails {PacketError} {
+    let count=layout.count
+    rp_check_cat(mut r,data[0],count)?
+    let payload_end=layout.consumed-layout.padding
+    r.frames.push_bytes(data[layout.offset..payload_end])
     for i in 0..count {
-        r.frames.push(packet.frame_data(i))
-        if i==0 {r.frame_padding.push(padding.clone());r.padding_frames.push(count)}
-        else {r.frame_padding.push(Vec.new<u8>());r.padding_frames.push(0)}
+        let at=r.count+i
+        r.offsets[at+1]=r.offsets[at]+layout.sizes[i].to_u64()
+        r.padding_sizes[at]=0
+        r.padding_frames[at]=0
     }
+    if layout.padding!=0 {
+        r.padding_offsets[r.count]=r.padding.len()
+        r.padding_sizes[r.count]=layout.padding
+        r.padding_frames[r.count]=count
+        r.padding.push_bytes(data[payload_end..layout.consumed])
+    }
+    r.count+=count
 }
 
 pub fn Repacketizer.out_range(r: Repacketizer, begin: u64, end: u64) -> Vec<u8> fails { PacketError } {
@@ -58,16 +94,22 @@ pub fn Repacketizer.out_range(r: Repacketizer, begin: u64, end: u64) -> Vec<u8> 
 }
 
 pub fn Repacketizer.out_range_framed(r:Repacketizer,begin:u64,end:u64,capacity:u64,self_delimited:bool,pad:bool) -> Vec<u8> fails {PacketError} {
-    if begin>=end||end>r.frames.len() {fail .BadLayout}
+    let out=Vec.new<u8>()
+    let _=r.out_range_framed_into(begin,end,capacity,self_delimited,pad,mut out)?
+    out
+}
+
+pub fn Repacketizer.out_range_framed_into(r:Repacketizer,begin:u64,end:u64,capacity:u64,self_delimited:bool,pad:bool,mut out:Vec<u8>)->u64 fails {PacketError} {
+    if begin>=end||end>r.count {fail .BadLayout}
     let count=end-begin
     if count*r.frame_samples>5760 {fail .TooLong}
     let cbr=true
-    let first=r.frames[begin].len()
-    let last=r.frames[end-1].len()
+    let first=rp_frame_size(r,begin)
+    let last=rp_frame_size(r,end-1)
     let body:u64=0
     let lengths:u64=0
     for i in begin..end {
-        let size=r.frames[i].len()
+        let size=rp_frame_size(r,i)
         body+=size
         if size!=first {cbr=false}
         if i+1<end {lengths+=if size<252 {1} else {2}}
@@ -76,25 +118,23 @@ pub fn Repacketizer.out_range_framed(r:Repacketizer,begin:u64,end:u64,capacity:u
     let compact=body+sd+if count<=2 {if count==1||cbr {1} else {1+lengths}} else {2+if cbr {0} else {lengths}}
     if compact>capacity {fail .BufferTooSmall}
     let base=body+sd+2+if cbr {0} else {lengths}
-    let payload=Vec.new<u8>()
     let exts=Vec.new<PacketExtension>()
-    for i in 0..end {
-        if r.frame_padding[i].is_empty()||i+r.padding_frames[i]<=begin {continue}
-        let data=r.frame_padding[i]
+    if !r.padding.is_empty() {for i in 0..end {
+        if r.padding_sizes[i]==0||i+r.padding_frames[i]<=begin {continue}
+        let data=r.padding.view_of()[r.padding_offsets[i]..r.padding_offsets[i]+r.padding_sizes[i]]
         let it=match ExtensionIterator.new(data.len(),r.padding_frames[i]) {.Some(v)=>v,_=>{fail .BadPadding}}
         it.set_frame_max(end-i)
         while it.next(data) is .Some(ext) {
             if i+ext.frame<begin {continue}
-            let offset=payload.len()
-            for v in data[ext.offset..ext.offset+ext.len] {payload.push(v)}
+            let offset=r.padding_offsets[i]+ext.offset
             exts.push(PacketExtension {id:ext.id,frame:i+ext.frame-begin,offset,len:ext.len})
         }
         if !it.valid() {fail .BadPadding}
-    }
-    let padding=match generate_extensions(payload,exts,count,if capacity>base {capacity-base} else {0},false) {
+    }}
+    let padding=if exts.is_empty() {Vec.new<u8>()} else {match generate_extensions(r.padding,exts,count,if capacity>base {capacity-base} else {0},false) {
         .Some(v)=>v
         _=>{fail .BufferTooSmall}
-    }
+    }}
     let code:u8=if count>2||!padding.is_empty()||(pad&&compact<capacity) {3} else if count==1 {0} else if cbr {1} else {2}
     let amount:u64=0
     if code==3 {
@@ -103,7 +143,9 @@ pub fn Repacketizer.out_range_framed(r:Repacketizer,begin:u64,end:u64,capacity:u
         if amount>capacity-base {fail .BufferTooSmall}
         if amount!=0&&padding.len()+1+(amount-1)/255>amount {fail .BufferTooSmall}
     }
-    let out=Vec.new<u8>()
+    let size=if code==3 {base+amount} else {compact}
+    out.clear()
+    if out.cap()<size {out.reserve_u8(size)}
     out.push(r.toc|code)
     if code==2 {write_size(mut out,first)?}
     else if code==3 {
@@ -113,24 +155,29 @@ pub fn Repacketizer.out_range_framed(r:Repacketizer,begin:u64,end:u64,capacity:u
             for _ in 1..hdr {out.push(255)}
             out.push(((amount-1)%255).to_u8())
         }
-        if !cbr {for i in begin..end-1 {write_size(mut out,r.frames[i].len())?}}
+        if !cbr {for i in begin..end-1 {write_size(mut out,rp_frame_size(r,i))?}}
     }
     if self_delimited {write_size(mut out,last)?}
-    for i in begin..end {for v in r.frames[i] {out.push(v)}}
+    out.push_bytes(r.frames.view_of()[r.offsets[begin]..r.offsets[end]])
     if amount!=0 {
         let fill=amount-(1+(amount-1)/255)-padding.len()
-        for _ in 0..fill {out.push(if padding.is_empty() {0u8} else {1u8})}
-        for v in padding {out.push(v)}
+        out.resize_u8(out.len()+fill,if padding.is_empty() {0u8} else {1u8})
+        out.push_bytes(padding)
     }
-    out
+    out.len()
+}
+
+pub fn Repacketizer.out_into(r:Repacketizer,mut out:Vec<u8>)->u64 fails {PacketError} {
+    r.out_range_framed_into(0,r.count,0x7fffffff,false,false,mut out)?
 }
 
 pub fn Repacketizer.out(r: Repacketizer) -> Vec<u8> fails { PacketError } {
-    r.out_range(0, r.frames.len())?
+    r.out_range(0, r.count)?
 }
 
 pub fn Repacketizer.discard_extensions(mut r:Repacketizer) {
-    for i in 0..r.frame_padding.len() {r.frame_padding[i].clear()}
+    r.padding.clear()
+    for i in 0..r.count {r.padding_sizes[i]=0;r.padding_frames[i]=0}
 }
 
 pub fn pad_packet(data:[u8],size:u64) -> Vec<u8> fails {PacketError} {
@@ -138,13 +185,13 @@ pub fn pad_packet(data:[u8],size:u64) -> Vec<u8> fails {PacketError} {
     if size<data.len() {fail .BufferTooSmall}
     if size==data.len() {return data.to_vec()}
     let r=Repacketizer.new()
-    r.cat(parse(data.to_vec())?)?
+    r.cat_bytes(data)?
     r.out_range_framed(0,r.frame_count(),size,false,true)?
 }
 
 pub fn unpad_packet(data:[u8]) -> Vec<u8> fails {PacketError} {
     let r=Repacketizer.new()
-    r.cat(parse(data.to_vec())?)?
+    r.cat_bytes(data)?
     r.discard_extensions()
     r.out()?
 }
@@ -159,8 +206,9 @@ pub fn pad_multistream(data:[u8],streams:u64,size:u64) -> Vec<u8> fails {PacketE
         at+=p.consumed
     }
     let tail=pad_packet(data[at..],size-at)?
-    let out=data[..at].to_vec()
-    for v in tail {out.push(v)}
+    let out=Vec.with_capacity<u8>(size)
+    out.push_bytes(data[..at])
+    out.push_bytes(tail)
     out
 }
 
@@ -171,13 +219,13 @@ pub fn unpad_multistream(data:[u8],streams:u64) -> Vec<u8> fails {PacketError} {
     let r=Repacketizer.new()
     for i in 0..streams {
         let self_delimited=i+1<streams
-        let p=parse_with_framing(data[at..].to_vec(),self_delimited)?
-        at+=p.consumed()
+        let layout=parse_layout(data[at..],self_delimited)?
         r.reset()
-        r.cat(p)?
+        rp_cat(mut r,data[at..],layout)?
+        at+=layout.consumed
         r.discard_extensions()
         let packet=r.out_range_framed(0,r.frame_count(),data.len()-out.len(),self_delimited,false)?
-        for v in packet {out.push(v)}
+        out.push_bytes(packet)
     }
     out
 }

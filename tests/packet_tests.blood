@@ -273,3 +273,79 @@ test "header inspection without copying or parsing payload" {
     assert channels(4)==2
     assert channels(0)==1
 }
+
+test "packet borrowed views and codec mode" {
+    let p=opus.packet.parse([0x83u8,0xc2,2,1,10,20,21,7,8].to_vec())?
+    assert p.mode()==opus.packet.Mode.Celt
+    assert p.frame_duration_48k()==120
+    assert p.payload_size()==3
+    let first=p.frame_view(0)?
+    let second=p.frame_view(1)?
+    assert first.len()==1&&first[0]==10
+    assert second.len()==2&&second[0]==20&&second[1]==21
+    assert p.padding_view()==[7u8,8]
+    assert try {let _=p.frame_view(2)?;false} catch {opus.packet.PacketError.BadFrameCount=>true,_=>false}
+    for i in 0..256u64 {
+        let toc=i.to_u8()
+        let want=if i<96 {opus.packet.Mode.Silk} else if i<128 {opus.packet.Mode.Hybrid} else {opus.packet.Mode.Celt}
+        assert opus.packet.mode(toc)==want
+    }
+}
+
+test "repacketizer pooled frames retain padding and reset" {
+    let rp=opus.packet.Repacketizer.new()
+    let out=Vec.new<u8>()
+    for _ in 0..4u64 {
+        rp.cat_bytes([0x83u8,0x41,2,10,6,0])?
+        rp.cat_bytes([0x80u8,20,21])?
+        let size=rp.out_into(mut out)?
+        assert size==out.len()
+        assert out==rp.out()?
+        let p=opus.packet.parse(out.clone())?
+        assert p.frame_count()==2
+        assert p.frame_view(0)?==[10u8]
+        assert p.frame_view(1)?==[20u8,21]
+        let exts=match p.extensions() {.Some(v)=>v,_=>{assert false;return}}
+        assert exts.len()==1&&exts[0].frame==0&&exts[0].id==3
+        let original=out.clone()
+        assert try {let _=rp.out_range_framed_into(0,2,0,false,false,mut out)?;false} catch {opus.packet.PacketError.BufferTooSmall=>true,_=>false}
+        assert out==original
+        rp.discard_extensions()
+        let q=opus.packet.parse(rp.out()?)?
+        assert q.padding()==0
+        rp.reset()
+        assert rp.frame_count()==0
+    }
+    assert try {rp.cat_bytes([])?;false} catch {opus.packet.PacketError.Empty=>true,_=>false}
+    let oversized=Vec.filled(1277,0x80u8)
+    assert try {rp.cat_bytes(oversized)?;false} catch {opus.packet.PacketError.BadFrameSize=>true,_=>false}
+    assert rp.frame_count()==0
+    rp.cat_bytes([0x80u8])?
+    assert rp.frame_count()==1
+    assert try {rp.cat_bytes([0x88u8,1])?;false} catch {opus.packet.PacketError.BadLayout=>true,_=>false}
+    assert rp.frame_count()==1
+    assert rp.out()?==[0x80u8].to_vec()
+    rp.reset()
+    for i in 0..48u64 {rp.cat_bytes([0x80u8,i.to_u8()])?}
+    assert rp.frame_count()==48
+    assert try {rp.cat_bytes([0x80u8,1])?;false} catch {opus.packet.PacketError.TooLong=>true,_=>false}
+    let p=opus.packet.parse(rp.out()?)?
+    assert p.frame_count()==48&&p.payload_size()==48
+    for i in 0..48u64 {assert p.frame_view(i)?==[i.to_u8()]}
+}
+
+test "packet frame views at maximum payload" {
+    let data=Vec.filled(2+48*1275,0u8)
+    data[0]=0x83
+    data[1]=48
+    for i in 0..48u64 {
+        data[2+i*1275]=i.to_u8()
+        data[2+(i+1)*1275-1]=(255-i).to_u8()
+    }
+    let p=opus.packet.parse(move data)?
+    assert p.frame_count()==48&&p.payload_size()==61200
+    for i in 0..48u64 {
+        let frame=p.frame_view(i)?
+        assert frame.len()==1275&&frame[0]==i.to_u8()&&frame[1274]==(255-i).to_u8()
+    }
+}

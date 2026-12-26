@@ -25,7 +25,7 @@ pub fn main() -> u8 needs {std.sys.Stdio} fails {std.sys.IoError} {
             let source=Vec.new<u8>()
             source.push(0x80)
             for _ in 0..n {seed=celt_rand(seed);source.push((seed>>24).to_u8())}
-            try {rp.cat(opus.packet.parse(move source)?)?} catch {_=>return 1}
+            try {rp.cat_bytes(source)?} catch {_=>return 1}
         }
         let raw=try {rp.out()?} catch {_=>return 2}
         let info=try {opus.packet.parse(raw.clone())?} catch {_=>return 3}
@@ -60,7 +60,7 @@ pub fn main() -> u8 needs {std.sys.Stdio} fails {std.sys.IoError} {
         for i in 0..count {for v in info.frame_data(i) {packet.push(v)}}
         for v in ext {packet.push(v)}
         let r=opus.packet.Repacketizer.new()
-        try {r.cat(opus.packet.parse(packet.clone())?)?} catch {_=>return 5}
+        try {r.cat_bytes(packet)?} catch {_=>return 5}
         let begin=trial%count
         let end=begin+1+(trial/5)%(count-begin)
         let base=try {r.out_range(begin,end)?} catch {_=>return 6}

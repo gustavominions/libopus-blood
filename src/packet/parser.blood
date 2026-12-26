@@ -22,12 +22,9 @@ namespace opus.packet
 pub struct Packet {
     bytes: Vec<u8>,
     toc: u8,
-    frame_offsets: Vec<u64>,
-    frame_sizes: Vec<u64>,
+    layout: FrameLayout,
+    frame_offsets:[u16;48],
     frame_samples: u64,
-    padding: u64,
-    padding_offset: u64,
-    consumed: u64,
 }
 
 pub fn parse(move bytes: Vec<u8>) -> Packet fails { PacketError } {
@@ -39,11 +36,11 @@ pub fn parse_self_delimited(move bytes: Vec<u8>) -> Packet fails { PacketError }
 }
 
 pub fn Packet.frame_count(packet: Packet) -> u64 {
-    packet.frame_sizes.len()
+    packet.layout.count
 }
 
 pub fn Packet.duration_48k(packet: Packet) -> u64 {
-    packet.frame_samples * packet.frame_sizes.len()
+    packet.frame_samples * packet.layout.count
 }
 
 pub fn Packet.samples_at(packet: Packet, sample_rate: u64) -> u64 {
@@ -61,33 +58,63 @@ pub fn Packet.toc(packet: Packet) -> u8 {
 }
 
 pub fn Packet.padding(packet: Packet) -> u64 {
-    packet.padding
+    packet.layout.padding
 }
 
-pub fn Packet.padding_data(packet: Packet) -> Vec<u8> {
-    packet.bytes.view_of()[packet.padding_offset..(packet.padding_offset + packet.padding)].to_vec()
-}
+pub fn Packet.padding_data(packet:Packet)->Vec<u8> {packet.padding_view().to_vec()}
 
-pub fn Packet.extensions(packet:Packet) -> Option<Vec<PacketExtension>> {
-    let padding=packet.bytes.view_of()[packet.padding_offset..packet.padding_offset+packet.padding]
-    let exts=parse_extensions(padding,packet.frame_count())?
-    for i in 0..exts.len() {exts[i].offset+=packet.padding_offset}
+pub fn Packet.extensions(packet:Packet)->Option<Vec<PacketExtension>> {
+    let exts=parse_extensions(packet.padding_view(),packet.frame_count())?
+    let at=packet.layout.consumed-packet.layout.padding
+    for i in 0..exts.len() {exts[i].offset+=at}
     .Some(exts)
 }
 
 pub fn Packet.consumed(packet: Packet) -> u64 {
-    packet.consumed
+    packet.layout.consumed
 }
 
 pub fn Packet.frame_size(packet: Packet, index: u64) -> u64 {
-    packet.frame_sizes[index]
+    packet.layout.sizes[..packet.layout.count][index].to_u64()
 }
 
 pub fn Packet.frame_data(packet: Packet, index: u64) -> Vec<u8> {
-    let start = packet.frame_offsets[index]
-    let end = start + packet.frame_sizes[index]
-    packet.bytes.view_of()[start..end].to_vec()
+    let size=packet.frame_size(index)
+    let start=packet_frame_offset(packet,index)
+    packet.bytes.view_of()[start..start+size].to_vec()
 }
+
+fn packet_frame_offset(packet:Packet,index:u64)->u64 {
+    packet.layout.offset+packet.frame_offsets[index].to_u64()
+}
+
+pub fn Packet.frame_view(packet:Packet,index:u64)->[u8] fails {PacketError} {
+    if index>=packet.layout.count {fail .BadFrameCount}
+    let at=packet_frame_offset(packet,index)
+    packet.bytes.view_of()[at..at+packet.layout.sizes[index].to_u64()]
+}
+
+pub fn Packet.padding_view(packet:Packet)->[u8] {
+    packet.bytes.view_of()[packet.layout.consumed-packet.layout.padding..packet.layout.consumed]
+}
+
+pub fn Packet.frame_duration_48k(packet:Packet)->u64 {packet.frame_samples}
+
+pub fn Packet.payload_size(packet:Packet)->u64 {
+    packet.layout.consumed-packet.layout.padding-packet.layout.offset
+}
+
+@derive(Copy, Eq) pub enum Mode {
+    Silk,
+    Hybrid,
+    Celt,
+}
+
+pub fn mode(toc:u8)->Mode {
+    if toc&128!=0 {.Celt} else if toc&96==96 {.Hybrid} else {.Silk}
+}
+
+pub fn Packet.mode(packet:Packet)->Mode {mode(packet.toc)}
 
 pub fn Packet.bytes(packet: Packet) -> [u8] {
     packet.bytes.view_of()
@@ -230,25 +257,13 @@ pub fn parse_layout(data: [u8], self_delimited: bool) -> FrameLayout fails { Pac
 fn parse_with_framing(move bytes: Vec<u8>, self_delimited: bool) -> Packet fails { PacketError } {
     let layout = parse_layout(bytes.view_of(), self_delimited)?
     let toc = bytes[0]
-    let offsets = Vec.with_capacity<u64>(layout.count)
-    let sizes = Vec.with_capacity<u64>(layout.count)
-    let cursor = layout.offset
+    let frame_offsets=[0u16;48]
+    let at=0u64
     for i in 0..layout.count {
-        let size = layout.sizes[i].to_u64()
-        offsets.push(cursor)
-        sizes.push(size)
-        cursor += size
+        frame_offsets[i]=at.to_u16()
+        at+=layout.sizes[i].to_u64()
     }
-    Packet {
-        bytes: move bytes,
-        toc,
-        frame_offsets: offsets,
-        frame_sizes: sizes,
-        frame_samples: frame_samples(toc),
-        padding: layout.padding,
-        padding_offset: cursor,
-        consumed: layout.consumed,
-    }
+    Packet {bytes:move bytes,toc,layout,frame_offsets,frame_samples:frame_samples(toc)}
 }
 
 fn parse_size(data: [u8], pos: u64, end: u64) -> (u64, u64) fails { PacketError } {
