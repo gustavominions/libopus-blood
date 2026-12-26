@@ -88,3 +88,17 @@ for mode in float fixed; do
     test "$(wc -l < "$tmp/actual")" = 2
     printf '%s multistream encoder: native/wasm checksums match\n' "$mode"
 done
+
+for mode in fixed16 fixed24; do
+    cp "$test_dir/custom_fixed_float.blood.in" main.blood
+    if [ "$mode" = fixed24 ]; then
+        sed -i 's/RES24:bool=false/RES24:bool=true/' main.blood
+    fi
+    native_build
+    blood build opus.main --release --target wasm32-wasip1 -o "$tmp/codec.wasm"
+    native_run > "$tmp/expected"
+    node --no-warnings "$tmp/run.mjs" "$tmp/codec.wasm" > "$tmp/actual"
+    diff -u "$tmp/expected" "$tmp/actual"
+    test "$(wc -l < "$tmp/actual")" = 200
+    printf '%s custom float: native/wasm checksums match\n' "$mode"
+done

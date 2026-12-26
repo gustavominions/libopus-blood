@@ -5,7 +5,7 @@ pub struct OpusCustomFixedDecoder {
     mode:CeltMode
     mdct:CeltFixedMdct
     codec:CeltFixedDecoder
-    scratch:CeltFixedDecoderScratch = CeltFixedDecoderScratch {}
+    scratch:Vec<CeltFixedDecoderScratch>=Vec.new<CeltFixedDecoderScratch>()
     complexity:i32=0
 }
 
@@ -65,7 +65,8 @@ pub fn OpusCustomFixedDecoder.get_and_clear_error(mut d:OpusCustomFixedDecoder) 
 
 pub fn OpusCustomFixedDecoder.decode_frame(mut d:OpusCustomFixedDecoder,packet:[u8],samples:u64,mut pcm:[i16]) -> Option<u64> {
     if samples==0 || samples>d.mode.short<<d.mode.max_lm || pcm.len()<samples*d.descriptor.channels { return .None }
-    celt_fixed_packet(mut d.codec,celt_mode_view(d.mode,CELT_STATIC_MODE_TABLES),d.mdct,mut d.scratch,packet,samples,mut pcm)
+    if d.scratch.is_empty() {d.scratch=Vec.with_capacity<CeltFixedDecoderScratch>(1);d.scratch.push(CeltFixedDecoderScratch {})}
+    celt_fixed_packet(mut d.codec,celt_mode_view(d.mode,CELT_STATIC_MODE_TABLES),d.mdct,mut d.scratch[0],packet,samples,mut pcm)
 }
 
 pub fn OpusCustomFixedDecoder.decode(mut d:OpusCustomFixedDecoder,packet:[u8],mut pcm:[i16]) -> Option<u64> {
@@ -82,7 +83,7 @@ pub struct OpusCustomFixedEncoder {
     mode:CeltMode
     mdct:CeltFixedMdct
     codec:CeltFixedEncoder
-    scratch:CeltFixedEncScratch=CeltFixedEncScratch {}
+    scratch:Vec<CeltFixedEncScratch>=Vec.new<CeltFixedEncScratch>()
 }
 
 pub fn OpusCustomFixedEncoder.new(descriptor:OpusCustomMode) -> Option<OpusCustomFixedEncoder> {
@@ -215,14 +216,15 @@ priv fn custom_fixed_encode_input(mut e:OpusCustomFixedEncoder,pcm:[i16],res:[i3
         output[0]=base|(lm.to_u8()<<3)|(if e.codec.coded==2 {4u8} else {0u8})
     }
     let limit=std.num.min(output.len()-header,if e.codec.qext {3825} else {1275})
+    if e.scratch.is_empty() {e.scratch=Vec.with_capacity<CeltFixedEncScratch>(1);e.scratch.push(CeltFixedEncScratch {})}
     let r=OpusRangeEnc.new(limit)
-    let bytes=if res.is_empty() {celt_fixed_encode_frame(mut e.codec,celt_mode_view(e.mode,CELT_STATIC_MODE_TABLES),e.mdct,mut e.scratch,mut r,pcm,n,limit)}
-        else {celt_fixed_encode_res24(mut e.codec,celt_mode_view(e.mode,CELT_STATIC_MODE_TABLES),e.mdct,mut e.scratch,mut r,res,n,limit)}
+    let bytes=if res.is_empty() {celt_fixed_encode_frame(mut e.codec,celt_mode_view(e.mode,CELT_STATIC_MODE_TABLES),e.mdct,mut e.scratch[0],mut r,pcm,n,limit)}
+        else {celt_fixed_encode_res24(mut e.codec,celt_mode_view(e.mode,CELT_STATIC_MODE_TABLES),e.mdct,mut e.scratch[0],mut r,res,n,limit)}
     if bytes<2 {return .None}
     let encoded=r.buf[..r.s.storage]
-    if e.codec.qext&&e.scratch.qext_len!=0 {
-        let len=e.scratch.qext_len
-        return enc_pack_qext(output[0],encoded[..bytes],[bytes],output.len(),false,mut output,e.scratch.qext.buf[..e.scratch.qext.s.storage][..len],[len],[],0)
+    if e.codec.qext&&e.scratch[0].qext_len!=0 {
+        let len=e.scratch[0].qext_len
+        return enc_pack_qext(output[0],encoded[..bytes],[bytes],output.len(),false,mut output,e.scratch[0].qext.buf[..e.scratch[0].qext.s.storage][..len],[len],[],0)
     }
     for i in 0..bytes {output[header+i]=encoded[i]}
     .Some(header+bytes)
@@ -231,7 +233,8 @@ priv fn custom_fixed_encode_input(mut e:OpusCustomFixedEncoder,pcm:[i16],res:[i3
 
 pub fn OpusCustomFixedDecoder.decode_frame24(mut d:OpusCustomFixedDecoder,packet:[u8],samples:u64,mut pcm:[i32]) -> Option<u64> {
     if samples==0||samples>d.mode.short<<d.mode.max_lm||pcm.len()<samples*d.descriptor.channels {return .None}
-    celt_fixed_packet24(mut d.codec,celt_mode_view(d.mode,CELT_STATIC_MODE_TABLES),d.mdct,mut d.scratch,packet,samples,mut pcm)
+    if d.scratch.is_empty() {d.scratch=Vec.with_capacity<CeltFixedDecoderScratch>(1);d.scratch.push(CeltFixedDecoderScratch {})}
+    celt_fixed_packet24(mut d.codec,celt_mode_view(d.mode,CELT_STATIC_MODE_TABLES),d.mdct,mut d.scratch[0],packet,samples,mut pcm)
 }
 pub fn OpusCustomFixedDecoder.decode24(mut d:OpusCustomFixedDecoder,packet:[u8],mut pcm:[i32]) -> Option<u64> {
     let n=if d.codec.signalling&&!packet.is_empty() {std.num.min(pcm.len()/d.descriptor.channels,d.mode.short<<d.mode.max_lm)} else {d.descriptor.frame_size}
