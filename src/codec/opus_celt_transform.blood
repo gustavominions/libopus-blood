@@ -8,8 +8,9 @@ priv struct CeltTransform {
     levels:u64=0
     factors:[u64;20]=[0;20]
     reverse:[u16;1024]=[0;1024]
-    twiddle:[f32;2048]=[0.0;2048]
-    rotation:[f32;2048]=[0.0;2048]
+    // dynamic tables, or the planar fft workspace for the static 96 khz mode
+    work0:[f32;2048]=[0.0;2048]
+    work1:[f32;2048]=[0.0;2048]
     data:[CeltFloatComplex;1024]=[CeltFloatComplex {};1024]
 }
 
@@ -22,14 +23,14 @@ priv fn celt_transform_prepare(mut k:CeltTransform,mode:CeltModeView,lm:u64) {
         else {0}
     if k.size==n&&k.base==base&&k.profile==profile {return}
     if k.base!=base||k.profile!=profile {
-        if profile==1 {opus_copy(mut k.twiddle[..2*base],CELT_NATIVE_FFT480)}
-        else if profile==2 {opus_copy(mut k.twiddle[..2*base],CELT_NATIVE_FFT960)}
+        if profile==1 {opus_copy(mut k.work0[..2*base],CELT_NATIVE_FFT480)}
+        else if profile==2 {opus_copy(mut k.work0[..2*base],CELT_NATIVE_FFT960)}
         else {
             let step=-6.2831853071795864769/base.to_f64()
             for i in 0..base {
                 let phase=step*i.to_f64()
-                k.twiddle[2*i]=std.f64.cos(phase).to_f32()
-                k.twiddle[2*i+1]=std.f64.sin(phase).to_f32()
+                k.work0[2*i]=std.f64.cos(phase).to_f32()
+                k.work0[2*i+1]=std.f64.sin(phase).to_f32()
             }
         }
     }
@@ -37,13 +38,13 @@ priv fn celt_transform_prepare(mut k:CeltTransform,mode:CeltModeView,lm:u64) {
     k.base=base
     k.profile=profile
     let offset=4*(base-n)
-    if profile==1 {opus_copy(mut k.rotation[..2*n],CELT_NATIVE_MDCT960[offset..offset+2*n])}
-    else if profile==2 {opus_copy(mut k.rotation[..2*n],CELT_NATIVE_MDCT1920[offset..offset+2*n])}
+    if profile==1 {opus_copy(mut k.work1[..2*n],CELT_NATIVE_MDCT960[offset..offset+2*n])}
+    else if profile==2 {opus_copy(mut k.work1[..2*n],CELT_NATIVE_MDCT1920[offset..offset+2*n])}
     else {
         for i in 0..n {
             let phase=6.283185307179586*(i.to_f64()+0.125)/(4*n).to_f64()
-            k.rotation[2*i]=-std.f64.sin(phase).to_f32()
-            k.rotation[2*i+1]=std.f64.cos(phase).to_f32()
+            k.work1[2*i]=-std.f64.sin(phase).to_f32()
+            k.work1[2*i+1]=std.f64.cos(phase).to_f32()
         }
     }
     let value=n
@@ -83,7 +84,101 @@ priv fn celt_transform_prepare(mut k:CeltTransform,mode:CeltModeView,lm:u64) {
 }
 
 @overflow(wrap)
+priv fn celt_transform_forward96(mode:CeltModeView,mut k:CeltTransform,x:[f32],lm:u64,mut out:[f32]) -> bool {
+    if lm>mode.max_lm {return false}
+    let half=mode.short<<lm
+    let n=half/2
+    let ov=mode.overlap
+    if x.len()<half+ov||out.len()<half {return false}
+    k.size=0
+    k.base=0
+    k.profile=0
+    let reverse:[u16]=match n {120=>CELT_FIX_REVERSE120[..],240=>CELT_FIX_REVERSE240[..],480=>CELT_FIX_REVERSE480[..],_=>CELT_FIX_REVERSE960[..]}
+    let factors:[u64]=match n {120=>[5u64,24,3,8,2,4,4,1],240=>[5u64,48,3,16,4,4,4,1],480=>[5u64,96,3,32,4,8,2,4,4,1],_=>[5u64,192,3,64,4,16,4,4,4,1]}
+    let offset=4*(960-n)
+    let rotation=CELT_NATIVE_MDCT1920[offset..offset+2*n]
+    let scale=1.0/n.to_f32()
+    for i in 0..n {
+        let p=ov/2+2*i
+        let q=half-1+ov/2-2*i
+        let re=x[q]
+        let im=x[p]
+        if i<ov/4 {
+            let w1=mode.window[ov/2+2*i]
+            let w2=mode.window[ov/2-1-2*i]
+            re=x[p+half]*w2+re*w1
+            im=im*w1-x[q-half]*w2
+        } else if i>=n-ov/4 {
+            let a=2*(i+ov/4-n)
+            let w1=mode.window[a]
+            let w2=mode.window[ov-1-a]
+            re=-(x[p-half]*w1)+re*w2
+            im=im*w2+x[q+half]*w1
+        }
+        let t0=rotation[2*i]
+        let t1=rotation[2*i+1]
+        let r=re*t1-im*t0
+        let v=im*t1+re*t0
+        let at=reverse[i].to_u64()
+        k.work0[at]=r;k.work1[at]=v
+    }
+    celt_float_fft_planar96(mut k.work0,mut k.work1,n,factors)
+    for i in 0..n {
+        let t0=rotation[2*i]*scale
+        let t1=rotation[2*i+1]*scale
+        out[2*i]=k.work1[i]*t0-k.work0[i]*t1
+        out[half-1-2*i]=k.work0[i]*t0+k.work1[i]*t1
+    }
+    true
+}
+
+@overflow(wrap)
+priv fn celt_transform_backward96(mode:CeltModeView,mut k:CeltTransform,x:[f32],lm:u64,mut out:[f32]) -> bool {
+    if lm>mode.max_lm {return false}
+    let half=mode.short<<lm
+    let n=half/2
+    let ov=mode.overlap
+    if x.len()<half||out.len()<half+ov/2 {return false}
+    k.size=0
+    k.base=0
+    k.profile=0
+    let reverse:[u16]=match n {120=>CELT_FIX_REVERSE120[..],240=>CELT_FIX_REVERSE240[..],480=>CELT_FIX_REVERSE480[..],_=>CELT_FIX_REVERSE960[..]}
+    let factors:[u64]=match n {120=>[5u64,24,3,8,2,4,4,1],240=>[5u64,48,3,16,4,4,4,1],480=>[5u64,96,3,32,4,8,2,4,4,1],_=>[5u64,192,3,64,4,16,4,4,4,1]}
+    let offset=4*(960-n)
+    let rotation=CELT_NATIVE_MDCT1920[offset..offset+2*n]
+    for i in 0..n {
+        let a=x[2*i]
+        let b=x[half-1-2*i]
+        let t0=rotation[2*i]
+        let t1=rotation[2*i+1]
+        let at=reverse[i].to_u64()
+        k.work0[at]=a*t1-b*t0;k.work1[at]=b*t1+a*t0
+    }
+    celt_float_fft_planar96(mut k.work0,mut k.work1,n,factors)
+    for i in 0..n {
+        let t0=rotation[2*i]
+        let t1=rotation[2*i+1]
+        out[ov/2+2*i]=k.work1[i]*t1+k.work0[i]*t0
+        out[ov/2+half-1-2*i]=k.work1[i]*t0-k.work0[i]*t1
+    }
+    for i in 0..ov/2 {
+        let j=ov-1-i
+        let a=out[i]
+        let b=out[j]
+        out[i]=a*mode.window[j]-b*mode.window[i]
+        out[j]=a*mode.window[i]+b*mode.window[j]
+    }
+    true
+}
+
+@overflow(wrap)
 priv fn celt_transform_forward(mode:CeltModeView,mut k:CeltTransform,x:[f32],lm:u64,mut out:[f32]) -> bool {
+    if mode.rate==96000&&mode.short==240&&mode.max_lm==3&&mode.qext {return celt_transform_forward96(mode,mut k,x,lm,mut out)}
+    celt_transform_forward_scalar(mode,mut k,x,lm,mut out)
+}
+
+@overflow(wrap)
+priv fn celt_transform_forward_scalar(mode:CeltModeView,mut k:CeltTransform,x:[f32],lm:u64,mut out:[f32]) -> bool {
     if lm>mode.max_lm {return false}
     let half=mode.short<<lm
     let n=half/2
@@ -108,17 +203,17 @@ priv fn celt_transform_forward(mode:CeltModeView,mut k:CeltTransform,x:[f32],lm:
             re=-(x[p-half]*w1)+re*w2
             im=im*w2+x[q+half]*w1
         }
-        let t0=k.rotation[2*i]
-        let t1=k.rotation[2*i+1]
+        let t0=k.work1[2*i]
+        let t1=k.work1[2*i+1]
         let r=re*t1-im*t0
         let v=im*t1+re*t0
         if !mode.qext {r*=scale;v*=scale}
         k.data[k.reverse[i].to_u64()]=CeltFloatComplex {r,i:v}
     }
-    celt_float_fft_impl(mut k.data,n,k.twiddle[..2*k.base],k.factors[..2*k.levels])
+    celt_float_fft_impl(mut k.data,n,k.work0[..2*k.base],k.factors[..2*k.levels])
     for i in 0..n {
-        let t0=k.rotation[2*i]
-        let t1=k.rotation[2*i+1]
+        let t0=k.work1[2*i]
+        let t1=k.work1[2*i+1]
         if mode.qext {t0*=scale;t1*=scale}
         out[2*i]=k.data[i].i*t0-k.data[i].r*t1
         out[half-1-2*i]=k.data[i].r*t0+k.data[i].i*t1
@@ -128,6 +223,12 @@ priv fn celt_transform_forward(mode:CeltModeView,mut k:CeltTransform,x:[f32],lm:
 
 @overflow(wrap)
 priv fn celt_transform_backward(mode:CeltModeView,mut k:CeltTransform,x:[f32],lm:u64,mut out:[f32]) -> bool {
+    if mode.rate==96000&&mode.short==240&&mode.max_lm==3&&mode.qext {return celt_transform_backward96(mode,mut k,x,lm,mut out)}
+    celt_transform_backward_scalar(mode,mut k,x,lm,mut out)
+}
+
+@overflow(wrap)
+priv fn celt_transform_backward_scalar(mode:CeltModeView,mut k:CeltTransform,x:[f32],lm:u64,mut out:[f32]) -> bool {
     if lm>mode.max_lm {return false}
     let half=mode.short<<lm
     let n=half/2
@@ -137,14 +238,14 @@ priv fn celt_transform_backward(mode:CeltModeView,mut k:CeltTransform,x:[f32],lm
     for i in 0..n {
         let a=x[2*i]
         let b=x[half-1-2*i]
-        let t0=k.rotation[2*i]
-        let t1=k.rotation[2*i+1]
+        let t0=k.work1[2*i]
+        let t1=k.work1[2*i+1]
         k.data[k.reverse[i].to_u64()]=CeltFloatComplex {r:a*t1-b*t0,i:b*t1+a*t0}
     }
-    celt_float_fft_impl(mut k.data,n,k.twiddle[..2*k.base],k.factors[..2*k.levels])
+    celt_float_fft_impl(mut k.data,n,k.work0[..2*k.base],k.factors[..2*k.levels])
     for i in 0..n {
-        let t0=k.rotation[2*i]
-        let t1=k.rotation[2*i+1]
+        let t0=k.work1[2*i]
+        let t1=k.work1[2*i+1]
         out[ov/2+2*i]=k.data[i].i*t1+k.data[i].r*t0
         out[ov/2+half-1-2*i]=k.data[i].i*t0-k.data[i].r*t1
     }

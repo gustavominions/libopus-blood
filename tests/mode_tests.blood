@@ -2965,3 +2965,32 @@ test "float pitch downsample keeps filter state" {
         }
     }
 }
+
+test "planar 96 khz transform preserves scalar bits" {
+    let m=match celt_mode_new_qext(96000,1920) {.Some(v)=>v,_=>{assert false;return}}
+    let mode=celt_mode_view(m,CELT_STATIC_MODE_TABLES)
+    let a=CeltTransform {}
+    let b=CeltTransform {}
+    let x=[0.0f32;2160]
+    let f=[0.0f32;1920]
+    let g=[0.0f32;1920]
+    let y=[0.0f32;2040]
+    let z=[0.0f32;2040]
+    let seed=0x535d01f2u32
+    for trial in 0..32u64 {
+        for lm in [0u64,3,1,2] {
+            let half=mode.short<<lm
+            for i in 0..half+mode.overlap {
+                seed=celt_rand(seed)
+                x[i]=if trial%4==0 {0.0} else if trial%4==1 {if i%137==0 {1.0} else {0.0}} else {seed.to_i16().to_f32()/32768.0}
+            }
+            assert celt_transform_forward_scalar(mode,mut a,x[..half+mode.overlap],lm,mut f[..half])
+            assert celt_transform_forward(mode,mut b,x[..half+mode.overlap],lm,mut g[..half])
+            for i in 0..half {assert f[i].to_bits()==g[i].to_bits()}
+            for i in 0..half+mode.overlap/2 {y[i]=0.0;z[i]=0.0}
+            assert celt_transform_backward_scalar(mode,mut a,f[..half],lm,mut y[..half+mode.overlap/2])
+            assert celt_transform_backward(mode,mut b,g[..half],lm,mut z[..half+mode.overlap/2])
+            for i in 0..half+mode.overlap/2 {assert y[i].to_bits()==z[i].to_bits()}
+        }
+    }
+}

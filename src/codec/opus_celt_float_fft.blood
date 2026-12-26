@@ -983,13 +983,13 @@ priv fn celt_cf_radix4x4(mut re:[f32],mut im:[f32],at:u64,m:u64,j:u64,offset:u64
 
 @inline(always)
 @overflow(wrap)
-priv fn celt_cf_radix3x4(mut re:[f32],mut im:[f32],at:u64,m:u64,j:u64,offset:u64,step:u64) {
+priv fn celt_cf_radix3x4(mut re:[f32],mut im:[f32],at:u64,m:u64,j:u64,offset:u64,root:f32) {
     let base=at+j
     let a=celt_cf_load4(re,im,base)
     let b=celt_cf_mul4(celt_cf_load4(re,im,base+m),celt_cf_twiddle4(offset,m,j,1))
     let c=celt_cf_mul4(celt_cf_load4(re,im,base+2*m),celt_cf_twiddle4(offset,m,j,2))
     let sum=celt_cf_add4(b,c)
-    let diff=celt_cf_scale4(celt_cf_sub4(b,c),CELT_NATIVE_FFT480[2*step*m+1])
+    let diff=celt_cf_scale4(celt_cf_sub4(b,c),root)
     let z=CeltFloatComplex4 {r:a.r-sum.r*0.5,i:a.i-sum.i*0.5}
     celt_cf_store4(mut re,mut im,base,celt_cf_add4(a,sum))
     celt_cf_store4(mut re,mut im,base+2*m,CeltFloatComplex4 {r:z.r+diff.i,i:z.i-diff.r})
@@ -998,7 +998,7 @@ priv fn celt_cf_radix3x4(mut re:[f32],mut im:[f32],at:u64,m:u64,j:u64,offset:u64
 
 @inline(always)
 @overflow(wrap)
-priv fn celt_cf_radix5x4(mut re:[f32],mut im:[f32],at:u64,m:u64,j:u64,offset:u64,step:u64) {
+priv fn celt_cf_radix5x4(mut re:[f32],mut im:[f32],at:u64,m:u64,j:u64,offset:u64,ya:CeltFloatComplex,yb:CeltFloatComplex) {
     let base=at+j
     let a=celt_cf_load4(re,im,base)
     let b=celt_cf_mul4(celt_cf_load4(re,im,base+m),celt_cf_twiddle4(offset,m,j,1))
@@ -1009,8 +1009,6 @@ priv fn celt_cf_radix5x4(mut re:[f32],mut im:[f32],at:u64,m:u64,j:u64,offset:u64
     let s10=celt_cf_sub4(b,e)
     let s8=celt_cf_add4(c,d)
     let s9=celt_cf_sub4(c,d)
-    let ya=celt_cf_twiddle(CELT_NATIVE_FFT480,step*m)
-    let yb=celt_cf_twiddle(CELT_NATIVE_FFT480,2*step*m)
     let s5=celt_cf_add4(a,celt_cf_add4(celt_cf_scale4(s7,ya.r),celt_cf_scale4(s8,yb.r)))
     let s6=CeltFloatComplex4 {r:s10.i*ya.i+s9.i*yb.i,i:-(s10.r*ya.i+s9.r*yb.i)}
     let s11=celt_cf_add4(a,celt_cf_add4(celt_cf_scale4(s7,yb.r),celt_cf_scale4(s8,ya.r)))
@@ -1115,7 +1113,7 @@ priv fn celt_float_fft_planar(mut re:[f32],mut im:[f32],n:u64,factors:[u64]) {
             3=>{
                 let offset=match m {4=>CELT_TWIDDLE_3_4,8=>CELT_TWIDDLE_3_8,16=>CELT_TWIDDLE_3_16,32=>CELT_TWIDDLE_3_32,_=>0u64}
                 for a in 0..n/group {
-                    for j in 0..m/4 {celt_cf_radix3x4(mut re,mut im,a*group,m,4*j,offset,step)}
+                    for j in 0..m/4 {celt_cf_radix3x4(mut re,mut im,a*group,m,4*j,offset,CELT_NATIVE_FFT480[2*step*m+1])}
                 }
             },
             4=>{
@@ -1130,7 +1128,7 @@ priv fn celt_float_fft_planar(mut re:[f32],mut im:[f32],n:u64,factors:[u64]) {
             5=>{
                 let offset=match m {12=>CELT_TWIDDLE_5_12,24=>CELT_TWIDDLE_5_24,48=>CELT_TWIDDLE_5_48,96=>CELT_TWIDDLE_5_96,_=>0u64}
                 for a in 0..n/group {
-                    for j in 0..m/4 {celt_cf_radix5x4(mut re,mut im,a*group,m,4*j,offset,step)}
+                    for j in 0..m/4 {celt_cf_radix5x4(mut re,mut im,a*group,m,4*j,offset,celt_cf_twiddle(CELT_NATIVE_FFT480,step*m),celt_cf_twiddle(CELT_NATIVE_FFT480,2*step*m))}
                 }
             },
             _=>{}
@@ -1158,4 +1156,18 @@ priv fn celt_float_fft_standard(mut f:CeltFft,n:u64) {
         f.im2[at]=f.im[i]
     }
     celt_float_fft_planar(mut f.re2,mut f.im2,n,factors)
+}
+
+@overflow(wrap)
+priv fn celt_float_fft_planar96(mut re:[f32],mut im:[f32],n:u64,factors:[u64]) {
+    if n<960 {celt_float_fft_planar(mut re,mut im,n,factors);return}
+    for a in 0..240u64 {celt_cf_radix4_unit(mut re,mut im,4*a)}
+    for a in 0..60u64 {celt_cf_radix4x4(mut re,mut im,16*a,4,0,CELT_TWIDDLE_4_4,0)}
+    for a in 0..15u64 {
+        for j in 0..4u64 {celt_cf_radix4x4(mut re,mut im,64*a,16,4*j,CELT_TWIDDLE_4_16,0)}
+    }
+    for a in 0..5u64 {
+        for j in 0..16u64 {celt_cf_radix3x4(mut re,mut im,192*a,64,4*j,CELT_TWIDDLE_3_64,CELT_NATIVE_FFT480[321])}
+    }
+    for j in 0..48u64 {celt_cf_radix5x4(mut re,mut im,0,192,4*j,CELT_TWIDDLE_5_192,celt_cf_twiddle(CELT_NATIVE_FFT480,96),celt_cf_twiddle(CELT_NATIVE_FFT480,192))}
 }
