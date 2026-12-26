@@ -54,19 +54,50 @@ priv fn dred_round_pcm(x:f32) -> f32 {
     if t>0.5||(t==0.5&&(f.to_i32()&1)!=0) {f+1.0} else {f}
 }
 
+@overflow(wrap)
 priv fn dred_filter(mut x:[f32],mut mem:[f32;9],b0:f32,b:[f32;8],a:[f32;8]) {
+    let bv=std.simd.f32x8.load_slice(b,0)
+    let av=std.simd.f32x8.load_slice(a,0)
+    let state=std.simd.f32x8.load_slice(mem,0)
+    let tail=mem[8]
     for i in 0..x.len() {
         let t=x[i]
-        let y=t*b0+mem[0]
-        for j in 0..8u64 {mem[j]=mem[j+1]+b[j]*t+a[j]*(-y)}
+        let y=t*b0+std.simd.f32x8.lane(state,0)
+        let m=std.simd.f32x8.to_array(state)
+        let next=std.simd.f32x8.from_array([m[1],m[2],m[3],m[4],m[5],m[6],m[7],tail])
+        state=next+bv*std.simd.f32x8.splat(t)+av*std.simd.f32x8.splat(-y)
         x[i]=y
     }
+    std.simd.f32x8.store_slice(state,mut mem,0)
 }
 
 priv fn dred_resample(mut s:DredStreamState,pcm:[f32],n:u64,n16:u64) {
     let up:u64=if s.rate==8000||s.rate==24000 {2} else if s.rate==12000 {4} else {1}
     let downmix=[0.0f32;1920]
-    for i in 0..n {
+    let i=0u64
+    if up==1 {
+        let scale=std.simd.f32x8.splat(32768.0)
+        let round=std.simd.f32x8.splat(12582912.0)
+        let tiny=std.simd.f32x8.splat(1.0e-30)
+        if s.channels==1 {
+            while i+8<=n {
+                let v=std.simd.f32x8.clamp(scale*std.simd.f32x8.load_slice(pcm,i),-32768.0,32767.0)
+                std.simd.f32x8.store_slice((v+round)-round+tiny,mut downmix,i)
+                i+=8
+            }
+        } else {
+            let half=std.simd.f32x8.splat(0.5)
+            while i+8<=n {
+                let j=2*i
+                let l=std.simd.f32x8.from_array([pcm[j],pcm[j+2],pcm[j+4],pcm[j+6],pcm[j+8],pcm[j+10],pcm[j+12],pcm[j+14]])
+                let r=std.simd.f32x8.from_array([pcm[j+1],pcm[j+3],pcm[j+5],pcm[j+7],pcm[j+9],pcm[j+11],pcm[j+13],pcm[j+15]])
+                let v=std.simd.f32x8.clamp(scale*(half*(l+r)),-32768.0,32767.0)
+                std.simd.f32x8.store_slice((v+round)-round+tiny,mut downmix,i)
+                i+=8
+            }
+        }
+    }
+    for i in i..n {
         let x=if s.channels==1 {pcm[i]} else {0.5*(pcm[2*i]+pcm[2*i+1])}
         downmix[up*i]=up.to_f32()*dred_round_pcm(x)+1.0e-30
     }

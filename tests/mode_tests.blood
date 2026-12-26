@@ -2815,3 +2815,93 @@ test "standard mode views lend immutable tables" {
     assert v.bands.len()==22 && v.window.len()==240 && v.cache_bits.len()==392
     assert v.bands[0]==CELT_EBAND5MS[0] && v.window[239]==CELT_NATIVE_WINDOW240[239]
 }
+
+test "blocked unsigned neural layers match signed accumulation" {
+    let seed=0x29a78b3du32
+    for inputs in [64u64,128,256,512,1024] {
+        for outputs in [8u64,24,40,64] {
+            for sparse in [false,true] {
+                let l=NeuralLinear {inputs,outputs,scale:Vec.filled(outputs,0.0003f32),bias:Vec.filled(outputs,0.03125f32)}
+                for g in 0..outputs/8 {
+                    let blocks=if sparse {inputs/16} else {inputs/4}
+                    if sparse {l.indices.push(blocks)}
+                    for j in 0..blocks {
+                        if sparse {l.indices.push(16*j+4*(g%4))}
+                        for k in 0..32u64 {seed=celt_rand(seed);l.weights.push((seed>>24).to_i8())}
+                    }
+                }
+                neural_weight_offsets(mut l)
+                let ref=l.clone()
+                ref.offsets.clear()
+                let x=Vec.filled(inputs,0f32)
+                let a=Vec.filled(outputs,0f32)
+                let b=Vec.filled(outputs,0f32)
+                for trial in 0..12u64 {
+                    for j in 0..inputs {
+                        seed=celt_rand(seed)
+                        x[j]=if trial%4==0 {(j.to_i32()%255-127).to_f32()/127.0} else if trial%4==1 {(j.to_i32()%255-127).to_f32()/127.0+0.5/127.0} else {seed.to_i16().to_f32()/32768.0}
+                    }
+                    neural_linear(l,mut a,x)
+                    neural_linear(ref,mut b,x)
+                    for j in 0..outputs {assert a[j].to_bits()==b[j].to_bits()}
+                }
+            }
+        }
+    }
+}
+
+priv fn dred_filter_reference(mut x:[f32],mut mem:[f32;9],b0:f32,b:[f32;8],a:[f32;8]) {
+    for i in 0..x.len() {
+        let t=x[i]
+        let y=t*b0+mem[0]
+        for j in 0..8u64 {mem[j]=mem[j+1]+b[j]*t+a[j]*(-y)}
+        x[i]=y
+    }
+}
+
+priv fn dred_resample_reference(mut s:DredStreamState,pcm:[f32],n:u64,n16:u64) {
+    let up:u64=if s.rate==8000||s.rate==24000 {2} else if s.rate==12000 {4} else {1}
+    let downmix=[0.0f32;1920]
+    for i in 0..n {
+        let x=if s.channels==1 {pcm[i]} else {0.5*(pcm[2*i]+pcm[2*i+1])}
+        downmix[up*i]=up.to_f32()*dred_round_pcm(x)+1.0e-30
+    }
+    let dec:u64=1
+    match s.rate {
+        8000=>{dred_filter_reference(mut downmix[..up*n],mut s.resample,0.020109185709,DRED_FILTER_B8,DRED_FILTER_A8)}
+        12000=>{dred_filter_reference(mut downmix[..up*n],mut s.resample,0.002033596776,DRED_FILTER_B12,DRED_FILTER_A12);dec=3}
+        24000|48000=>{dred_filter_reference(mut downmix[..up*n],mut s.resample,0.004523418224,DRED_FILTER_B48,DRED_FILTER_A48);dec=3}
+        96000=>{dred_filter_reference(mut downmix[..up*n],mut s.resample,0.000880286074,DRED_FILTER_B96,DRED_FILTER_A96);dec=6}
+        _=>{}
+    }
+    for i in 0..n16 {s.input[s.input_fill+i]=downmix[dec*i]}
+    s.input_fill+=n16
+}
+
+
+test "dred vector resampling keeps scalar pcm and filter state" {
+    let seed=0x2e4f9a31u32
+    let pcm=[0f32;3840]
+    for rate in [8000u64,12000,16000,24000,48000,96000] {
+        for ch in [1u64,2] {
+            let a=match DredStreamState.new(rate,ch) {.Some(v)=>v,_=>{assert false;return}}
+            let b=match DredStreamState.new(rate,ch) {.Some(v)=>v,_=>{assert false;return}}
+            for trial in 0..24u64 {
+                let units=1+trial%8
+                let n=rate/400*units
+                let n16=40*units
+                for i in 0..n*ch {
+                    seed=celt_rand(seed)
+                    pcm[i]=if trial%6==0 {0.0} else if trial%6==1 {(seed.to_i16().to_f32()+0.5)/32768.0} else if trial%6==2 {seed.to_i16().to_f32()/8192.0} else {seed.to_i16().to_f32()/32768.0}
+                }
+                a.input_fill=11
+                b.input_fill=11
+                dred_resample_reference(mut a,pcm[..n*ch],n,n16)
+                dred_resample(mut b,pcm[..n*ch],n,n16)
+                assert a.input_fill==b.input_fill
+                for i in 0..a.input_fill {assert a.input[i].to_bits()==b.input[i].to_bits()}
+                for i in 0..9u64 {assert a.resample[i].to_bits()==b.resample[i].to_bits()}
+            }
+        }
+    }
+}

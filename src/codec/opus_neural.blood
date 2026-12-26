@@ -166,6 +166,77 @@ priv fn neural_store8(l:NeuralLinear,mut y:[f32],i:u64,v:simd<f32,8>) {
     std.simd.f32x8.store_slice(out,mut y,i)
 }
 
+@inline(never)
+@overflow(wrap)
+priv fn neural_unsigned(l:NeuralLinear,mut y:[f32],x:[f32],mut uv:[simd<u8,32>]) {
+    let q=[0i8;1024]
+    for j in 0..l.inputs {q[j]=(0.5f64+(127.0f32*x[j]).to_f64()).floor().to_i32().to_i8()}
+    for j in 0..l.inputs/4 {
+        let a=(q[4*j].to_i32()+128).to_u8()
+        let b=(q[4*j+1].to_i32()+128).to_u8()
+        let c=(q[4*j+2].to_i32()+128).to_u8()
+        let d=(q[4*j+3].to_i32()+128).to_u8()
+        uv[j]=std.simd.u8x32.from_array([a,b,c,d,a,b,c,d,a,b,c,d,a,b,c,d,a,b,c,d,a,b,c,d,a,b,c,d,a,b,c,d])
+    }
+    let zero=std.simd.i32x8.splat(0)
+    let w=0u64
+    if l.indices.is_empty() {
+        let n=l.inputs/4
+        let stride=32*n
+        let group=0u64
+        while group+4<=l.outputs/8 {
+            let a=zero
+            let b=zero
+            let c=zero
+            let d=zero
+            for j in 0..n {
+                let v=uv[j]
+                let at=w+32*j
+                a=std.simd.u8x32.usdot(a,v,std.simd.i8x32.load_slice(l.weights,at))
+                b=std.simd.u8x32.usdot(b,v,std.simd.i8x32.load_slice(l.weights,at+stride))
+                c=std.simd.u8x32.usdot(c,v,std.simd.i8x32.load_slice(l.weights,at+2*stride))
+                d=std.simd.u8x32.usdot(d,v,std.simd.i8x32.load_slice(l.weights,at+3*stride))
+            }
+            neural_unsigned_store(l,mut y,group,a)
+            neural_unsigned_store(l,mut y,group+1,b)
+            neural_unsigned_store(l,mut y,group+2,c)
+            neural_unsigned_store(l,mut y,group+3,d)
+            group+=4
+            w+=4*stride
+        }
+        while group<l.outputs/8 {
+            let sum=zero
+            for j in 0..n {
+                sum=std.simd.u8x32.usdot(sum,uv[j],std.simd.i8x32.load_slice(l.weights,w))
+                w+=32
+            }
+            neural_unsigned_store(l,mut y,group,sum)
+            group+=1
+        }
+    } else {
+        let pos=0u64
+        for group in 0..l.outputs/8 {
+            let n=l.indices[pos]
+            pos+=1
+            let sum=zero
+            for j in 0..n {
+                let base=l.indices[pos]/4
+                pos+=1
+                sum=std.simd.u8x32.usdot(sum,uv[base],std.simd.i8x32.load_slice(l.weights,w))
+                w+=32
+            }
+            neural_unsigned_store(l,mut y,group,sum)
+        }
+    }
+}
+
+@inline(always)
+@overflow(wrap)
+priv fn neural_unsigned_store(l:NeuralLinear,mut y:[f32],group:u64,sum:simd<i32,8>) {
+    let acc=std.simd.i32x8.to_f32(sum-std.simd.i32x8.load_slice(l.offsets,group*8))
+    neural_store8(l,mut y,group*8,acc*std.simd.f32x8.load_slice(l.scale,group*8))
+}
+
 @overflow(wrap)
 priv fn neural_linear(l:NeuralLinear,mut y:[f32],x:[f32]) {
     if l.floats.len()!=0 {
@@ -240,6 +311,20 @@ priv fn neural_linear(l:NeuralLinear,mut y:[f32],x:[f32]) {
             }
             let acc=std.simd.i32x8.to_f32(sum)
             neural_store8(l,mut y,group*8,acc*std.simd.f32x8.load_slice(l.scale,group*8))
+        }
+    } else if l.weights.len()!=0&&l.offsets.len()!=0&&l.inputs<=1024 {
+        if l.inputs<=128 {
+            let uv=[std.simd.u8x32.splat(0);32]
+            neural_unsigned(l,mut y,x,mut uv)
+        } else if l.inputs<=256 {
+            let uv=[std.simd.u8x32.splat(0);64]
+            neural_unsigned(l,mut y,x,mut uv)
+        } else if l.inputs<=512 {
+            let uv=[std.simd.u8x32.splat(0);128]
+            neural_unsigned(l,mut y,x,mut uv)
+        } else {
+            let uv=[std.simd.u8x32.splat(0);256]
+            neural_unsigned(l,mut y,x,mut uv)
         }
     } else if l.weights.len()!=0 {
         let q=[0i8;2048]
