@@ -598,12 +598,13 @@ pub fn SilkEncoder.encode(
     mut s: SilkEncoder, mut q: SilkEncControl, mut k: SilkEncScratch, pcm: [i16], mut r: OpusRangeEnc, prefill: i32, active: i32
 ) -> u64 {
     let chans = q.channels
+    if q.reduced_dependency {for n in 0..q.api_channels {s.ch[n].first=true}}
     q.switch_ready = false
     if chans > s.channels {
         let first = s.ch[0].rs.clone()
         s.ch[1] = SilkEncChannel {}
         let mid = s.stereo.mid
-        s.stereo = SencStereo { mid }
+        s.stereo = SencStereo {mid,silent:s.stereo.silent}
         if s.api_channels == 2 { s.ch[1].rs = move first }
     }
     let transition = q.ms != s.ch[0].ms || s.channels != chans
@@ -629,7 +630,6 @@ pub fn SilkEncoder.encode(
         s.ch[n].fixed=s.fixed
         senc_setup(mut s.ch[n], mut q, s.allow_switch, if n == 1 { s.ch[0].fs_khz } else { 0 })
         if s.ch[n].first || transition { s.ch[n].lbrr = [false; 3] }
-        if q.reduced_dependency { s.ch[n].first = true }
         s.ch[n].in_dtx = q.dtx
     }
     let frames = s.ch[0].frames_per_packet

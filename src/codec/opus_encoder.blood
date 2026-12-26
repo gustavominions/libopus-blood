@@ -446,7 +446,7 @@ pub fn OpusEncoder.reset(mut e: OpusEncoder) {
     e.energy_masking=false
     e.delay=[0f32;1920]
     e.silk.clear()
-    e.control = SilkEncControl {}
+    e.control = SilkEncControl {lbrr:e.control.lbrr}
     e.celt.reset()
     e.analysis.clear()
 }
@@ -1597,12 +1597,12 @@ priv fn enc_frame(
     if e.s.mode != .Silk {
         e.celt.vbr = vbr
         if vbr {
-            e.celt.bitrate = if hybrid { e.s.bitrate - e.control.bitrate } else { e.s.bitrate }
+            e.celt.bitrate = fix_min(750000*e.channels.to_i32(),if hybrid {fix_max(501,e.s.bitrate-e.control.bitrate)} else {e.s.bitrate})
             e.celt.constrained = !hybrid && e.config.constrained
         } else if e.dred_duration>0&&!e.dred_model.is_empty() {
             e.celt.vbr=true
             e.celt.constrained=false
-            e.celt.bitrate=if hybrid {fix_max(501,e.s.bitrate-e.control.bitrate)} else {e.s.bitrate}
+            e.celt.bitrate=fix_min(750000*e.channels.to_i32(),if hybrid {fix_max(501,e.s.bitrate-e.control.bitrate)} else {e.s.bitrate})
         }
         if changed {
             e.celt.reset()

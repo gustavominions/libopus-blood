@@ -1,0 +1,75 @@
+namespace opus
+
+priv fn random_bw(i:u32)->OpusBandwidth {
+    match i {1=>.Narrow,2=>.Medium,3=>.Wide,4=>.SuperWide,5=>.Full,_=>.Auto}
+}
+
+@overflow(wrap)
+pub fn main()->u8 needs {std.sys.Stdio} fails {std.sys.IoError} {
+    let seed=0x624f19a3u32
+    let pcm=[0i16;23040]
+    let out=[0u8;7657]
+    let k=OpusEncScratch.new()
+    for rate in [8000u64,12000,16000,24000,48000] {
+        for ch in [1u64,2] {
+            for app in [2048i32,2049,2051,2052,2053] {
+                let e=match OpusEncoder.new(rate,ch,match app {2048=>.Voip,2049=>.Audio,2051=>.LowDelay,2052=>.SilkOnly,_=>.CeltOnly}) {.Some(v)=>v,_=>return 1}
+                let failed=false
+                for f in 0..128u64 {
+                    let reset=f%19==0||failed
+                    if reset {e.reset()}
+                    seed=celt_rand(seed)
+                    let a=seed
+                    seed=celt_rand(seed)
+                    let b=seed
+                    seed=celt_rand(seed)
+                    let c=seed
+                    let units=[1u64,2,4,8,16,24,32,40,48][(a%9).to_u64()]
+                    let units=if app==2052&&units<4 {4} else {units}
+                    let br=[0i32,-1,500,6000,12000,32000,64000,128000,256000,510000][((a>>4)%10).to_u64()]
+                    let bitrate=if br>0 {br*ch.to_i32()} else {br}
+                    let bw=(a>>9)%6
+                    let maxbw=1+(a>>12)%5
+                    let complexity=((a>>16)%11).to_i32()
+                    let force=((a>>20)%(ch.to_u32()+1)).to_u64()
+                    let signal=(a>>24)%3
+                    let loss=((b>>5)%101).to_i32()
+                    let fec=(b>>12)%3
+                    let dtx=b&1!=0
+                    let vbr=b&2!=0
+                    let constrained=b&4!=0
+                    let pred=b&8!=0
+                    let invert=b&16!=0
+                    let depth=8+((b>>16)%17).to_i32()
+                    let capacity=[7u64,31,64,256,512,1276,3826,7656][((c>>16)%8).to_u64()]
+                    if !e.configure_checked(OpusConfig {bitrate,complexity,vbr,constrained,channels:force,signal:match signal {1=>.Voice,2=>.Music,_=>.Auto},bandwidth:random_bw(bw),max_bandwidth:random_bw(maxbw),dtx,fec:fec!=0,fec_music:fec==2,loss}) {return 2}
+                    if !e.set_lsb_depth(depth) {return 2}
+                    e.set_prediction_disabled(pred)
+                    e.set_phase_inversion_disabled(invert)
+                    let n=rate*units/400
+                    let pseed=c
+                    let p=c
+                    for i in 0..n*ch {
+                        p=celt_rand(p)
+                        pcm[i]=if c&3==0 {0} else if c&3==1 {if i%97==0 {16384} else {0}} else {(((p>>16).to_i32()-32768)>>((c>>4)%7).to_i32()).to_i16()}
+                    }
+                    out.fill(0xdd)
+                    let status=try {e.encode_checked(mut k,pcm[..n*ch],mut out[..capacity])?.to_i32()} catch {
+                        OpusError.BadArgument=>-1,OpusError.BufferTooSmall=>-2,OpusError.InternalError=>-3,OpusError.InvalidPacket=>-4,
+                        OpusError.Unimplemented=>-5,OpusError.InvalidState=>-6,OpusError.AllocationFailed=>-7
+                    }
+                    failed=status<=0
+                    let used=if status>0 {status.to_u64()} else {0}
+                    if used>capacity {return 3}
+                    for v in out[capacity..] {if v!=0xdd {return 3}}
+                    let rng=e.final_range()
+                    let bytes=std.bytes.Bytes.with_capacity(2*used+1)
+                    if used==0 {bytes.push_bytes(std.bytes.of_str("-"))} else {for v in out[..used] {bytes.push_hex(v.to_u64(),2,.Lower)}}
+                    let hex=std.text.from_utf8_lossy(bytes.view_of())
+                    std.sys.Stdio.write_out(std.bytes.of_str("$rate $ch $app $f $units ${if reset {1u32} else {0u32}} $bitrate $bw $maxbw $complexity $force $signal $loss $fec ${if dtx {1u32} else {0u32}} ${if vbr {1u32} else {0u32}} ${if constrained {1u32} else {0u32}} ${if pred {1u32} else {0u32}} ${if invert {1u32} else {0u32}} $depth $capacity $pseed $status $rng $hex\n"))?
+                }
+            }
+        }
+    }
+    0
+}

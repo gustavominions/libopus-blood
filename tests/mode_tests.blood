@@ -3913,3 +3913,79 @@ test "mono synthesis stereo reuse preserves unequal and equal overlap" {
         for i in 0..n+tail {assert a[i].to_bits()==ar[i].to_bits()&&b[i].to_bits()==br[i].to_bits()}
     }}}
 }
+
+test "silk reduced dependency discards previous redundant frames" {
+    for fixed in [false,true] {
+        let s=SilkEncoder {fixed}
+        let k=SilkEncScratch {}
+        let q=SilkEncControl {api_rate:16000,want_khz:16,ms:20,bitrate:24000,max_bits:1200,complexity:5,loss:30,fec:true,lbrr:true}
+        let pcm=[0i16;320]
+        let seed=0x791bc235u32
+        for _ in 0..8u64 {
+            for i in 0..320u64 {
+                seed=celt_rand(seed)
+                pcm[i]=((seed>>16).to_i32()-32768).to_i16()
+            }
+            let r=OpusRangeEnc.new(1276)
+            let n=s.encode(mut q,mut k,pcm,mut r,0,1)
+            assert n>0
+        }
+        assert s.ch[0].lbrr[0]
+        let b=s.clone()
+        b.ch[0].lbrr=[false;3]
+        let p=q.clone()
+        q.reduced_dependency=true
+        p.reduced_dependency=true
+        let r=OpusRangeEnc.new(1276)
+        let t=OpusRangeEnc.new(1276)
+        let n=s.encode(mut q,mut k,pcm,mut r,0,1)
+        let m=b.encode(mut p,mut k,pcm,mut t,0,1)
+        assert n==m&&r.s.rng==t.s.rng
+        r.finish();t.finish()
+        assert r.output()==t.output()
+    }
+}
+
+test "mono celt vbr respects maximum rate" {
+    let pcm=[0i16;480]
+    let seed=0x9b1d23c7u32
+    for i in 0..480u64 {seed=celt_rand(seed);pcm[i]=((seed>>16).to_i32()-32768).to_i16()}
+    let out=[0u8;7656]
+    let e=match OpusEncoder.new(48000,1,.CeltOnly) {.Some(v)=>v,_=>{assert false;return}}
+    let k=OpusEncScratch.new()
+    e.configure(OpusConfig {bitrate:OPUS_BITRATE_MAX,vbr:true,constrained:false})
+    assert e.encode(mut k,pcm,mut out) is .Some(_)
+    assert e.celt.bitrate==750000
+    let f=match OpusFixedEncoder.new(48000,1,.CeltOnly) {.Some(v)=>v,_=>{assert false;return}}
+    let fk=OpusFixedEncScratch.new()
+    f.configure(OpusConfig {bitrate:OPUS_BITRATE_MAX,vbr:true,constrained:false})
+    assert f.encode(mut fk,pcm,mut out) is .Some(_)
+    assert f.state.celt.bitrate==750000
+}
+
+test "encoder reset retains fec rate hysteresis" {
+    let e=match OpusEncoder.new(16000,1,.Voip) {.Some(v)=>v,_=>{assert false;return}}
+    e.control.lbrr=true
+    e.reset()
+    assert e.control.lbrr
+    let f=match OpusFixedEncoder.new(16000,1,.Voip) {.Some(v)=>v,_=>{assert false;return}}
+    f.state.control.lbrr=true
+    f.reset()
+    assert f.state.control.lbrr
+}
+
+test "silk stereo reentry retains silent side history" {
+    for fixed in [false,true] {
+        let s=SilkEncoder {fixed}
+        let k=SilkEncScratch {}
+        let q=SilkEncControl {api_channels:2,channels:1,api_rate:12000,want_khz:8,ms:10,bitrate:7000,max_bits:640,complexity:5}
+        let pcm=[0i16;240]
+        let r=OpusRangeEnc.new(1276)
+        assert s.encode(mut q,mut k,pcm,mut r,0,1)>0
+        s.stereo.silent=10000
+        q.channels=2
+        let t=OpusRangeEnc.new(1276)
+        assert s.encode(mut q,mut k,pcm,mut t,0,1)>0
+        assert s.stereo.mid_only[0]&&s.stereo.silent==10000
+    }
+}
