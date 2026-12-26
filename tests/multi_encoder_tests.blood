@@ -1030,3 +1030,37 @@ test "fixed surround parallel decoding and concealment preserve mapped pcm" {
         }}}}
     }
 }
+
+test "fixed mapped output tiles match scalar conversion" {
+    let seed=0x42b1e863u32
+    for ch in [4u64,6,8,15,16,36,169] {
+        let map=Vec.filled(ch,0u8)
+        for c in 0..ch {map[c]=if c%11==0 {255} else {(ch-1-c).to_u8()}}
+        let d=match OpusFixedMultiDecoder.new_res24(48000,ch,ch,0,map) {.Some(v)=>v,_=>{assert false;return}}
+        for n in [17u64,120,960] {
+            d.pcm=Vec.filled(ch*n,0i32)
+            d.pcm_stride=n
+            for c in 0..ch {
+                let wide=c%2==0
+                d.decoders[c].state.res24=wide
+                for i in 0..n {
+                    seed=celt_rand(seed)
+                    d.pcm[c*n+i]=if wide {if i%11==0 {if i%2==0 {16777216} else {-16777216}} else {((seed>>7).to_i32()-16777216)}} else {seed.to_i16().to_i32()}
+                }
+            }
+            let x=Vec.filled(ch*n,0i16)
+            let y=Vec.filled(ch*n,0i32)
+            let z=Vec.filled(ch*n,0f32)
+            opus_fixed_multi_write(d,n,mut x)
+            opus_fixed_multi_write24(d,n,mut y)
+            opus_fixed_multi_write_float(d,n,mut z)
+            for i in 0..n {for c in 0..ch {
+                let m=map[c].to_u64()
+                let at=i*ch+c
+                let a=opus_fixed_multi_sample(d,m,i)
+                let b=opus_fixed_multi_sample24(d,m,i)
+                assert x[at]==a&&y[at]==b&&z[at].to_bits()==(b.to_f32()/8388608.0).to_bits()
+            }}
+        }
+    }
+}

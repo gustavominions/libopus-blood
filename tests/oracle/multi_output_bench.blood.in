@@ -1,0 +1,29 @@
+namespace opus
+@overflow(wrap)
+pub fn main()->u8 needs {std.sys.Stdio,std.sys.Env} fails {std.sys.IoError} {
+    let args=std.os.args()
+    if args.len()!=3 {return 1}
+    let ch=std.num.parse_u64(args[0])??0
+    let n=std.num.parse_u64(args[1])??0
+    let fmt=args[2]
+    if ch<1||ch>255||n<1||n>11520||(fmt!="16"&&fmt!="24"&&fmt!="float") {return 1}
+    let map=Vec.filled(ch,0u8)
+    for c in 0..ch {map[c]=if c%11==0 {255} else {(ch-1-c).to_u8()}}
+    let d=match OpusFixedMultiDecoder.new_res24(48000,ch,ch,0,map) {.Some(v)=>v,_=>return 2}
+    d.pcm=Vec.filled(n*ch,0i32);d.pcm_stride=n
+    let seed=0x36ea81c7u32
+    for i in 0..d.pcm.len() {seed=celt_rand(seed);d.pcm[i]=((seed>>8).to_i32()-8388608)}
+    let a=Vec.filled(n*ch,0i16);let b=Vec.filled(n*ch,0i32);let c=Vec.filled(n*ch,0f32)
+    let h=0u64
+    let reps=if ch>=100 {192u64} else if ch>=32 {512u64} else {2048u64}
+    for t in 0..reps {
+        let at=t%d.pcm.len()
+        d.pcm[at]= -d.pcm[at]
+        if fmt=="16" {opus_fixed_multi_write(d,n,mut a);h+=a[at].to_u16().to_u64()}
+        else if fmt=="24" {opus_fixed_multi_write24(d,n,mut b);h+=b[at].to_u32().to_u64()}
+        else {opus_fixed_multi_write_float(d,n,mut c);h+=c[at].to_bits().to_u64()}
+    }
+    for i in 0..n*ch {h+=if fmt=="16" {a[i].to_u16().to_u64()} else if fmt=="24" {b[i].to_u32().to_u64()} else {c[i].to_bits().to_u64()}}
+    std.sys.Stdio.write_out(std.bytes.of_str("$h\n"))?
+    0
+}

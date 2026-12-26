@@ -240,6 +240,32 @@ priv fn opus_fixed_multi_sample24(d:OpusFixedMultiDecoder,map:u64,i:u64) -> i32 
 }
 
 priv fn opus_fixed_multi_write24(d:OpusFixedMultiDecoder,n:u64,mut pcm:[i32]) {
+    if d.channels>=4 {
+        let i=0u64
+        while i+8<=n {
+            let c=0u64
+            while c+8<=d.channels {
+                let v=[[0i32;8];8]
+                for j in 0..8u64 {v[j]=fixed_multi_lanes(d,d.mapping[c+j].to_u64(),i,false)}
+                for q in 0..8u64 {
+                    let row=std.simd.i32x8.from_array([v[0][q], v[1][q], v[2][q], v[3][q], v[4][q], v[5][q], v[6][q], v[7][q]])
+                    std.simd.i32x8.store_slice(row,mut pcm,(i+q)*d.channels+c)
+                }
+                c+=8
+            }
+            while c<d.channels {
+                let v=fixed_multi_lanes(d,d.mapping[c].to_u64(),i,false)
+                for q in 0..8u64 {pcm[(i+q)*d.channels+c]=v[q]}
+                c+=1
+            }
+            i+=8
+        }
+        while i<n {
+            for c in 0..d.channels {pcm[i*d.channels+c]=opus_fixed_multi_sample24(d,d.mapping[c].to_u64(),i)}
+            i+=1
+        }
+        return
+    }
     let tile=if d.channels>=16 {32u64} else {n}
     let at=0u64
     while at<n {
@@ -309,6 +335,32 @@ pub fn OpusFixedMultiDecoder.conceal24(mut d:OpusFixedMultiDecoder,samples:u64,m
 }
 
 priv fn opus_fixed_multi_write_float(d:OpusFixedMultiDecoder,n:u64,mut pcm:[f32]) {
+    if d.channels>=8 {
+        let i=0u64
+        while i+8<=n {
+            let c=0u64
+            while c+8<=d.channels {
+                let v=[[0i32;8];8]
+                for j in 0..8u64 {v[j]=fixed_multi_lanes(d,d.mapping[c+j].to_u64(),i,false)}
+                for q in 0..8u64 {
+                    let row=std.simd.f32x8.from_array([v[0][q].to_f32()/8388608.0, v[1][q].to_f32()/8388608.0, v[2][q].to_f32()/8388608.0, v[3][q].to_f32()/8388608.0, v[4][q].to_f32()/8388608.0, v[5][q].to_f32()/8388608.0, v[6][q].to_f32()/8388608.0, v[7][q].to_f32()/8388608.0])
+                    std.simd.f32x8.store_slice(row,mut pcm,(i+q)*d.channels+c)
+                }
+                c+=8
+            }
+            while c<d.channels {
+                let v=fixed_multi_lanes(d,d.mapping[c].to_u64(),i,false)
+                for q in 0..8u64 {pcm[(i+q)*d.channels+c]=v[q].to_f32()/8388608.0}
+                c+=1
+            }
+            i+=8
+        }
+        while i<n {
+            for c in 0..d.channels {pcm[i*d.channels+c]=opus_fixed_multi_sample24(d,d.mapping[c].to_u64(),i).to_f32()/8388608.0}
+            i+=1
+        }
+        return
+    }
     let tile=if d.channels>=16 {32u64} else {n}
     let at=0u64
     while at<n {
