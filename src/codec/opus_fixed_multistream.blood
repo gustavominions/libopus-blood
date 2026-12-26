@@ -237,7 +237,7 @@ priv fn opus_fixed_multi_run_parallel_mode(mut d:OpusFixedMultiDecoder,packet:[u
     if workers<=1||d.streams<3 {return opus_fixed_multi_run(mut d,packet,capacity,fec)}
     if d.streams<8 {
         let frame=if fec!=0 {fec*d.downsample/d.scale} else if packet.is_empty() {0u64} else {try {opus.packet.samples_at(packet,48000)?} catch {_=>0u64}}
-        if frame<if d.streams>=5 {if workers>=4 {480u64} else {960u64}} else {1920u64} {return opus_fixed_multi_run(mut d,packet,capacity,fec)}
+        if frame<if d.streams>=5 {if workers>=4 {480u64} else {960u64}} else if d.streams==4&&d.coupled==0&&d.downsample==1&&workers>=4 {960u64} else {1920u64} {return opus_fixed_multi_run(mut d,packet,capacity,fec)}
     } else if d.streams<32 {
         let frame=if packet.is_empty()||fec!=0 {0u64} else {try {opus.packet.samples_at(packet,48000)?} catch {_=>0u64}}
         let minimum=if fec>=960*d.scale/d.downsample||frame>=960 {8u64} else if fec>=480*d.scale/d.downsample||frame>=480 {16u64} else {32u64}
@@ -793,12 +793,13 @@ priv fn fixed_multi_encode_parallel_into(mut e:OpusFixedMultiEncoder,pcm:[i16],r
     let channels=e.channels
     let width=std.tasks.Tasks.width()
     let surround=e.family==1
-    if width<=1||e.streams<if surround {3u64} else {8u64} {return fixed_multi_encode_mixed_into(mut e,pcm,res,fp,projection,dimension,false,mut out)}
+    let independent=width>=4&&e.rate>=48000&&e.coupled==0&&dimension==0
+    if width<=1||e.streams<if surround {3u64} else if independent {4u64} else {8u64} {return fixed_multi_encode_mixed_into(mut e,pcm,res,fp,projection,dimension,false,mut out)}
     let length=if !fp.is_empty() {fp.len()} else if res.is_empty() {pcm.len()} else {res.len()}
     if length==0||length%channels!=0 {return .None}
     let coded=e.encoders[0].state.channels
     let samples=fixed_enc_frame_size(e.encoders[0],length/channels*coded,OPUS_MAX_PACKET)?
-    let minimum=if surround {if samples>=e.rate/100||(width>=4&&e.streams>=4&&e.rate>=48000&&(samples>=e.rate/200||e.channels==8)) {3u64} else {8u64}} else if samples>=e.rate/50 {8u64} else if samples>=e.rate/100 {16u64} else {32u64}
+    let minimum=if surround {if samples>=e.rate/100||(width>=4&&e.streams>=4&&e.rate>=48000&&(samples>=e.rate/200||e.channels==8)) {3u64} else {8u64}} else if samples>=e.rate/50 {if independent {4u64} else {8u64}} else if samples>=e.rate/100 {16u64} else {32u64}
     if samples<64||e.streams<minimum {return fixed_multi_encode_mixed_into(mut e,pcm,res,fp,projection,dimension,false,mut out)}
     for i in 0..std.num.min(fp.len(),samples*channels) {if !fp[i].is_finite() {return .None}}
     fixed_multi_prepare_surround(mut e,samples,pcm,res,fp)

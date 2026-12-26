@@ -537,13 +537,14 @@ priv fn multi_encode_parallel_into(mut e:OpusMultiEncoder,pcm16:[i16],pcmf:[f32]
     let channels=e.channels
     let width=std.tasks.Tasks.width()
     let surround=e.family==1
-    if width<=1||e.streams<if surround {3u64} else {8u64} {
+    let independent=width>=4&&e.rate>=48000&&e.coupled==0&&dimension==0
+    if width<=1||e.streams<if surround {3u64} else if independent {4u64} else {8u64} {
         return multi_encode_mixed_into(mut e,pcm16,pcmf,pcm24,length,projection,dimension,projection24,false,mut out)
     }
     if length==0||length%channels!=0 {return .None}
     let coded=e.encoders[0].channels
     let samples=enc_frame_size(e.encoders[0],length/channels*coded,OPUS_MAX_PACKET)?
-    let minimum=if surround {if samples>=e.rate/100||(width>=4&&e.streams>=4&&e.rate>=48000&&(samples>=e.rate/200||e.channels==8)) {3u64} else {8u64}} else if samples>=e.rate/50 {8u64} else if samples>=e.rate/100 {16u64} else {32u64}
+    let minimum=if surround {if samples>=e.rate/100||(width>=4&&e.streams>=4&&e.rate>=48000&&(samples>=e.rate/200||e.channels==8)) {3u64} else {8u64}} else if samples>=e.rate/50 {if independent {4u64} else {8u64}} else if samples>=e.rate/100 {16u64} else {32u64}
     if samples<64||e.streams<minimum {return multi_encode_mixed_into(mut e,pcm16,pcmf,pcm24,length,projection,dimension,projection24,false,mut out)}
     if !pcmf.is_empty() {for i in 0..samples*channels {if !pcmf[i].is_finite() {return .None}}}
     multi_prepare_surround(mut e,samples,pcm16,pcmf,pcm24)
@@ -1150,7 +1151,7 @@ priv fn opus_multi_run_parallel_mode(mut d:OpusMultiDecoder,packet:[u8],capacity
     if workers<=1||d.streams<3 {return opus_multi_run(mut d,packet,capacity,fec,clip)}
     if d.streams<8 {
         let frame=if fec!=0 {fec*d.downsample/d.scale} else if packet.is_empty() {0u64} else {try {opus.packet.samples_at(packet,48000)?} catch {_=>0u64}}
-        if frame<if d.streams>=5 {if workers>=4 {480u64} else {960u64}} else {1920u64} {return opus_multi_run(mut d,packet,capacity,fec,clip)}
+        if frame<if d.streams>=5 {if workers>=4 {480u64} else {960u64}} else if d.streams==4&&d.coupled==0&&d.downsample==1&&workers>=4 {960u64} else {1920u64} {return opus_multi_run(mut d,packet,capacity,fec,clip)}
     } else if d.streams<32 {
         let frame=if packet.is_empty()||fec!=0 {0u64} else {try {opus.packet.samples_at(packet,48000)?} catch {_=>0u64}}
         let minimum=if fec>=960*d.scale/d.downsample||frame>=960 {8u64} else if fec>=480*d.scale/d.downsample||frame>=480 {16u64} else {32u64}

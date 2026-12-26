@@ -26,6 +26,9 @@ cc -O2 $flags -I"$tmp/opus/include" "$test_dir/multi_mutation.c" "$tmp/opus/libo
 cp "$root/package.blood" "$tmp/blood/"
 cp -R "$root/src" "$tmp/blood/"
 cp "$test_dir/multi_mutation.blood.in" "$tmp/blood/main.blood"
+if [ "${INDEPENDENT:-0}" = 1 ]; then
+    sed -i 's/let coupled=if ch==8 {4u64} else {ch\/4}/let coupled=0u64/' "$tmp/blood/main.blood"
+fi
 if [ "${FIXED:-0}" = 1 ]; then
     sed -i 's/OpusMultiEncoder.new(/OpusFixedMultiEncoder.new(/;s/OpusMultiDecoder.new_rate(/OpusFixedMultiDecoder.new_rate(/;s/Vec.filled(max\*ch,0f32)/Vec.filled(max*ch,0i16)/g;s/=-12345.0/=-12345/g;s/!x\[i\].is_finite()||x\[i\].to_bits()!=y\[i\].to_bits()/x[i]!=y[i]/;s/!= -12345.0/!= -12345/g;s/decode_fec_float/decode_fec/g;s/\.decode_float(/.decode(/g;s/\.decode_float_checked(/.decode_checked(/g;s/decode_float_parallel/decode_parallel/g' "$tmp/blood/main.blood"
 fi

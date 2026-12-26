@@ -1064,3 +1064,44 @@ test "fixed mapped output tiles match scalar conversion" {
         }
     }
 }
+
+test "independent streams preserve small parallel packets and pcm" {
+    provide {std.tasks.PoolTasks} {
+        for ch in [4u64,5,7] {for rate in [48000u64,96000] {for vbr in [false,true] {
+            let n=rate/50
+            let map=Vec.filled(ch,0u8)
+            for i in 0..ch {map[i]=(ch-1-i).to_u8()}
+            let a=match OpusMultiEncoder.new(rate,ch,ch,0,map,.LowDelay) {.Some(v)=>v,_=>{assert false;return}}
+            let b=match OpusMultiEncoder.new(rate,ch,ch,0,map,.LowDelay) {.Some(v)=>v,_=>{assert false;return}}
+            let cfg=OpusConfig {bitrate:48000*ch.to_i32(),vbr,complexity:5}
+            assert a.configure_checked(cfg)&&b.configure_checked(cfg)
+            let f=match OpusFixedMultiEncoder.new_res24(rate,ch,ch,0,map,.LowDelay) {.Some(v)=>v,_=>{assert false;return}}
+            let g=match OpusFixedMultiEncoder.new_res24(rate,ch,ch,0,map,.LowDelay) {.Some(v)=>v,_=>{assert false;return}}
+            assert f.configure_checked(cfg)&&g.configure_checked(cfg)
+            let d=match OpusMultiDecoder.new_rate(rate,ch,ch,0,map) {.Some(v)=>v,_=>{assert false;return}}
+            let e=match OpusMultiDecoder.new_rate(rate,ch,ch,0,map) {.Some(v)=>v,_=>{assert false;return}}
+            let u=match OpusFixedMultiDecoder.new_res24(rate,ch,ch,0,map) {.Some(v)=>v,_=>{assert false;return}}
+            let w=match OpusFixedMultiDecoder.new_res24(rate,ch,ch,0,map) {.Some(v)=>v,_=>{assert false;return}}
+            let seed=0x63a29edfu32
+            let pcm=Vec.filled(n*ch,0i16)
+            let x=Vec.filled(n*ch,0i16);let y=Vec.filled(n*ch,0i16)
+            let z=Vec.filled(n*ch,0i32);let t=Vec.filled(n*ch,0i32)
+            for frame in 0..3u64 {
+                for i in 0..pcm.len() {seed=celt_rand(seed);pcm[i]=seed.to_i16()/2}
+                let p=match a.encode(pcm) {.Some(v)=>v,_=>{assert false;return}}
+                let q=match b.encode_parallel(pcm) {.Some(v)=>v,_=>{assert false;return}}
+                assert p==q&&a.final_range()==b.final_range()
+                let p0=match f.encode(pcm) {.Some(v)=>v,_=>{assert false;return}}
+                let q0=match g.encode_parallel(pcm) {.Some(v)=>v,_=>{assert false;return}}
+                assert p0==q0&&f.final_range()==g.final_range()
+                assert d.decode(p,mut x)==.Some(n)&&e.decode_parallel(p,mut y)==.Some(n)&&d.final_range()==e.final_range()
+                assert u.decode24(p0,mut z)==.Some(n)&&w.decode24_parallel(p0,mut t)==.Some(n)&&u.final_range()==w.final_range()
+                for i in 0..x.len() {assert x[i]==y[i]&&z[i]==t[i]}
+                assert d.decode_fec([],n,mut x)==.Some(n)&&e.decode_fec_parallel([],n,mut y)==.Some(n)
+                assert u.decode_fec24([],n,mut z)==.Some(n)&&w.decode_fec24_parallel([],n,mut t)==.Some(n)
+                for i in 0..x.len() {assert x[i]==y[i]&&z[i]==t[i]}
+            }
+            if std.tasks.Tasks.width()>=4 {assert !b.parallel.is_empty()&&!g.parallel.is_empty()&&!e.parallel.is_empty()&&!w.parallel.is_empty()}
+        }}}
+    }
+}
