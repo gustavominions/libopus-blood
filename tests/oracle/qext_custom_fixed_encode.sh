@@ -25,6 +25,7 @@ cp "$root/package.blood" "$tmp/blood/"
 cp -R "$root/src" "$tmp/blood/"
 cp "$test_dir/qext_custom_fixed_encode.blood.in" "$tmp/blood/main.blood"
 cd "$tmp/blood"
+if [ "${TOGGLE_QEXT:-0}" = 1 ]; then sed -i "s/TOGGLE_QEXT:bool=false/TOGGLE_QEXT:bool=true/" main.blood; fi
 if [ "${RES24:-1}" = 0 ]; then sed -i 's/let res24=true/let res24=false/' main.blood; fi
 if [ -n "${FLOAT:-}" ]; then sed -i 's/let fp=false/let fp=true/' main.blood; fi
 blood run --release opus.main > "$tmp/packets"

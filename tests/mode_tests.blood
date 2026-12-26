@@ -2635,3 +2635,18 @@ test "fixed stereo transient matches scalar channels" {
         }
     }
 }
+
+test "custom qext can be toggled on a prepared mode" {
+    let m=match OpusCustomMode.new(960,1) {.Some(v)=>v,_=>{assert false;return}}
+    let e=OpusCustomEncoder.new(m)
+    let f=match OpusCustomFixedEncoder.new(m) {.Some(v)=>v,_=>{assert false;return}}
+    assert !e.qext()&&!f.qext()
+    assert !e.set_qext(true)&&!f.set_qext(true)
+    let q=match OpusCustomEncoder.new_qext(48000,960,1) {.Some(v)=>v,_=>{assert false;return}}
+    let fq=match OpusCustomFixedEncoder.new_qext(48000,960,1) {.Some(v)=>v,_=>{assert false;return}}
+    assert q.qext()&&fq.qext()
+    assert q.set_qext(false)&&fq.set_qext(false)
+    assert !q.qext()&&!fq.qext()
+    assert q.set_qext(true)&&fq.set_qext(true)
+    assert q.qext()&&fq.qext()
+}

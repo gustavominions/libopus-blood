@@ -15,5 +15,6 @@ cp "$root/package.blood" "$tmp/blood/"
 cp -R "$root/src" "$tmp/blood/"
 cp "$test_dir/qext_custom_encode.blood.in" "$tmp/blood/main.blood"
 cd "$tmp/blood"
+if [ "${TOGGLE_QEXT:-0}" = 1 ]; then sed -i "s/TOGGLE_QEXT:bool=false/TOGGLE_QEXT:bool=true/" main.blood; fi
 blood run --release opus.main > "$tmp/packets"
 "$tmp/oracle" < "$tmp/packets"

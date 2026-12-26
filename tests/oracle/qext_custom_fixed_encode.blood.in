@@ -1,4 +1,5 @@
 namespace opus
+priv const TOGGLE_QEXT:bool=false
 @overflow(wrap)
 pub fn main() -> u8 needs {std.sys.Stdio} fails {std.sys.IoError} {
     let res24=true
@@ -30,6 +31,10 @@ pub fn main() -> u8 needs {std.sys.Stdio} fails {std.sys.IoError} {
                         let decoded=[0i32;11520]
                         let decoded16=[0i16;11520]
                         for t in 0..6u64 {
+                            if TOGGLE_QEXT {
+                                let enabled=t%3!=1
+                                if !e.set_qext(enabled)||e.qext()!=enabled {return 5}
+                            }
                             for i in 0..n*ch {
                                 seed=celt_rand(seed)
                                 pcm[i]=((seed>>8).to_i32()-8388608)/2
@@ -51,6 +56,7 @@ pub fn main() -> u8 needs {std.sys.Stdio} fails {std.sys.IoError} {
                                 let it=v
                                 while it.find(data,124) is .Some(ext) {if ext.len>0 {ext_count+=1}}
                             }
+                            if TOGGLE_QEXT&&t%3==1&&ext_count!=0 {return 5}
                             let got=if fp {d.decode_float(p,res24,mut decoded_float)} else if res24 {d.decode24(p,mut decoded)} else {
                                 let result=d.decode(p,mut decoded16)
                                 for i in 0..n*ch {decoded[i]=decoded16[i].to_i32()*256}

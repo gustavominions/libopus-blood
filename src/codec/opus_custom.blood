@@ -122,6 +122,16 @@ pub fn OpusCustomDecoder.new_qext(rate:u64,frame_size:u64,channels:u64) -> Optio
     .Some(OpusCustomDecoder {mode,codec:Vec.new<CeltDecoder>(),scratch:Vec.new<CeltScratch>(),dynamic,coded:channels,end:mode.bands})
 }
 
+pub fn OpusCustomEncoder.qext(e:OpusCustomEncoder)->bool {e.codec.qext}
+
+pub fn OpusCustomEncoder.set_qext(mut e:OpusCustomEncoder,enabled:bool)->bool {
+    if enabled&&(e.dynamic.is_empty()||!e.dynamic[0].mode.qext) {return false}
+    e.codec.qext=enabled
+    true
+}
+
+pub fn OpusCustomEncoder.lookahead(e:OpusCustomEncoder)->u64 {e.mode.overlap}
+
 pub fn OpusCustomEncoder.set_signalling(mut e: OpusCustomEncoder, value: bool) { e.signalling = value }
 pub fn OpusCustomDecoder.set_signalling(mut d: OpusCustomDecoder, value: bool) { d.signalling = value }
 pub fn OpusCustomEncoder.final_range(e: OpusCustomEncoder) -> u32 { e.codec.s.rng }
