@@ -377,3 +377,19 @@ test "unpadding the maximum stream count" {
     assert try {let _=opus.packet.unpad_multistream_into(packet,256,mut out)?;false} catch {opus.packet.PacketError.BadLayout=>true,_=>false}
     assert out==packet
 }
+
+test "extension padding runs preserve payload and repeat boundaries" {
+    for n in [0u64,1,15,16,31,32,33,63,64,65,4096] {
+        let p=Vec.filled(n,1u8)
+        p.push_bytes([7u8,1])
+        p.resize_u8(p.len()+n,1)
+        p.push_bytes([65u8,2,99,0,4,1,2,3])
+        let ext=match parse_extensions(p,2) {.Some(v)=>v,_=>{assert false;return}}
+        assert ext.len()==4
+        assert ext[0].id==3 && ext[0].frame==0 && ext[0].offset==n+1 && ext[0].len==1
+        assert ext[1].id==32 && ext[1].frame==0 && ext[1].offset==2*n+4 && ext[1].len==2
+        assert ext[2].id==3 && ext[2].frame==1 && ext[2].offset==2*n+7 && ext[2].len==1
+        assert ext[3].id==32 && ext[3].frame==1 && ext[3].offset==2*n+8 && ext[3].len==2
+        assert p[ext[2].offset]==1
+    }
+}

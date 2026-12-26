@@ -67,11 +67,21 @@ priv fn extension_skip(data:[u8],start:u64,end:u64,id:u8,trailing:u64) -> Option
     .Some((pos+payload,pos))
 }
 
+@inline(always)
+priv fn extension_skip_padding(data:[u8],start:u64,end:u64)->u64 {
+    let i=start
+    let one=std.simd.u8x32.splat(1)
+    while end-i>=32&&std.simd.boolx32.all(std.simd.u8x32.load_slice(data,i)==one) {i+=32}
+    while i<end&&data[i]==1 {i+=1}
+    i
+}
+
 @overflow(wrap)
 priv fn extension_next_repeat(mut it:ExtensionIterator,data:[u8]) -> Option<PacketExtension> {
     while it.repeat_frame<it.frames {
         while it.src<it.repeat_end {
             let id=data[it.src]
+            if id==1 {it.src=extension_skip_padding(data,it.src,it.repeat_end);continue}
             match extension_skip(data,it.src+1,it.repeat_end,id,0) {
                 .Some((end,_))=>{it.src=end}
                 _=>{it.error=true;return .None}
@@ -121,6 +131,7 @@ pub fn ExtensionIterator.next(mut it:ExtensionIterator,data:[u8]) -> Option<Pack
     while it.current<it.len {
         let start=it.current
         let byte=data[start]
+        if byte==1 {it.current=extension_skip_padding(data,start,it.len);continue}
         let id=byte>>1
         let l=(byte&1)!=0
         let payload:u64=0
@@ -177,11 +188,11 @@ priv fn extension_write_payload(mut out:Vec<u8>,limit:u64,data:[u8],ext:PacketEx
         if ext.len>1||ext.len>limit-out.len() {return false}
     } else if !last {
         if 1+ext.len/255>limit-out.len() {return false}
-        for _ in 0..ext.len/255 {out.push(255)}
+        out.resize_u8(out.len()+ext.len/255,255)
         out.push((ext.len%255).to_u8())
     }
     if ext.len>limit-out.len() {return false}
-    for byte in data[ext.offset..ext.offset+ext.len] {out.push(byte)}
+    out.push_bytes(data[ext.offset..ext.offset+ext.len])
     true
 }
 
@@ -256,8 +267,9 @@ pub fn generate_extensions(data:[u8],exts:[PacketExtension],frames:u64,limit:u64
         }
     }
     if pad&&out.len()<limit {
-        let padded=Vec.filled(limit-out.len(),1u8)
-        for v in out {padded.push(v)}
+        let padded=Vec.with_capacity<u8>(limit)
+        padded.resize_u8(limit-out.len(),1)
+        padded.push_bytes(out.view_of())
         return .Some(padded)
     }
     .Some(out)
