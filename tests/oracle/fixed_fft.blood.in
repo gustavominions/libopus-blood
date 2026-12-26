@@ -35,7 +35,14 @@ pub fn main() -> u8 needs { std.sys.Stdio } fails { std.sys.IoError } {
                         let forward=fft_digest(out[..n])
                         celt_fixed_fft(f,input[..n],mut out[..n],true)
                         let inverse=fft_digest(out[..n])
-                        let tw=fft_digest(f.twiddle)
+                        let coeff=if f.standard {if f.qext {QEXT_FFT960[..]} else {CELT_FIX_TWIDDLE480[..]}} else {f.twiddle[..]}
+                        let stride=coeff.len()/f.base
+                        let tw:u64=14695981039346656037
+                        for j in 0..f.base {
+                            let v=celt_ff_twiddle(coeff,j*stride)
+                            tw=(tw^v.r.to_u32().to_u64())*1099511628211
+                            tw=(tw^v.i.to_u32().to_u64())*1099511628211
+                        }
                         std.sys.Stdio.write_out(std.bytes.of_str("$n $base $flag $trial $tw $forward $inverse\n"))?
                     }
                 }
