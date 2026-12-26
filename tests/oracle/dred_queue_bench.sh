@@ -3,6 +3,8 @@ set -eu
 
 test_dir=$(cd "$(dirname "$0")" && pwd)
 root=$(cd "$test_dir/../.." && pwd)
+kernel=${KERNEL:-queue}
+case "$kernel" in queue|prepare) ;; *) exit 1 ;; esac
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT HUP INT TERM
 build() {
@@ -11,7 +13,7 @@ build() {
     mkdir "$tmp/$name"
     cp "$source/package.blood" "$tmp/$name/"
     cp -R "$source/src" "$tmp/$name/"
-    cp "$test_dir/dred_queue_bench.blood.in" "$tmp/$name/main.blood"
+    cp "$test_dir/dred_${kernel}_bench.blood.in" "$tmp/$name/main.blood"
     (cd "$tmp/$name"; blood build opus.main --release -o "$tmp/$name.bin")
 }
 build "$root" port
@@ -40,7 +42,7 @@ for i in range(repeats):
         times[impl].append(1000 * (after.ru_utime + after.ru_stime - before.ru_utime - before.ru_stime))
 if len(hashes) != 1:
     raise SystemExit("checksum mismatch")
-print("dred queue, 1048576 updates, cpu ms")
+print(f"dred {os.environ.get('KERNEL', 'queue')}, cpu ms")
 for impl in impls:
     print(f"{impl}: {statistics.median(times[impl]):.2f}")
 if len(impls) == 2:

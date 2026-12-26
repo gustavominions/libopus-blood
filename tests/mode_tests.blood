@@ -3218,3 +3218,26 @@ test "wideband neural silk recovery keeps the received onset" {
     for v in clean {assert v==8000}
     assert !c.plc_last_lost&&!neural.plc_last_lost
 }
+
+test "neural preparation preserves queued recovery data" {
+    let mem=[0.0f32;4336]
+    for i in 0..mem.len() {mem[i]=((i*173%32768).to_i32()-16384).to_f32()}
+    let v=CeltNeuralPlc {}
+    let f=[0.5f32;20]
+    assert v.state.fec_add(.None)
+    assert v.state.fec_add(.Some(f))
+    let before=v.state.fec
+    celt_neural_prepare(mem,2,mut v)
+    assert v.state.fec==before&&v.state.skip==1&&v.state.fill_pos==1&&v.state.read_pos==0
+    assert v.fill==0
+    let buf=[0.0f32;2048]
+    for i in 0..2048u64 {buf[i]=0.5*(mem[i]+mem[CELT_MEM+i])}
+    for i in 1..2048u64 {buf[i]+=0.85*buf[i-1]}
+    assert v.preemph.to_bits()==buf[2047].to_bits()
+    for i in 0..640u64 {
+        let sum:f32=0.0
+        for j in 0..49u64 {sum+=buf[82+3*i+j]*PLC_SINC[j]}
+        let v0=dred_round_pcm(std.f32.min(32767.0,std.f32.max(-32767.0,sum))/32768.0).to_i16()
+        assert v.state.pcm[1760+i].to_bits()==(v0.to_f32()/32768.0).to_bits()
+    }
+}

@@ -71,6 +71,22 @@ pub struct LpcnetPlcState {
 pub fn LpcnetPlcState.new() -> LpcnetPlcState {LpcnetPlcState {}}
 pub fn LpcnetPlcState.reset(mut s:LpcnetPlcState) {s=LpcnetPlcState {}}
 
+priv fn lpcnet_plc_reset_state(mut s:LpcnetPlcState) {
+    s.fargan=FarganState {}
+    s.enc=LpcnetFeatureState {}
+    s.analysis_gap=true
+    s.analysis_pos=LPCNET_PLC_SAMPLES
+    s.predict_pos=LPCNET_PLC_SAMPLES
+    s.pcm=[0.0;2400]
+    s.blend=false
+    s.features=[0.0;36]
+    s.cont=[0.0;100]
+    s.loss_count=0
+    s.net=PlcNetState {}
+    s.back0=PlcNetState {}
+    s.back1=PlcNetState {}
+}
+
 pub fn LpcnetPlcState.fec_clear(mut s:LpcnetPlcState) {
     s.read_pos=0;s.fill_pos=0;s.skip=0
 }

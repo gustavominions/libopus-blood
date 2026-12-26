@@ -1,0 +1,22 @@
+namespace opus
+
+@overflow(wrap)
+pub fn main()->u8 needs {std.sys.Stdio} fails {std.sys.IoError} {
+    let mem=[0f32;4336]
+    let seed=0x38ca781du32
+    for i in 0..mem.len() {seed=celt_rand(seed);mem[i]=((seed>>16).to_i32()-32768).to_f32()*0.25}
+    let v=CeltNeuralPlc {}
+    let features=[0f32;20]
+    for i in 0..20u64 {features[i]=i.to_f32()*0.01}
+    let hash=14695981039346656037u64
+    for i in 0..8192u64 {
+        v.state.fec_clear()
+        let _=v.state.fec_add(.Some(features))
+        celt_neural_prepare(mem,1+i%2,mut v)
+        hash=(hash^v.preemph.to_bits().to_u64())*1099511628211
+        hash=(hash^v.state.pcm[1760+i%640].to_bits().to_u64())*1099511628211
+        hash=(hash^v.state.fec[i%20].to_bits().to_u64())*1099511628211
+    }
+    std.sys.Stdio.write_out(std.bytes.of_str("$hash\n"))?
+    0
+}

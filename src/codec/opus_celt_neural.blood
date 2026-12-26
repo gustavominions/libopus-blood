@@ -21,21 +21,27 @@ priv const PLC_SINC:[f32;49]=[
 
 priv fn celt_neural_prepare(mem:[f32],chans:u64,mut v:CeltNeuralPlc) {
     let buf=[0.0f32;2048]
-    for i in 0..2048u64 {buf[i]=if chans==1 {mem[i]} else {0.5*(mem[i]+mem[CELT_MEM+i])}}
-    for i in 1..2048u64 {buf[i]+=0.85*buf[i-1]}
-    v.preemph=buf[2047]
-    let pcm=[0i16;640]
-    for i in 0..640u64 {
-        let sum:f32=0.0
-        for j in 0..49u64 {sum+=buf[82+3*i+j]*PLC_SINC[j]}
-        pcm[i]=dred_round_pcm(std.f32.min(32767.0,std.f32.max(-32767.0,sum))/32768.0).to_i16()
+    buf[0]=if chans==1 {mem[0]} else {0.5*(mem[0]+mem[CELT_MEM])}
+    let prev=buf[0]
+    if chans==1 {
+        for i in 1..2048u64 {prev=mem[i]+0.85*prev;buf[i]=prev}
+    } else {
+        for i in 1..2048u64 {prev=0.5*(mem[i]+mem[CELT_MEM+i])+0.85*prev;buf[i]=prev}
     }
-    let fec=v.state.fec
-    let read=v.state.read_pos
-    let fill=v.state.fill_pos
-    let skip=v.state.skip
-    v.state.reset()
-    v.state.fec=fec;v.state.read_pos=read;v.state.fill_pos=fill;v.state.skip=skip
+    v.preemph=prev
+    let pcm=[0i16;640]
+    for i in 0..80u64 {
+        let at=82+24*i
+        let sum=std.simd.f32x8.splat(0.0)
+        for j in 0..49u64 {
+            let k=at+j
+            let x=std.simd.f32x8.from_array([buf[k],buf[k+3],buf[k+6],buf[k+9],buf[k+12],buf[k+15],buf[k+18],buf[k+21]])
+            sum+=x*std.simd.f32x8.splat(PLC_SINC[j])
+        }
+        let values=std.simd.f32x8.to_array(sum)
+        for j in 0..8u64 {pcm[8*i+j]=dred_round_pcm(std.f32.min(32767.0,std.f32.max(-32767.0,values[j]))/32768.0).to_i16()}
+    }
+    lpcnet_plc_reset_state(mut v.state)
     for i in 0..4u64 {let _=v.state.update(pcm[160*i..160*(i+1)])}
     v.fill=0
 }
