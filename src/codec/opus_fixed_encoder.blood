@@ -80,8 +80,8 @@ pub struct OpusFixedEncScratch {
     qext_data:[u8;22950]=[0;22950]
     qext_sizes:[u64;6]=[0;6]
     qext_used:u64=0
-    celt: CeltFixedEncScratch = CeltFixedEncScratch {}
-    silk: SilkEncScratch = SilkEncScratch {}
+    celt:Vec<CeltFixedEncScratch>=Vec.new<CeltFixedEncScratch>()
+    silk:Vec<SilkEncScratch>=Vec.new<SilkEncScratch>()
 }
 
 
@@ -468,7 +468,7 @@ priv fn fixed_enc_packet_core(mut e:OpusFixedEncoderState,mode:CeltMode,mdct:Cel
         let toc: u8 = 0
         let used = fixed_enc_frame(mut e,mode,mdct, mut k, 0, n, job, info, mut toc, 0)
         k.sizes[0]=used
-        if used!=0&&k.celt.qext_len!=0 {fixed_enc_save_qext(mut k,0)}
+        if used!=0&&!k.celt.is_empty()&&k.celt[0].qext_len!=0 {fixed_enc_save_qext(mut k,0)}
         if used==0 {
             out[0] = toc
             return .Some(1)
@@ -514,7 +514,7 @@ priv fn fixed_enc_packet_core(mut e:OpusFixedEncoderState,mode:CeltMode,mdct:Cel
         if analysed {info=info_get(mut e.analysis[0].info,part.to_u64(),e.rate)}
         let used = fixed_enc_frame(mut e,mode,mdct, mut k, i.to_u64() * part.to_u64() * chans, part.to_u64(), j, info, mut toc, at)
         k.sizes[i.to_u64()]=used
-        if used!=0&&k.celt.qext_len!=0 {fixed_enc_save_qext(mut k,i.to_u64())}
+        if used!=0&&!k.celt.is_empty()&&k.celt[0].qext_len!=0 {fixed_enc_save_qext(mut k,i.to_u64())}
         if used==0 { quiet += 1 }
         if e.qext {
             let ext=k.qext_sizes[i.to_u64()]
@@ -531,8 +531,8 @@ priv fn fixed_enc_packet_core(mut e:OpusFixedEncoderState,mode:CeltMode,mdct:Cel
 
 
 priv fn fixed_enc_save_qext(mut k:OpusFixedEncScratch,frame:u64) {
-    let n=k.celt.qext_len
-    opus_copy_bytes(mut k.qext_data[k.qext_used..k.qext_used+n],k.celt.qext.output())
+    let n=k.celt[0].qext_len
+    opus_copy_bytes(mut k.qext_data[k.qext_used..k.qext_used+n],k.celt[0].qext.output())
     k.qext_sizes[frame]=n
     k.qext_used+=n
 }
@@ -658,7 +658,7 @@ priv fn fixed_enc_frame(
     let kept = rate / 100
     let quarter = rate / 400
     e.s.range=0
-    k.celt.qext_len=0
+    if !k.celt.is_empty() {k.celt[0].qext_len=0}
     e.celt.qext=false
 
     let active: i32 = -1
@@ -710,6 +710,10 @@ priv fn fixed_enc_frame(
 
     let gain:i32=32767
     if e.s.mode != .Celt {
+        if k.silk.is_empty() {
+            if k.silk.cap()==0 {k.silk=Vec.with_capacity<SilkEncScratch>(1)}
+            k.silk.push(SilkEncScratch {})
+        }
         gain = fixed_enc_silk_control(mut e, target * sixth / 6, j.limit, size, redundancy, extra)
         if prefill != 0&&e.application!=.SilkOnly {
             // SILK starts from the last 10 ms, faded in.
@@ -717,11 +721,11 @@ priv fn fixed_enc_frame(
             fixed_enc_gain_fade_res(mut e.s.delay[lead..lead+quarter*chans],0,32767,chans,rate,e.res24)
             for i in 0..lead {e.s.delay[i]=0}
             for i in 0..kept*chans {k.tmp16[i]=opus_fixed_res16(e.s.delay[i],e.res24)}
-            e.silk.encode(mut e.control,mut k.silk,k.tmp16[..kept*chans],mut k.redundant,prefill,active)
+            e.silk.encode(mut e.control,mut k.silk[0],k.tmp16[..kept*chans],mut k.redundant,prefill,active)
             e.control.can_switch = false
         }
         for i in 0..n*chans {k.tmp16[i]=opus_fixed_res16(k.pcm[new+i],e.res24)}
-        let used=e.silk.encode(mut e.control,mut k.silk,k.tmp16[..n*chans],mut k.range,0,active)
+        let used=e.silk.encode(mut e.control,mut k.silk[0],k.tmp16[..n*chans],mut k.range,0,active)
         if active < 0 { active = if e.silk.ch[0].ix.signal_type != 0 { 1 } else { 0 } }
         if e.s.mode == .Silk { bandwidth = match e.control.khz { 8 => 0, 12 => 1, _ => 2 } }
         e.control.can_switch = e.control.switch_ready && !e.s.more && e.s.idle<400
@@ -796,10 +800,14 @@ priv fn fixed_enc_frame(
     }
     let extra_range: u32 = 0
     let fifth = rate / 200
+    if (redundancy||e.s.mode!=.Silk)&&k.celt.is_empty() {
+        if k.celt.cap()==0 {k.celt=Vec.with_capacity<CeltFixedEncScratch>(1)}
+        k.celt.push(CeltFixedEncScratch {})
+    }
     if redundancy && celt_to_silk {
         e.celt.vbr = false
         k.redundant.start(extra.to_u64())
-        fixed_enc_celt(mut e,mode,mdct,mut k.celt,mut k.redundant,k.pcm[..fifth*chans],240,extra.to_u64(),0,bands)
+        fixed_enc_celt(mut e,mode,mdct,mut k.celt[0],mut k.redundant,k.pcm[..fifth*chans],240,extra.to_u64(),0,bands)
         extra_range = e.celt.s.rng
         fixed_enc_reset_celt(mut e.celt)
     }
@@ -812,12 +820,12 @@ priv fn fixed_enc_frame(
         if changed {
             fixed_enc_reset_celt(mut e.celt)
             let r = OpusRangeEnc.new(2)
-            fixed_enc_celt(mut e,mode,mdct,mut k.celt,mut r,k.warm[..quarter*chans],120,2,start,bands)
+            fixed_enc_celt(mut e,mode,mdct,mut k.celt[0],mut r,k.warm[..quarter*chans],120,2,start,bands)
             e.celt.prediction = 0
         }
         e.celt.qext=e.qext&&e.s.mode==.Celt
         if k.range.tell() <= 8 * used {
-            used = fixed_enc_celt(mut e,mode,mdct,mut k.celt,mut k.range,k.pcm[..n*chans],units*120,used.to_u64(),start,bands).to_i32()
+            used = fixed_enc_celt(mut e,mode,mdct,mut k.celt[0],mut k.range,k.pcm[..n*chans],units*120,used.to_u64(),start,bands).to_i32()
         } else {
             k.range.finish()
         }
@@ -829,13 +837,13 @@ priv fn fixed_enc_frame(
         e.celt.bitrate = CELT_NO_LIMIT
         let last = n * chans
         let r = OpusRangeEnc.new(2)
-        fixed_enc_celt(mut e,mode,mdct,mut k.celt,mut r,k.pcm[last-(fifth+quarter)*chans..last-fifth*chans],120,2,0,bands)
+        fixed_enc_celt(mut e,mode,mdct,mut k.celt[0],mut r,k.pcm[last-(fifth+quarter)*chans..last-fifth*chans],120,2,0,bands)
         k.redundant.start(extra.to_u64())
-        fixed_enc_celt(mut e,mode,mdct,mut k.celt,mut k.redundant,k.pcm[last-fifth*chans..last],240,extra.to_u64(),0,bands)
+        fixed_enc_celt(mut e,mode,mdct,mut k.celt[0],mut k.redundant,k.pcm[last-fifth*chans..last],240,extra.to_u64(),0,bands)
         extra_range = e.celt.s.rng
     }
 
-    e.s.range=(if k.celt.qext_len!=0 {e.celt.s.rng} else {k.range.s.rng})^extra_range
+    e.s.range=(if !k.celt.is_empty()&&k.celt[0].qext_len!=0 {e.celt.s.rng} else {k.range.s.rng})^extra_range
     e.s.prev_mode = if j.to_celt { .Celt } else { e.s.mode }
     e.s.prev_channels = e.s.stream_channels
     e.s.first = false

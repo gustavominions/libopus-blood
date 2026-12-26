@@ -643,3 +643,35 @@ test "q31 products preserve signed high words" {
         for j in 0..8u64 {assert v[j]==celt_fix_q31(a[j],b[j])}
     }
 }
+
+test "encoder scratch allocates only the active codec" {
+    let pcm=[0i16;960]
+    let p=[0u8;1276]
+    let k=OpusEncScratch.new()
+    let f=OpusFixedEncScratch.new()
+    assert k.silk.cap()==0&&k.celt.cap()==0&&f.silk.cap()==0&&f.celt.cap()==0
+    let a=match OpusEncoder.new(48000,1,.LowDelay) {.Some(v)=>v,_=>{assert false;return}}
+    let b=match OpusFixedEncoder.new(48000,1,.LowDelay) {.Some(v)=>v,_=>{assert false;return}}
+    let c=match OpusEncoder.new(16000,1,.SilkOnly) {.Some(v)=>v,_=>{assert false;return}}
+    let d=match OpusFixedEncoder.new(16000,1,.SilkOnly) {.Some(v)=>v,_=>{assert false;return}}
+    a.configure(OpusConfig {bitrate:64000})
+    b.configure(OpusConfig {bitrate:64000})
+    c.configure(OpusConfig {bitrate:16000,bandwidth:.Wide})
+    d.configure(OpusConfig {bitrate:16000,bandwidth:.Wide})
+    let s=OpusEncScratch.new()
+    let t=OpusFixedEncScratch.new()
+    for _ in 0..3u64 {
+        assert a.encode(mut k,pcm,mut p).is_some()
+        assert b.encode(mut f,pcm,mut p).is_some()
+        assert c.encode(mut s,pcm[..320],mut p).is_some()
+        assert d.encode(mut t,pcm[..320],mut p).is_some()
+    }
+    assert k.celt.cap()==1&&f.celt.cap()==1&&k.silk.cap()==0&&f.silk.cap()==0
+    assert s.silk.cap()==1&&t.silk.cap()==1&&s.celt.cap()==0&&t.celt.cap()==0
+    assert c.encode(mut k,pcm[..320],mut p).is_some()
+    assert d.encode(mut f,pcm[..320],mut p).is_some()
+    assert a.encode(mut s,pcm,mut p).is_some()
+    assert b.encode(mut t,pcm,mut p).is_some()
+    assert k.silk.cap()==1&&k.celt.cap()==1&&f.silk.cap()==1&&f.celt.cap()==1
+    assert s.silk.cap()==1&&s.celt.cap()==1&&t.silk.cap()==1&&t.celt.cap()==1
+}
