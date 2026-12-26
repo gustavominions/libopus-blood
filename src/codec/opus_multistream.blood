@@ -531,15 +531,17 @@ priv fn multi_encode_parallel_into(mut e:OpusMultiEncoder,pcm16:[i16],pcmf:[f32]
     out.clear()
     let channels=e.channels
     let width=std.tasks.Tasks.width()
-    if width<=1||e.streams<8||e.family==1 {
+    let surround=e.family==1
+    if width<=1||e.streams<if surround {3u64} else {8u64} {
         return multi_encode_mixed_into(mut e,pcm16,pcmf,pcm24,length,projection,dimension,projection24,false,mut out)
     }
     if length==0||length%channels!=0 {return .None}
     let coded=e.encoders[0].channels
     let samples=enc_frame_size(e.encoders[0],length/channels*coded,OPUS_MAX_PACKET)?
-    let minimum=if samples>=e.rate/50 {8u64} else if samples>=e.rate/100 {16u64} else {32u64}
+    let minimum=if surround {if samples>=e.rate/25 {3u64} else {8u64}} else if samples>=e.rate/50 {8u64} else if samples>=e.rate/100 {16u64} else {32u64}
     if samples<64||e.streams<minimum {return multi_encode_mixed_into(mut e,pcm16,pcmf,pcm24,length,projection,dimension,projection24,false,mut out)}
     if !pcmf.is_empty() {for i in 0..samples*channels {if !pcmf[i].is_finite() {return .None}}}
+    multi_prepare_surround(mut e,samples,pcm16,pcmf,pcm24)
     if dimension==0 {return multi_encode_streams_parallel_into(mut e,pcm16,pcmf,pcm24,length,samples,false,mut out)}
     if e.mixed.len()<samples*channels {e.mixed=Vec.filled(samples*channels,0f32)}
     if channels<64 {
@@ -773,16 +775,7 @@ priv fn multi_encode_mixed(mut e: OpusMultiEncoder, pcm16: [i16], pcmf: [f32], p
     .Some(out)
 }
 
-@overflow(wrap)
-priv fn multi_encode_mixed_into(mut e:OpusMultiEncoder,pcm16:[i16],pcmf:[f32],pcm24:[i32],length:u64,projection:[i16],dimension:u64,projection24:[f64],ready:bool,mut out:Vec<u8>)->Option<u64> {
-    out.clear()
-    if length == 0 || length % e.channels != 0 { return .None }
-    let coded = e.encoders[0].channels
-    let samples = enc_frame_size(e.encoders[0], length / e.channels * coded, OPUS_MAX_PACKET)?
-    let floats = if pcmf.len() != 0 { samples * e.channels } else { 0 }
-    for i in 0..floats {
-        if !pcmf[i].is_finite() { return .None }
-    }
+priv fn multi_prepare_surround(mut e:OpusMultiEncoder,samples:u64,pcm16:[i16],pcmf:[f32],pcm24:[i32]) {
     if e.family == 1 && e.channels > 2&&e.application!=.SilkOnly {
         surround_analysis_mode(mut e.surround,e.encoders[0].celt96,e.channels,e.rate,samples,pcm16,pcmf,pcm24)
         for stream in 0..e.streams {
@@ -795,6 +788,19 @@ priv fn multi_encode_mixed_into(mut e:OpusMultiEncoder,pcm16:[i16],pcmf:[f32],pc
             }
         }
     }
+}
+
+@overflow(wrap)
+priv fn multi_encode_mixed_into(mut e:OpusMultiEncoder,pcm16:[i16],pcmf:[f32],pcm24:[i32],length:u64,projection:[i16],dimension:u64,projection24:[f64],ready:bool,mut out:Vec<u8>)->Option<u64> {
+    out.clear()
+    if length == 0 || length % e.channels != 0 { return .None }
+    let coded = e.encoders[0].channels
+    let samples = enc_frame_size(e.encoders[0], length / e.channels * coded, OPUS_MAX_PACKET)?
+    let floats = if pcmf.len() != 0 { samples * e.channels } else { 0 }
+    for i in 0..floats {
+        if !pcmf[i].is_finite() { return .None }
+    }
+    multi_prepare_surround(mut e,samples,pcm16,pcmf,pcm24)
     let total_rate = multi_alloc_rates(mut e, samples)
     let cbr = !e.encoders[0].config.vbr
     let cap=if e.qext() {22956u64} else {7656u64}

@@ -750,14 +750,16 @@ priv fn fixed_multi_encode_parallel_into(mut e:OpusFixedMultiEncoder,pcm:[i16],r
     out.clear()
     let channels=e.channels
     let width=std.tasks.Tasks.width()
-    if width<=1||e.streams<8||e.family==1 {return fixed_multi_encode_mixed_into(mut e,pcm,res,fp,projection,dimension,false,mut out)}
+    let surround=e.family==1
+    if width<=1||e.streams<if surround {3u64} else {8u64} {return fixed_multi_encode_mixed_into(mut e,pcm,res,fp,projection,dimension,false,mut out)}
     let length=if !fp.is_empty() {fp.len()} else if res.is_empty() {pcm.len()} else {res.len()}
     if length==0||length%channels!=0 {return .None}
     let coded=e.encoders[0].state.channels
     let samples=fixed_enc_frame_size(e.encoders[0],length/channels*coded,OPUS_MAX_PACKET)?
-    let minimum=if samples>=e.rate/50 {8u64} else if samples>=e.rate/100 {16u64} else {32u64}
+    let minimum=if surround {if samples>=e.rate/25 {3u64} else {8u64}} else if samples>=e.rate/50 {8u64} else if samples>=e.rate/100 {16u64} else {32u64}
     if samples<64||e.streams<minimum {return fixed_multi_encode_mixed_into(mut e,pcm,res,fp,projection,dimension,false,mut out)}
     for i in 0..std.num.min(fp.len(),samples*channels) {if !fp[i].is_finite() {return .None}}
+    fixed_multi_prepare_surround(mut e,samples,pcm,res,fp)
     if dimension==0 {return fixed_multi_encode_streams_parallel_into(mut e,pcm,res,fp,length,samples,false,mut out)}
     if e.mixed.len()<samples*channels {e.mixed=Vec.filled(samples*channels,0i32)}
     if channels<64 {
@@ -996,16 +998,7 @@ priv fn fixed_multi_encode_mixed(mut e:OpusFixedMultiEncoder,pcm:[i16],res:[i32]
     .Some(out)
 }
 
-@overflow(wrap)
-priv fn fixed_multi_encode_mixed_into(mut e:OpusFixedMultiEncoder,pcm:[i16],res:[i32],fp:[f32],projection:[i16],dimension:u64,ready:bool,mut out:Vec<u8>)->Option<u64> {
-    out.clear()
-
-
-    let length=if !fp.is_empty() {fp.len()} else if res.is_empty() {pcm.len()} else {res.len()}
-    if length == 0 || length % e.channels != 0 { return .None }
-    let coded = e.encoders[0].state.channels
-    let samples = fixed_enc_frame_size(e.encoders[0], length / e.channels * coded, OPUS_MAX_PACKET)?
-    for i in 0..std.num.min(fp.len(),samples*e.channels) {if !fp[i].is_finite() {return .None}}
+priv fn fixed_multi_prepare_surround(mut e:OpusFixedMultiEncoder,samples:u64,pcm:[i16],res:[i32],fp:[f32]) {
     if e.family==1&&e.channels>2&&e.application!=.SilkOnly {
         if !fp.is_empty() {
             if e.res24 {
@@ -1037,6 +1030,19 @@ priv fn fixed_multi_encode_mixed_into(mut e:OpusFixedMultiEncoder,pcm:[i16],res:
             }
         }
     }
+}
+
+@overflow(wrap)
+priv fn fixed_multi_encode_mixed_into(mut e:OpusFixedMultiEncoder,pcm:[i16],res:[i32],fp:[f32],projection:[i16],dimension:u64,ready:bool,mut out:Vec<u8>)->Option<u64> {
+    out.clear()
+
+
+    let length=if !fp.is_empty() {fp.len()} else if res.is_empty() {pcm.len()} else {res.len()}
+    if length == 0 || length % e.channels != 0 { return .None }
+    let coded = e.encoders[0].state.channels
+    let samples = fixed_enc_frame_size(e.encoders[0], length / e.channels * coded, OPUS_MAX_PACKET)?
+    for i in 0..std.num.min(fp.len(),samples*e.channels) {if !fp[i].is_finite() {return .None}}
+    fixed_multi_prepare_surround(mut e,samples,pcm,res,fp)
     let total_rate = fixed_multi_alloc_rates(mut e, samples)
     let cbr = !e.encoders[0].state.config.vbr
     let cap=if e.qext() {22956u64} else {7656u64}

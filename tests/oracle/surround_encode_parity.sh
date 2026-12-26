@@ -16,12 +16,24 @@ cp -R "$root/src" "$tmp/blood/"
 cp "$test_dir/surround_encode_parity.blood.in" "$tmp/blood/main.blood"
 (cd "$tmp/blood"; blood build --release opus.main -o "$tmp/port")
 "$tmp/oracle" > "$tmp/expected"
-"$tmp/port" > "$tmp/actual"
+BLOOD_THREADS="${BLOOD_THREADS:-4}" "$tmp/port" > "$tmp/actual"
 diff -u "$tmp/expected" "$tmp/actual"
 test "$(wc -l < "$tmp/actual")" = 1344
 echo "1344 surround packets match native exactly"
 "$tmp/oracle" low > "$tmp/expected"
-"$tmp/port" low > "$tmp/actual"
+BLOOD_THREADS="${BLOOD_THREADS:-4}" "$tmp/port" low > "$tmp/actual"
 diff -u "$tmp/expected" "$tmp/actual"
 test "$(wc -l < "$tmp/actual")" = 1440
 echo "1440 low bitrate surround packets match native exactly"
+for mode in fixed16 fixed24; do
+    sed 's/OpusMultiEncoder/OpusFixedMultiEncoder/g' "$test_dir/surround_encode_parity.blood.in" > "$tmp/blood/main.blood"
+    if [ "$mode" = fixed24 ]; then
+        sed -i 's/OpusFixedMultiEncoder.new_surround(/OpusFixedMultiEncoder.new_surround_res24(/;s/OpusFixedMultiEncoder.new(/OpusFixedMultiEncoder.new_res24(/' "$tmp/blood/main.blood"
+    fi
+    (cd "$tmp/blood"; blood build --release opus.main -o "$tmp/port")
+    BLOOD_THREADS="${BLOOD_THREADS:-4}" "$tmp/port" > "$tmp/actual"
+    test "$(wc -l < "$tmp/actual")" = 1344
+    BLOOD_THREADS="${BLOOD_THREADS:-4}" "$tmp/port" low > "$tmp/actual"
+    test "$(wc -l < "$tmp/actual")" = 1440
+    echo "$mode: 2784 ordered/parallel packets match exactly"
+done

@@ -34,6 +34,7 @@ priv fn run(low:bool)->u8 needs {std.sys.Stdio,std.tasks.Tasks} fails {std.sys.I
                             }
                             let packet=match e.encode_float(pcm) {.Some(v)=>v,_=>return 3}
                             let parallel=match p.encode_float_parallel(pcm) {.Some(v)=>v,_=>return 4}
+                            if ch>=6&&ch<=8&&units>=16&&vbr&&std.tasks.Tasks.width()>1&&p.parallel.is_empty() {return 6}
                             if packet.len()!=parallel.len()||e.final_range()!=p.final_range() {return 5}
                             for i in 0..packet.len() {if packet[i]!=parallel[i] {return 5}}
                             let range=e.final_range()
