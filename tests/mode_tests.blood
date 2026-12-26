@@ -3893,3 +3893,23 @@ test "stereo wide deemphasis matches scalar states" {
         for i in 0..n {assert a[i].to_bits()==c[i].to_bits()&&b[i].to_bits()==d[i].to_bits()}
     }
 }
+
+test "mono synthesis stereo reuse preserves unequal and equal overlap" {
+    let m=match celt_mode_new_qext(96000,1920) {.Some(v)=>v,_=>{assert false;return}}
+    let v=celt_mode_view(m,CELT_STATIC_MODE_TABLES)
+    let x=[0f32;1920]
+    let seed=193831u32
+    for i in 0..1920 {seed=celt_rand(seed);x[i]=seed.to_i16().to_f32()/32768.0}
+    let log=[0f32;25];let dummy=[0f32;1]
+    let k=CeltSynthesisScratch {}
+    for lm in [0u64,1,2,3] {for trans in [false,true] {for same in [false,true] {
+        let n=v.short<<lm
+        let tail=v.overlap/2
+        let a=[0f32;2160];let b=[0f32;2160];let ar=[0f32;2160];let br=[0f32;2160]
+        for i in 0..tail {seed=celt_rand(seed);a[i]=seed.to_i16().to_f32();b[i]=if same {a[i]} else {a[i]+1.0};ar[i]=a[i];br[i]=b[i]}
+        assert celt_synthesis_mode(v,mut k,x[..n],log,0,v.effective,1,2,trans,lm,1,false,mut a,mut b)
+        assert celt_synthesis_mode(v,mut k,x[..n],log,0,v.effective,1,1,trans,lm,1,false,mut ar,mut dummy)
+        assert celt_synthesis_mode(v,mut k,x[..n],log,0,v.effective,1,1,trans,lm,1,false,mut br,mut dummy)
+        for i in 0..n+tail {assert a[i].to_bits()==ar[i].to_bits()&&b[i].to_bits()==br[i].to_bits()}
+    }}}
+}

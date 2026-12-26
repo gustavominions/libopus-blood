@@ -305,10 +305,25 @@ priv fn celt_synthesis_mode_ext(mode:CeltModeView,mut k:CeltSynthesisScratch,x:[
         opus_zero(mut k.freq[n/downsample..n])
         if coded==2 { opus_zero(mut k.freq2[n/downsample..n]) }
     }
-    let blocks:u64=if transient { 1u64<<lm } else { 1 }
+    let duplicate=coded==1&&channels==2
+    if duplicate {
+        for i in 0..mode.overlap/2 {
+            if out0[i].to_bits()!=out1[i].to_bits() {duplicate=false;break}
+        }
+    }
+    if !transient||lm==0 {
+        if !celt_transform_backward(mode,mut k.transform,k.freq[..n],lm,mut out0) {return false}
+        if duplicate {opus_copy(mut out1[..n+mode.overlap/2],out0[..n+mode.overlap/2])}
+        else if channels==2 {
+            let freq=if coded==1 {k.freq[..n]} else {k.freq2[..n]}
+            if !celt_transform_backward(mode,mut k.transform,freq,lm,mut out1) {return false}
+        }
+        return true
+    }
+    let blocks:u64=1u64<<lm
     let half=n/blocks
-    let sub_lm:u64=if transient { 0 } else { lm }
-    for c in 0..channels {
+    let sub_lm:u64=0
+    for c in 0..if duplicate {1u64} else {channels} {
         for b in 0..blocks {
             for i in 0..half { k.block[i]=if c==0 || coded==1 { k.freq[b+i*blocks] } else { k.freq2[b+i*blocks] } }
             let at=b*half
@@ -320,6 +335,7 @@ priv fn celt_synthesis_mode_ext(mode:CeltModeView,mut k:CeltSynthesisScratch,x:[
             }
         }
     }
+    if duplicate {opus_copy(mut out1[..n+mode.overlap/2],out0[..n+mode.overlap/2])}
     true
 }
 
