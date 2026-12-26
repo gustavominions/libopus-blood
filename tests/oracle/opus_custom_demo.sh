@@ -13,11 +13,12 @@ cp -R "$root/src" "$tmp/blood/"
 mkdir "$tmp/blood/tools"
 cp "$root/tools/opus_custom_demo.blood" "$tmp/blood/tools/"
 (cd "$tmp/blood"; blood build --release opus.tools.custom.main -o "$tmp/port")
-for variant in float fixed float-qext fixed-qext; do
+for variant in float fixed float-qext fixed-qext fixed16 fixed16-qext; do
     mkdir "$tmp/$variant"
     git -C "$opus" archive HEAD | tar -x -C "$tmp/$variant"
     defs='ENABLE_RES24 ENABLE_OPUS_CUSTOM_API CUSTOM_MODES'
     flags='-DENABLE_RES24'
+    case "$variant" in fixed16*) defs='ENABLE_OPUS_CUSTOM_API CUSTOM_MODES'; flags='';; esac
     fixed=0
     case "$variant" in fixed*) fixed=1; flags="$flags -DFIXED_POINT";; esac
     case "$variant" in *-qext) defs="$defs ENABLE_QEXT"; flags="$flags -DENABLE_QEXT";; esac
@@ -45,10 +46,10 @@ def run(bin,args,src,dst):
 for rate,frame,qext in [(8000,80,False),(12000,120,False),(16000,160,False),(24000,240,False),
                         (48000,120,False),(48000,480,False),(48000,960,False),(48000,360,True),
                         (96000,240,True),(96000,960,True),(96000,1920,True)]:
-    for fixed in [False,True]:
-        native=p/('oracle-'+('fixed' if fixed else 'float')+('-qext' if qext else ''))
+    for fixed in ["float","fixed","fixed16"]:
+        native=p/('oracle-'+fixed+('-qext' if qext else ''))
         port=p/'port'
-        portflags=['-fixed'] if fixed else []
+        portflags=(['-fixed'] if fixed!='float' else [])+(['-res16'] if fixed=='fixed16' else [])
         flags=['-qext'] if qext else []
         for channels in [1,2]:
             for fmt in [2,3,4]:
@@ -103,9 +104,9 @@ for qext,cases in [(False,[(48000,n) for n in [120,240,480,960]]),
                         else: data+=int(v*256+r.randrange(128)).to_bytes(3,'little',signed=True)
                 src=p/'source.raw'
                 src.write_bytes(data)
-                for fixed in [False,True]:
-                    native=p/('oracle-'+('fixed' if fixed else 'float')+('-qext' if qext else ''))
-                    portflags=['-fixed'] if fixed else []
+                for fixed in ["float","fixed","fixed16"]:
+                    native=p/('oracle-'+fixed+('-qext' if qext else ''))
+                    portflags=(['-fixed'] if fixed!='float' else [])+(['-res16'] if fixed=='fixed16' else [])
                     common=[str(rate),str(channels),str(frame)]
                     options=['-'+str(fmt*8)]+(['-qext'] if qext else [])
                     for cap in sorted(set([max(12,frame*channels//16),max(20,frame*channels//8),max(32,frame*channels//4)])):

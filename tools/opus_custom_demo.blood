@@ -6,6 +6,7 @@ priv struct Options {
     encode_only:bool=false
     decode_only:bool=false
     fixed:bool=false
+    res16:bool=false
     qext:bool=false
     rate:u64
     channels:u64
@@ -50,6 +51,7 @@ priv fn options(args:[str])->Option<Options> {
         else if flag=="-f32" {o.bytes=4}
         else if flag=="-qext" {o.qext=true}
         else if flag=="-fixed" {o.fixed=true}
+        else if flag=="-res16" {o.res16=true}
         else if flag=="-complexity"&&!decode_only&&i<end {
             let n=number(args[i])?
             if n>10 {return .None}
@@ -62,6 +64,7 @@ priv fn options(args:[str])->Option<Options> {
             i+=1
         } else {return .None}
     }
+    if o.res16&&!o.fixed {return .None}
     .Some(o)
 }
 
@@ -165,6 +168,7 @@ priv fn run(o:Options,source:str,destination:str)->u8 needs {std.sys.Fs} fails {
     let samples=o.frame*o.channels
     let pcm=[0i32;3840]
     let decoded=[0i32;3840]
+    let pcm16=[0i16;3840]
     let packet=[0u8;3825]
     let b=std.bytes.Bytes.with_capacity(samples*4)
     let rng=opus.LossRng.new()
@@ -182,7 +186,15 @@ priv fn run(o:Options,source:str,destination:str)->u8 needs {std.sys.Fs} fails {
         } else {
             if !read_chunk(input,mut b,samples*o.bytes)? {return 0}
             if !read_pcm(b.view_of(),o.bytes,mut pcm[..samples]) {return 1}
-            let n=if o.fixed {fenc[0].encode24(pcm[..samples],mut packet[..o.payload])} else {enc[0].encode24(pcm[..samples],mut packet[..o.payload])}
+            let n=if o.fixed {
+                if o.res16 {
+                    for i in 0..samples {
+                        if pcm[i]< -16777216||pcm[i]>16777216 {return 1}
+                        pcm16[i]=std.num.max(-32768,std.num.min(32767,(pcm[i]+128)>>8)).to_i16()
+                    }
+                    fenc[0].encode(pcm16[..samples],mut packet[..o.payload])
+                } else {fenc[0].encode24(pcm[..samples],mut packet[..o.payload])}
+            } else {enc[0].encode24(pcm[..samples],mut packet[..o.payload])}
             len=match n {.Some(x)=>x,_=>return 1}
             range=if o.fixed {fenc[0].final_range()} else {enc[0].final_range()}
         }
@@ -193,7 +205,13 @@ priv fn run(o:Options,source:str,destination:str)->u8 needs {std.sys.Fs} fails {
         } else {
             let lost=o.loss!=0.0&&(rng.next().to_f32()/2147483647.0).to_f64()<0.01*o.loss.to_f64()
             let data=packet[..if lost {0} else {len}]
-            let n=if o.fixed {fdec[0].decode24(data,mut decoded[..samples])} else {dec[0].decode24(data,mut decoded[..samples])}
+            let n=if o.fixed {
+                if o.res16 {
+                    let got=fdec[0].decode(data,mut pcm16[..samples])
+                    if got is .Some(n) {for i in 0..n*o.channels {decoded[i]=pcm16[i].to_i32()*256}}
+                    got
+                } else {fdec[0].decode24(data,mut decoded[..samples])}
+            } else {dec[0].decode24(data,mut decoded[..samples])}
             let used=match n {.Some(x)=>x,_=>return 1}
             let got=if o.fixed {fdec[0].final_range()} else {dec[0].final_range()}
             if range!=0&&!lost&&got!=range {return 1}
@@ -206,7 +224,7 @@ priv fn run(o:Options,source:str,destination:str)->u8 needs {std.sys.Fs} fails {
 }
 
 priv fn usage()->u8 needs {std.sys.Stdio} fails {std.sys.IoError} {
-    std.sys.Stdio.write_err_bytes(std.bytes.of_str("usage: opus_custom_demo [-e | -d] rate channels frame [bytes per packet] [options] input output\noptions: -16 -24 -f32 -complexity 0..10 -loss 0..100 -qext -fixed\n"))?
+    std.sys.Stdio.write_err_bytes(std.bytes.of_str("usage: opus_custom_demo [-e | -d] rate channels frame [bytes per packet] [options] input output\noptions: -16 -24 -f32 -complexity 0..10 -loss 0..100 -qext -fixed -res16\n"))?
     1
 }
 
