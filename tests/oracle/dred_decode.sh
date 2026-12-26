@@ -25,6 +25,26 @@ cp "$test_dir/dred_decode.blood.in" "$tmp/blood/main.blood"
 cd "$tmp/blood"
 "$tmp/native" > records.bin
 blood run --release opus.main
+if [ "${WASM:-0}" = 1 ]; then
+    weights=$(wc -c < weights_blob_dred_decode.bin)
+    cat weights_blob_dred_decode.bin records.bin > "$tmp/input.bin"
+    cap=$(($(wc -c < "$tmp/input.bin")+1))
+    sed -i "s/std.sys.Stdio,std.sys.Fs/std.sys.Stdio/;s@let data=std.sys.Fs.read(\"weights_blob_dred_decode.bin\")?@let input=std.sys.Stdio.read_all_bytes($cap)?\\n    let data=input.view_of()[..$weights]@;s@let records=std.sys.Fs.read(\"records.bin\")?@let records=input.view_of()[$weights..]@" main.blood
+    cat > "$tmp/run.mjs" <<'JS'
+import fs from "node:fs";
+import { WASI } from "node:wasi";
+const wasi = new WASI({version:"preview1",args:["opus"],returnOnExit:true});
+const module = await WebAssembly.compile(fs.readFileSync(process.argv[2]));
+const instance = await WebAssembly.instantiate(module,wasi.getImportObject());
+process.exitCode=wasi.start(instance);
+JS
+    blood build opus.main --release -o "$tmp/dred-native"
+    blood build opus.main --release --target wasm32-wasip1 -o "$tmp/dred.wasm"
+    "$tmp/dred-native" < "$tmp/input.bin" > "$tmp/expected"
+    node --no-warnings "$tmp/run.mjs" "$tmp/dred.wasm" < "$tmp/input.bin" > "$tmp/actual"
+    diff -u "$tmp/expected" "$tmp/actual"
+    printf 'dred native/wasm recovery matches exactly\n'
+fi
 cp "$test_dir/celt_neural.blood.in" main.blood
 blood run --release opus.main > "$tmp/values"
 "$tmp/resample" weights_blob_dred_decode.bin < "$tmp/values"

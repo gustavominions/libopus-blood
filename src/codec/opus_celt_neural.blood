@@ -114,6 +114,10 @@ pub struct DredFeatures {
     features:Vec<f32>
 }
 
+pub fn DredFeatures.new()->DredFeatures {
+    DredFeatures {offset:0,count:0,features:Vec.with_capacity<f32>(2080)}
+}
+
 pub fn DredLatentPacket.parse(packet:[u8],max_samples:u64,rate:u64)->Option<DredLatentPacket> {
     if rate==0||rate>96000||max_samples>rate*10 {return .None}
     DredLatentPacket.from_packet(packet,(100*max_samples+rate-1)/rate)
@@ -136,6 +140,22 @@ pub fn DredNeuralDecoder.process(m:DredNeuralDecoder,p:DredLatentPacket)->Option
     .Some(DredFeatures {offset:p.offset,count:n,features:f})
 }
 
+pub fn DredNeuralDecoder.process_into(m:DredNeuralDecoder,p:DredLatentPacket,mut out:DredFeatures)->bool {
+    if p.count>26||p.offset < -8191||p.offset>64 {return false}
+    let len=80*p.count
+    if out.features.len()>len {out.features.truncate(len)}
+    while out.features.len()<len {out.features.push(0.0)}
+    let n=match m.features(p,mut out.features) {.Some(v)=>v,_=>return false}
+    out.offset=p.offset
+    out.count=n
+    true
+}
+
+pub fn DredNeuralDecoder.parse_into(m:DredNeuralDecoder,packet:[u8],max_samples:u64,rate:u64,mut out:DredFeatures)->bool {
+    let p=match DredLatentPacket.parse(packet,max_samples,rate) {.Some(v)=>v,_=>return false}
+    m.process_into(p,mut out)
+}
+
 pub fn DredNeuralDecoder.parse(m:DredNeuralDecoder,packet:[u8],max_samples:u64,rate:u64) -> Option<DredFeatures> {
     m.process(DredLatentPacket.parse(packet,max_samples,rate)?)
 }
@@ -149,28 +169,33 @@ pub fn DredFeatures.end(f:DredFeatures,rate:u64) -> u64 {
     fix_max(0,-f.offset*rate.to_i32()/400).to_u64()
 }
 
-priv fn opus_dred_queue(mut d:OpusDecoder,f:DredFeatures,offset:i32,samples:u64) -> bool {
-    if f.count>104||f.features.len()!=20*f.count||f.offset < -8191||f.offset>64 {return false}
-    if !d.celt.neural.is_empty() {
-        let v=d.celt.neural[0].clone()
-        v.state.fec_clear()
-        let init:i32=if v.state.blend {0} else {2}
-        let f10=(d.rate/100).to_i32()
-        let needed=init+fix_max(1,samples.to_i32()/f10)
-        let pos=((offset+(f.offset*f10)/4).to_f32()/f10.to_f32()).floor().to_i32()
-        for i in 0..needed.to_u64() {
-            let j=init-i.to_i32()-2+pos
-            if j>=0 {
-                if j.to_u64()<f.count {
-                    let at=j.to_u64()*20
-                    if !v.state.fec_add(.Some(f.features[at..at+20])) {return false}
-                } else if !v.state.fec_add(.None) {return false}
-            }
+priv fn opus_dred_queue(mut d:OpusDecoder,f:DredFeatures,offset:i32,samples:u64)->bool {
+    if f.count>104||f.features.len()!=20*f.count||f.offset < -8191||f.offset>64||d.celt.neural.is_empty() {return false}
+    let init:i32=if d.celt.neural[0].state.blend {0} else {2}
+    let f10=(d.rate/100).to_i32()
+    let needed=init+fix_max(1,samples.to_i32()/f10)
+    if needed>104 {return false}
+    let pos=((offset+(f.offset*f10)/4).to_f32()/f10.to_f32()).floor().to_i32()
+    for i in 0..needed.to_u64() {
+        let j=init-i.to_i32()-2+pos
+        if j>=0&&j.to_u64()<f.count {
+            let at=j.to_u64()*20
+            for v in f.features[at..at+20] {if !v.is_finite() {return false}}
         }
-        d.celt.neural[0]=v
-        return true
     }
-    false
+    d.celt.neural[0].state.fec_clear()
+    for i in 0..needed.to_u64() {
+        let j=init-i.to_i32()-2+pos
+        if j>=0 {
+            if j.to_u64()<f.count {
+                let at=j.to_u64()*20
+                let fill=d.celt.neural[0].state.fill_pos
+                for k in 0..20u64 {d.celt.neural[0].state.fec[20*fill+k]=f.features[at+k]}
+                d.celt.neural[0].state.fill_pos+=1
+            } else {d.celt.neural[0].state.skip+=1}
+        }
+    }
+    true
 }
 
 priv fn opus_run_dred(mut d:OpusDecoder,mut k:OpusScratch,f:DredFeatures,offset:i32,n:u64) -> bool {

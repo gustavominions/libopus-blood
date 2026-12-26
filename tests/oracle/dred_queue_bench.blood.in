@@ -1,0 +1,21 @@
+namespace opus
+
+@overflow(wrap)
+pub fn main()->u8 needs {std.sys.Stdio} fails {std.sys.IoError} {
+    let d=OpusDecoder.new(1)
+    d.celt.neural.push(CeltNeuralPlc {})
+    let f=DredFeatures {offset:-8,count:104,features:Vec.filled(2080,0.0f32)}
+    for i in 0..2080u64 {f.features[i]=((i*37%997).to_i32()-498).to_f32()/512.0}
+    let hash=14695981039346656037u64
+    for i in 0..1048576u64 {
+        let offset=(i%120*480).to_i32()
+        let frame=480*(1+i%12)
+        d.celt.neural[0].state.blend=i%2==0
+        if !opus_dred_queue(mut d,f,offset,frame) {return 1}
+        hash=(hash^d.celt.neural[0].state.fill_pos)*1099511628211
+        hash=(hash^d.celt.neural[0].state.skip)*1099511628211
+        hash=(hash^d.celt.neural[0].state.fec[0].to_bits().to_u64())*1099511628211
+    }
+    std.sys.Stdio.write_out(std.bytes.of_str("$hash\n"))?
+    0
+}

@@ -16,6 +16,7 @@ pub fn main() -> u8 needs {std.sys.Stdio,std.sys.Fs} fails {std.sys.IoError} {
     let energy=[0.0f64;3]
     let used:u64=0
     let frame:u64=0
+    let reusable=DredFeatures.new()
     let worst_trial=[0u64;3]
     let worst_frame=[0u64;3]
     let worst_sample=[0u64;3]
@@ -45,11 +46,14 @@ pub fn main() -> u8 needs {std.sys.Stdio,std.sys.Fs} fails {std.sys.IoError} {
             let f=match dm.parse(p,rate*104/100,rate) {.Some(v)=>v,_=>return 6}
             let latent=match DredLatentPacket.parse(p,rate*104/100,rate) {.Some(v)=>v,_=>return 6}
             let deferred=match dm.process(latent) {.Some(v)=>v,_=>return 6}
+            let before=std.perf.heap_allocs()
+            if !dm.parse_into(p,rate*104/100,rate,mut reusable) {return 14}
+            if std.perf.heap_allocs()!=before||reusable.count!=f.count||reusable.offset!=f.offset||reusable.features!=f.features {return 15}
             if latent.start(rate)!=f.start(rate)||latent.end(rate)!=f.end(rate)||deferred.count!=f.count||deferred.offset!=f.offset||deferred.features!=f.features {return 13}
             let h:u64=14695981039346656037
             for v in f.features {h=(h^v.to_bits().to_u64())*1099511628211}
             if h!=fh {std.sys.Stdio.write_out(std.bytes.of_str("feature mismatch $trial $h $fh\n"))?;return 12}
-            if d.decode_dred(mut k,f,offset,n,mut pcm)!=.Some(n) {return 7}
+            if d.decode_dred(mut k,reusable,offset,n,mut pcm)!=.Some(n) {return 7}
             if !d.celt.neural.is_empty()&&d.celt.neural[0].last {used+=1}
         } else if op==1 {
             if d.conceal(mut k,n,mut pcm)!=n {return 8}
