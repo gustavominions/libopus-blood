@@ -304,7 +304,7 @@ test "parallel stream commit stops at first decoder error" {
     }
     groups.push(move first)
     groups.push(move second)
-    assert !multi_commit_groups(mut d,move groups,120)
+    assert !multi_commit_groups(mut d,mut groups[..],120)
     assert d.decoders[0].last_duration==120&&d.decoders[1].last_duration==240
     assert d.decoders[2].last_duration==0&&d.decoders[3].last_duration==0
     for i in 0..120u64 {assert d.pcm[i]==0.25}
@@ -324,6 +324,7 @@ test "parallel multistream decoding preserves output and recovery state" {
     let f=Vec.filled(ch*960,0f32)
     let g=Vec.filled(ch*960,0f32)
     let seed:u32=0x25baf892
+    assert b.parallel.is_empty()
     provide {std.tasks.PoolTasks} {
         for n in [120u64,960,240,480] {
             for i in 0..ch*n {seed=celt_rand(seed);input[i]=seed.to_i16()>>4}
@@ -353,6 +354,10 @@ test "parallel multistream decoding preserves output and recovery state" {
                 let y=b.decode_float_parallel(packet,mut g)
                 assert x==.Some(n)&&x==y&&a.final_range()==b.final_range()
                 for i in 0..n*ch {assert f[i].to_bits()==g[i].to_bits()}
+                if std.tasks.Tasks.width()>1 {
+                    assert !b.parallel.is_empty()
+                    for group in b.parallel {assert group.decoders.is_empty()&&group.pcm.len()>0}
+                }
             }
         }
     }

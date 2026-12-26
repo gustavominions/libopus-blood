@@ -29,6 +29,7 @@ pub struct OpusMultiDecoder {
     pcm:Vec<f32>=Vec.new<f32>()
     pcm_stride:u64=0
     packets:Vec<OpusPacket>=Vec.new<OpusPacket>()
+    parallel:Vec<ParallelDecodeGroup>=Vec.new<ParallelDecodeGroup>()
 }
 
 pub struct OpusMultiLayout {
@@ -734,6 +735,12 @@ priv struct ParallelDecodeGroup {
     pcm:Vec<f32>=Vec.new<f32>()
     successful:u64=0
     failed:bool=false
+    scratch:OpusScratch=OpusScratch.new()
+}
+
+priv fn parallel_group_store(mut group:ParallelDecodeGroup,ch:u64,samples:u64,coupled:bool) {
+    opus_copy(mut group.pcm[ch*samples..(ch+1)*samples],group.scratch.pcm0[..samples])
+    if coupled {opus_copy(mut group.pcm[(ch+1)*samples..(ch+2)*samples],group.scratch.pcm1[..samples])}
 }
 
 @inline(always)
@@ -762,56 +769,65 @@ priv fn opus_multi_run_parallel(mut d:OpusMultiDecoder,packet:[u8],capacity:u64,
     if at!=packet.len()||samples>capacity {return .None}
     multi_pcm_prepare(mut d,samples)
     let chunk=(d.streams+width-1)/width
-    let groups=Vec.with_capacity<ParallelDecodeGroup>(width)
-    let start=0u64
-    while start<d.streams {
-        let end=std.num.min(start+chunk,d.streams)
-        groups.push(ParallelDecodeGroup {start,end})
-        start=end
+    let count=(d.streams+chunk-1)/chunk
+    let groups=std.mem.take(mut d.parallel)
+    if groups.cap()<count {groups=Vec.with_capacity<ParallelDecodeGroup>(count)}
+    while groups.len()<count {groups.push(ParallelDecodeGroup {start:0,end:0})}
+    for g in 0..count {
+        groups[g].start=g*chunk
+        groups[g].end=std.num.min((g+1)*chunk,d.streams)
     }
     let decoders:[OpusDecoder]=d.decoders[..]
     let parsed:[OpusPacket]=d.packets[..]
     let coupled=d.coupled
-    std.tasks.par_for_chunks_mut(mut groups[..],1,|_,mut items| {
-        let k=OpusScratch.new()
+    std.tasks.par_for_chunks_mut(mut groups[..count],1,|_,mut items| {
         for g in 0..items.len() {
             let start=items[g].start
             let end=items[g].end
             let first=multi_channel(start,coupled)
             let count=multi_channel(end,coupled)-first
-            items[g].decoders=Vec.with_capacity<OpusDecoder>(end-start)
-            items[g].pcm=Vec.filled(count*samples,0f32)
+            items[g].successful=0
+            items[g].failed=false
+            items[g].decoders.clear()
+            if items[g].decoders.cap()<end-start {items[g].decoders=Vec.with_capacity<OpusDecoder>(end-start)}
+            if items[g].pcm.len()<count*samples {items[g].pcm=Vec.filled(count*samples,0f32)}
             for stream in start..end {
                 let dec=decoders[stream].clone()
-                let ok=opus_run_packet(mut dec,mut k,packet[offsets[stream]..offsets[stream+1]],parsed[stream],clip)
+                let ok=opus_run_packet(mut dec,mut items[g].scratch,packet[offsets[stream]..offsets[stream+1]],parsed[stream],clip)
                 items[g].decoders.push(move dec)
                 if !ok {items[g].failed=true;break}
                 let ch=multi_channel(stream,coupled)-first
-                opus_copy(mut items[g].pcm[ch*samples..(ch+1)*samples],k.pcm0[..samples])
-                if stream<coupled {opus_copy(mut items[g].pcm[(ch+1)*samples..(ch+2)*samples],k.pcm1[..samples])}
+                parallel_group_store(mut items[g],ch,samples,stream<coupled)
                 items[g].successful=multi_channel(stream+1,coupled)-first
             }
         }
     })
-    if !multi_commit_groups(mut d,move groups,samples) {return .None}
+    let good=multi_commit_groups(mut d,mut groups[..count],samples)
+    d.parallel=groups
+    if !good {return .None}
     .Some(samples)
 }
 
 @overflow(wrap)
-priv fn multi_commit_groups(mut d:OpusMultiDecoder,move groups:Vec<ParallelDecodeGroup>,samples:u64)->bool {
+priv fn multi_commit_groups(mut d:OpusMultiDecoder,mut groups:[ParallelDecodeGroup],samples:u64)->bool {
     let coupled=d.coupled
-    for group in move groups {
-        let stream=group.start
-        let first=multi_channel(stream,coupled)*samples
-        let count=group.successful*samples
-        for dec in move group.decoders {
-            d.decoders[stream]=dec
-            stream+=1
-        }
-        opus_copy(mut d.pcm[first..first+count],group.pcm[..count])
-        if group.failed {return false}
+    let good=true
+    for g in 0..groups.len() {
+        if good {
+            let start=groups[g].start
+            let first=multi_channel(start,coupled)*samples
+            let count=groups[g].successful*samples
+            let stream=start+groups[g].decoders.len()
+            while stream>start {
+                stream-=1
+                let dec=try {groups[g].decoders.pop()?} catch { _ => return false }
+                d.decoders[stream]=dec
+            }
+            opus_copy(mut d.pcm[first..first+count],groups[g].pcm[..count])
+            good=!groups[g].failed
+        } else {groups[g].decoders.clear()}
     }
-    true
+    good
 }
 
 /// opt-in parallel streams with ordered state commit on error.
