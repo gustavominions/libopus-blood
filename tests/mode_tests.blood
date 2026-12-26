@@ -3815,3 +3815,46 @@ test "silk warped shape autocorrelation vector subframes preserve scalar precisi
         }
     }}}
 }
+
+test "silk fixed warped autocorrelation vector subframes preserve wide sums" {
+    let seed=0x89345f19u32
+    let x=[[0i16;240];4];let out=[[0i32;25];4];let sc=[0i32;4]
+    for win in [120u64,180,240] {for order in [12u64,14,16,20,24] {for t in 0..24u64 {
+        for j in 0..win {for k in 0..4u64 {seed=celt_rand(seed);x[k][j]=seed.to_i16()}}
+        let w=(t.to_i32()+1)*900
+        silk_fixed_warped_autocorrelation4(x,win,w,order,mut out,mut sc)
+        for k in 0..4u64 {
+            let ref=[0i32;25]
+            let q=silk_fixed_warped_autocorrelation(x[k][..win],w,mut ref[..order+1])
+            assert q==sc[k]
+            for i in 0..order+1 {assert out[k][i]==ref[i]}
+        }
+    }}}
+}
+
+test "silk vector wide accumulator wraps identically" {
+    let seed=0x137ade54u32
+    for t in 0..4096u64 {
+        let a=[0i32;4];let x=[0i32;4];let l=[0i32;4];let h=[0i32;4]
+        for k in 0..4u64 {
+            seed=celt_rand(seed);a[k]=seed.to_i32()
+            seed=celt_rand(seed);x[k]=seed.to_i16().to_i32()
+            seed=celt_rand(seed);l[k]=seed.to_i32()
+            seed=celt_rand(seed);h[k]=seed.to_i32()
+        }
+        let lo=std.simd.i32x4.from_array(l);let hi=std.simd.i32x4.from_array(h)
+        silk_warp_acc4(mut lo,mut hi,std.simd.i32x4.from_array(a),std.simd.i32x4.from_array(x))
+        let ll=std.simd.i32x4.to_array(lo);let hh=std.simd.i32x4.to_array(hi)
+        for k in 0..4u64 {
+            let before=(h[k].to_i64()<<32)|l[k].to_u32().to_i64()
+            let after=(hh[k].to_i64()<<32)|ll[k].to_u32().to_i64()
+            let expected=wide_acc_ref(before,a[k],x[k])
+            assert after.to_u64()==expected
+        }
+    }
+}
+
+@overflow(wrap)
+priv fn wide_acc_ref(before:i64,a:i32,x:i32)->u64 {
+    (before+((a.to_i64()*x.to_i64())>>3)).to_u64()
+}

@@ -52,6 +52,59 @@ priv fn silk_fixed_warped_autocorrelation(x:[i16],warping:i32,mut corr:[i32]) ->
     -10-sh
 }
 
+@inline(always)
+@overflow(wrap)
+priv fn silk_warp_mul4(a:simd<i32,4>,b:simd<i32,4>)->simd<i32,4> {
+    let shift=std.simd.i32x4.splat(16)
+    ((a>>shift)*b)+(((a&std.simd.i32x4.splat(65535))*b)>>shift)
+}
+
+@inline(always)
+@overflow(wrap)
+priv fn silk_warp_acc4(mut lo:simd<i32,4>,mut hi:simd<i32,4>,a:simd<i32,4>,sample:simd<i32,4>) {
+    let h=(a>>std.simd.i32x4.splat(16))*sample
+    let l=((a&std.simd.i32x4.splat(65535))*sample)>>std.simd.i32x4.splat(3)
+    let hlow=h<<std.simd.i32x4.splat(13)
+    let p=hlow+l
+    let sign=std.simd.i32x4.splat(-2147483647-1)
+    let one=std.simd.i32x4.splat(1);let zero=std.simd.i32x4.splat(0)
+    let ph=(h>>std.simd.i32x4.splat(19))+(l>>std.simd.i32x4.splat(31))+std.simd.i32x4.select((p^sign)<(hlow^sign),one,zero)
+    let next=lo+p
+    hi+=ph+std.simd.i32x4.select((next^sign)<(lo^sign),one,zero)
+    lo=next
+}
+
+@overflow(wrap)
+priv fn silk_fixed_warped_autocorrelation4(x:[[i16;240];4],win:u64,warping:i32,order:u64,mut corr:[[i32;25];4],mut scale:[i32;4]) {
+    let zero=std.simd.i32x4.splat(0);let w=std.simd.i32x4.splat(warping.to_i16().to_i32())
+    let state=[zero;25];let lo=[zero;25];let hi=[zero;25]
+    for n in 0..win {
+        let sample=std.simd.i32x4.from_array([x[0][n].to_i32(),x[1][n].to_i32(),x[2][n].to_i32(),x[3][n].to_i32()])
+        let a=sample<<std.simd.i32x4.splat(13)
+        for j in 0..order/2 {
+            let i=2*j
+            let b=state[i]+silk_warp_mul4(state[i+1]-a,w)
+            state[i]=a
+            silk_warp_acc4(mut lo[i],mut hi[i],a,sample)
+            a=state[i+1]+silk_warp_mul4(state[i+2]-b,w)
+            state[i+1]=b
+            silk_warp_acc4(mut lo[i+1],mut hi[i+1],b,sample)
+        }
+        state[order]=a
+        silk_warp_acc4(mut lo[order],mut hi[order],a,sample)
+    }
+    let ac=[[0i64;25];4]
+    for i in 0..order+1 {
+        let l=std.simd.i32x4.to_array(lo[i]);let h=std.simd.i32x4.to_array(hi[i])
+        for k in 0..4u64 {ac[k][i]=(h[k].to_i64()<<32)|l[k].to_u32().to_i64()}
+    }
+    for k in 0..4u64 {
+        let sh=fix_limit(ac[k][0].to_u64().leading_zeros().to_i32()-35,-22,20)
+        for i in 0..order+1 {corr[k][i]=(if sh>=0 {ac[k][i]<<sh.to_i64()} else {ac[k][i]>>(-sh).to_i64()}).to_i32()}
+        scale[k]=-10-sh
+    }
+}
+
 @overflow(wrap)
 priv fn silk_fixed_schur(ac:[i32],mut rc:[i16]) -> i32 {
     let p=rc.len()

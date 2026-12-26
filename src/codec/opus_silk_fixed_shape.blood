@@ -133,14 +133,28 @@ priv fn silk_fixed_shape(p:SilkFixedShapeConfig,x:[i16],pitch_res:[i16],lags:[i3
     let flat=p.fs*3
     let slope=(win-flat)/2
     let window=[0i16;240]
+    let all_ac=[[0i32;25];4];let scales=[0i32;4]
+    let parallel=warp>0&&p.parts==4
+    if parallel {
+        let windows=[[0i16;240];4]
+        for k in 0..4u64 {
+            let at=k*sub
+            silk_fixed_sine_window(mut windows[k][..slope],x[at..at+slope],false)
+            for j in 0..flat {windows[k][slope+j]=x[at+slope+j]}
+            silk_fixed_sine_window(mut windows[k][slope+flat..win],x[at+slope+flat..at+win],true)
+        }
+        silk_fixed_warped_autocorrelation4(windows,win,warp,p.order,mut all_ac,mut scales)
+    }
     for k in 0..p.parts {
-        let at=k*sub
-        silk_fixed_sine_window(mut window[..slope],x[at..at+slope],false)
-        for j in 0..flat {window[slope+j]=x[at+slope+j]}
-        silk_fixed_sine_window(mut window[slope+flat..win],x[at+slope+flat..at+win],true)
-        let ac=[0i32;25]
-        let scale=if warp>0 {silk_fixed_warped_autocorrelation(window[..win],warp,mut ac[..p.order+1])}
-            else {silk_fixed_autocorrelation(window[..win],mut ac[..p.order+1])}
+        let ac=[0i32;25];let scale=0i32
+        if parallel {ac=all_ac[k];scale=scales[k]} else {
+            let at=k*sub
+            silk_fixed_sine_window(mut window[..slope],x[at..at+slope],false)
+            for j in 0..flat {window[slope+j]=x[at+slope+j]}
+            silk_fixed_sine_window(mut window[slope+flat..win],x[at+slope+flat..at+win],true)
+            scale=if warp>0 {silk_fixed_warped_autocorrelation(window[..win],warp,mut ac[..p.order+1])}
+                else {silk_fixed_autocorrelation(window[..win],mut ac[..p.order+1])}
+        }
         ac[0]+=fix_max(fix_mulwb(ac[0]>>4,31),1)
         let rc=[0i32;24]
         let nrg=silk_fixed_schur64(ac[..p.order+1],mut rc[..p.order])
