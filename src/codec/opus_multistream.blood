@@ -1523,3 +1523,5 @@ pub fn OpusMultiEncoder.encode_float_into_checked(mut e:OpusMultiEncoder,pcm:[f3
     if e.encode_float_into(pcm,mut out) is .Some(v) {return v}
     fail multi_encode_error(e,pcm.len(),pcm)
 }
+
+pub fn OpusMultiEncoder.voice_ratio(e:OpusMultiEncoder)->i32 {e.encoders[0].voice_ratio()}

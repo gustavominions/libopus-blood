@@ -816,3 +816,22 @@ test "forced codec modes in float and fixed encoders" {
         }
     }
 }
+
+test "voice ratio survives encoder reset and exposes first stream" {
+    let e=match OpusEncoder.new(48000,1,.LowDelay) {.Some(v)=>v,_=>{assert false;return}}
+    let f=match OpusFixedEncoder.new(48000,1,.LowDelay) {.Some(v)=>v,_=>{assert false;return}}
+    assert e.voice_ratio()==-1&&f.voice_ratio()==-1
+    assert e.set_voice_ratio(73)&&f.set_voice_ratio(73)
+    assert !e.set_voice_ratio(101)&&!f.set_voice_ratio(-2)
+    e.reset();f.reset()
+    assert e.voice_ratio()==73&&f.voice_ratio()==73
+    let m=match OpusMultiEncoder.new(48000,2,2,0,[0u8,1],.LowDelay) {.Some(v)=>v,_=>{assert false;return}}
+    let fm=match OpusFixedMultiEncoder.new(48000,2,2,0,[0u8,1],.LowDelay) {.Some(v)=>v,_=>{assert false;return}}
+    assert m.with_stream(0,|mut v|v.set_voice_ratio(31))==.Some(true)
+    assert fm.with_stream(0,|mut v|v.set_voice_ratio(31))==.Some(true)
+    assert m.with_stream(1,|mut v|v.set_voice_ratio(55))==.Some(true)
+    assert fm.with_stream(1,|mut v|v.set_voice_ratio(55))==.Some(true)
+    assert m.voice_ratio()==31&&fm.voice_ratio()==31
+    m.reset();fm.reset()
+    assert m.voice_ratio()==31&&fm.voice_ratio()==31
+}

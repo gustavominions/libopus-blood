@@ -306,6 +306,12 @@ pub fn OpusEncoder.configure(mut e: OpusEncoder, config: OpusConfig) {
 
 pub fn OpusEncoder.sample_rate(e: OpusEncoder) -> u64 { e.rate }
 pub fn OpusEncoder.application(e: OpusEncoder) -> OpusApplication { e.application }
+pub fn OpusEncoder.voice_ratio(e:OpusEncoder)->i32 {e.s.voice}
+pub fn OpusEncoder.set_voice_ratio(mut e:OpusEncoder,value:i32)->bool {
+    if value< -1||value>100 {return false}
+    e.s.voice=value
+    true
+}
 pub fn OpusEncoder.bandwidth(e: OpusEncoder) -> OpusBandwidth {
     match e.s.bandwidth { 0 => .Narrow, 1 => .Medium, 2 => .Wide, 3 => .SuperWide, _ => .Full }
 }
@@ -422,7 +428,7 @@ pub fn OpusEncoder.dred_duration(e:OpusEncoder) -> u64 {e.dred_duration}
 
 pub fn OpusEncoder.reset(mut e: OpusEncoder) {
     if !e.dred_state.is_empty() {e.dred_state[0].reset()}
-    e.s = OpusEncState { stream_channels: e.channels }
+    e.s = OpusEncState { stream_channels:e.channels,voice:e.s.voice }
     e.delay=[0f32;1920]
     e.silk.clear()
     e.control = SilkEncControl {}

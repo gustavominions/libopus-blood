@@ -1318,3 +1318,5 @@ pub fn OpusProjectionEncoder.encode_float_into_checked(mut e:OpusProjectionEncod
     if e.encode_float_into(pcm,mut out) is .Some(v) {return v}
     fail multi_encode_error(e.multistream,pcm.len(),pcm)
 }
+
+pub fn OpusProjectionEncoder.voice_ratio(e:OpusProjectionEncoder)->i32 {e.multistream.voice_ratio()}
