@@ -362,3 +362,78 @@ test "parallel multistream decoding preserves output and recovery state" {
         }
     }
 }
+
+test "fixed parallel stream commit stops at first decoder error" {
+    let d=match OpusFixedMultiDecoder.new(4,4,0,[0u8,1,2,3]) {.Some(v)=>v,_=>{assert false;return}}
+    fixed_multi_pcm_prepare(mut d,120)
+    let groups=Vec.with_capacity<FixedParallelDecodeGroup>(2)
+    let first=FixedParallelDecodeGroup {start:0,end:2,pcm:Vec.filled(240,25i32),successful:1,failed:true}
+    let second=FixedParallelDecodeGroup {start:2,end:4,pcm:Vec.filled(240,75i32),successful:2}
+    for i in 0..4u64 {
+        let dec=d.decoders[i].clone()
+        dec.last_duration=120*(i+1)
+        if i<2 {first.decoders.push(move dec)} else {second.decoders.push(move dec)}
+    }
+    groups.push(move first)
+    groups.push(move second)
+    assert !fixed_multi_commit_groups(mut d,mut groups[..],120)
+    assert d.decoders[0].last_duration==120&&d.decoders[1].last_duration==240
+    assert d.decoders[2].last_duration==0&&d.decoders[3].last_duration==0
+    for i in 0..120u64 {assert d.pcm[i]==25}
+    for i in 120..480u64 {assert d.pcm[i]==0}
+}
+
+test "fixed parallel multistream decoding preserves output and recovery state" {
+    let ch=64u64
+    let e=match OpusFixedMultiEncoder.new_surround(48000,ch,255,.LowDelay) {.Some(v)=>v,_=>{assert false;return}}
+    let a=match OpusFixedMultiDecoder.new_surround(48000,ch,255) {.Some(v)=>v,_=>{assert false;return}}
+    let b=match OpusFixedMultiDecoder.new_surround(48000,ch,255) {.Some(v)=>v,_=>{assert false;return}}
+    let input=Vec.filled(ch*960,0i16)
+    let pcm=Vec.filled(ch*960,0i16)
+    let other=Vec.filled(ch*960,0i16)
+    let r=Vec.filled(ch*960,0i32)
+    let s=Vec.filled(ch*960,0i32)
+    let f=Vec.filled(ch*960,0f32)
+    let g=Vec.filled(ch*960,0f32)
+    for stream in 0..b.streams {
+        if stream%3==0 {a.decoders[stream].res24=true;b.decoders[stream].res24=true}
+    }
+    let seed:u32=0x25baf892
+    assert b.parallel.is_empty()
+    provide {std.tasks.PoolTasks} {
+        for n in [120u64,960,240,480] {
+            for i in 0..ch*n {seed=celt_rand(seed);input[i]=seed.to_i16()>>4}
+            let packet=match e.encode(input[..ch*n]) {.Some(v)=>v,_=>{assert false;return}}
+            for trial in 0..3u64 {
+                let corrupt=packet.clone()
+                if trial==1 {
+                    let at=0u64
+                    for stream in 0..10u64 {
+                        let p=match opus_parse_framed_packet(corrupt[at..],true) {.Some(v)=>v,_=>{assert false;return}}
+                        if stream==9 {
+                            for j in at+p.offset..at+p.offset+p.size[0].to_u64() {seed=celt_rand(seed);corrupt[j]=seed.to_u8()}
+                        }
+                        at+=p.consumed
+                    }
+                }
+                let data=if trial==2 {corrupt[..corrupt.len()-1]} else {corrupt[..]}
+                let x=a.decode(data,mut pcm)
+                let y=b.decode_parallel(data,mut other)
+                assert x==y&&a.final_range()==b.final_range()
+                if x is .Some(v) {for i in 0..v*ch {assert pcm[i]==other[i]}}
+                let x=a.decode24(packet,mut r)
+                let y=b.decode24_parallel(packet,mut s)
+                assert x==.Some(n)&&x==y&&a.final_range()==b.final_range()
+                for i in 0..n*ch {assert r[i]==s[i]}
+                let x=a.decode_float(packet,mut f)
+                let y=b.decode_float_parallel(packet,mut g)
+                assert x==.Some(n)&&x==y&&a.final_range()==b.final_range()
+                for i in 0..n*ch {assert f[i].to_bits()==g[i].to_bits()}
+                if std.tasks.Tasks.width()>1 {
+                    assert !b.parallel.is_empty()
+                    for group in b.parallel {assert group.decoders.is_empty()&&group.pcm.len()>0}
+                }
+            }
+        }
+    }
+}

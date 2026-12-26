@@ -168,6 +168,12 @@ pub fn OpusFixedMultiDecoder.decode24(mut d:OpusFixedMultiDecoder,packet:[u8],mu
     .Some(n)
 }
 
+pub fn OpusFixedMultiDecoder.decode24_parallel(mut d:OpusFixedMultiDecoder,packet:[u8],mut pcm:[i32]) -> Option<u64> needs {std.tasks.Tasks} {
+    let n=opus_fixed_multi_run_parallel(mut d,packet,pcm.len()/d.channels)?
+    opus_fixed_multi_write24(d,n,mut pcm)
+    .Some(n)
+}
+
 pub fn OpusFixedMultiDecoder.decode_fec24(mut d:OpusFixedMultiDecoder,packet:[u8],samples:u64,mut pcm:[i32]) -> Option<u64> {
     if samples==0||samples>pcm.len()/d.channels {return .None}
     let n=opus_fixed_multi_run(mut d,packet,samples,samples)?
@@ -205,6 +211,12 @@ priv fn opus_fixed_multi_write_float(d:OpusFixedMultiDecoder,n:u64,mut pcm:[f32]
 
 pub fn OpusFixedMultiDecoder.decode_float(mut d:OpusFixedMultiDecoder,packet:[u8],mut pcm:[f32]) -> Option<u64> {
     let n=opus_fixed_multi_run(mut d,packet,pcm.len()/d.channels,0)?
+    opus_fixed_multi_write_float(d,n,mut pcm)
+    .Some(n)
+}
+
+pub fn OpusFixedMultiDecoder.decode_float_parallel(mut d:OpusFixedMultiDecoder,packet:[u8],mut pcm:[f32]) -> Option<u64> needs {std.tasks.Tasks} {
+    let n=opus_fixed_multi_run_parallel(mut d,packet,pcm.len()/d.channels)?
     opus_fixed_multi_write_float(d,n,mut pcm)
     .Some(n)
 }
@@ -278,7 +290,7 @@ priv fn fixed_project_write24_parallel(d:OpusFixedProjectionDecoder,n:u64,mut pc
 }
 
 pub fn OpusFixedProjectionDecoder.decode24_parallel(mut d:OpusFixedProjectionDecoder,packet:[u8],mut pcm:[i32]) -> Option<u64> needs {std.tasks.Tasks} {
-    let n=opus_fixed_multi_run(mut d.decoder,packet,pcm.len()/d.matrix.rows,0)?
+    let n=opus_fixed_multi_run_parallel(mut d.decoder,packet,pcm.len()/d.matrix.rows)?
     fixed_project_write24_parallel(d,n,mut pcm)
     .Some(n)
 }
@@ -352,7 +364,7 @@ priv fn fixed_project_write_float_parallel(d:OpusFixedProjectionDecoder,n:u64,mu
 }
 
 pub fn OpusFixedProjectionDecoder.decode_float_parallel(mut d:OpusFixedProjectionDecoder,packet:[u8],mut pcm:[f32]) -> Option<u64> needs {std.tasks.Tasks} {
-    let n=opus_fixed_multi_run(mut d.decoder,packet,pcm.len()/d.matrix.rows,0)?
+    let n=opus_fixed_multi_run_parallel(mut d.decoder,packet,pcm.len()/d.matrix.rows)?
     fixed_project_write_float_parallel(d,n,mut pcm)
     .Some(n)
 }

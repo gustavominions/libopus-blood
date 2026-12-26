@@ -34,11 +34,22 @@ if [ "$native" = avx2 ]; then
     defs="$defs OPUS_X86_MAY_HAVE_SSE OPUS_X86_MAY_HAVE_SSE2 OPUS_X86_MAY_HAVE_SSE4_1 OPUS_X86_MAY_HAVE_AVX2 OPUS_X86_PRESUME_SSE OPUS_X86_PRESUME_SSE2 OPUS_X86_PRESUME_SSE4_1 OPUS_X86_PRESUME_AVX2"
     sed -i 's/^CINCLUDES = /CINCLUDES = . /;s/^SRCS_C = .*/& $(CELT_SOURCES_SSE) $(CELT_SOURCES_SSE2) $(CELT_SOURCES_SSE4_1) $(CELT_SOURCES_AVX2) $(SILK_SOURCES_SSE4_1) $(SILK_SOURCES_AVX2) $(SILK_SOURCES_FLOAT_AVX2)/' "$tmp/opus/Makefile.unix"
 fi
-make -s -C "$tmp/opus" -f Makefile.unix -j"${JOBS:-4}" CDEFINES="$defs" libopus.a
+if [ "${FIXED:-0}" = 1 ]; then
+    test "$bench" = projection
+    test "$native" != avx2
+    defs="$defs ENABLE_RES24"
+    sed -i 's/ -DDISABLE_FLOAT_API//; /SILK_SOURCES += $(SILK_SOURCES_FIXED)/a OPUS_SOURCES += $(OPUS_SOURCES_FLOAT)' "$tmp/opus/Makefile.unix"
+    make -s -C "$tmp/opus" -f Makefile.unix -j"${JOBS:-4}" FIXED_POINT=1 CDEFINES="$defs" libopus.a
+else
+    make -s -C "$tmp/opus" -f Makefile.unix -j"${JOBS:-4}" CDEFINES="$defs" libopus.a
+fi
 cc $flags -I"$tmp/opus/include" "$test_dir/${bench}_bench.c" "$tmp/opus/libopus.a" -lm -o "$tmp/native"
 cp "$root/package.blood" "$tmp/blood/"
 cp -R "$root/src" "$tmp/blood/"
 cp "$test_dir/${bench}_bench.blood.in" "$tmp/blood/main.blood"
+if [ "${FIXED:-0}" = 1 ]; then
+    sed -i 's/OpusProjectionEncoder.new_extended/OpusFixedProjectionEncoder.new_extended_res24/;s/OpusProjectionDecoder.new_extended/OpusFixedProjectionDecoder.new_extended_res24/' "$tmp/blood/main.blood"
+fi
 if [ "${BLOOD_PARALLEL:-0}" = 1 ]; then
     test "$bench" = projection
     sed -i 's/pub fn main()/priv fn run()/;s/std.sys.Env}/std.sys.Env,std.tasks.Tasks}/;s/dec.decode_float(/dec.decode_float_parallel(/;s/dec.decode24(/dec.decode24_parallel(/;s/dec.decode(/dec.decode_parallel(/;s/enc.encode_float(/enc.encode_float_parallel(/;s/enc.encode24(/enc.encode24_parallel(/;s/enc.encode(/enc.encode_parallel(/' "$tmp/blood/main.blood"
@@ -59,7 +70,7 @@ repeats = int(os.environ.get("REPEATS", "5"))
 if repeats < 3:
     raise SystemExit("use at least three repeats")
 
-print(f"native build: {native_mode}", flush=True)
+print(f"native build: {native_mode}, fixed: {os.environ.get('FIXED', '0')}, blood parallel: {os.environ.get('BLOOD_PARALLEL', '0')}", flush=True)
 print("mode action format frames native_ms blood_ms blood/native checksum", flush=True)
 if bench == "codec":
     cases = [(p, a, "-") for p in ("silk", "hybrid", "celt") for a in ("encode", "decode")]

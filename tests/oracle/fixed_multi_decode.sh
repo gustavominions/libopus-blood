@@ -13,8 +13,8 @@ mkdir "$tmp/opus"
 git -C "$opus" archive HEAD | tar -x -C "$tmp/opus"
 opus="$tmp/opus"
 if [ -n "${FLOAT:-}" ]; then sed -i 's/ -DDISABLE_FLOAT_API//; /SILK_SOURCES += $(SILK_SOURCES_FIXED)/a OPUS_SOURCES += $(OPUS_SOURCES_FLOAT)' "$opus/Makefile.unix"; fi
-make -s -C "$opus" -f Makefile.unix -j"${JOBS:-4}" FIXED_POINT=1 CDEFINES="ENABLE_OPUS_CUSTOM_API CUSTOM_MODES ${RES24:+ENABLE_RES24}" libopus.a
-cc -O2 ${DETAIL:+-DFIXED_OPUS_DETAIL} ${RES24:+-DENABLE_RES24} -DFIXED_POINT ${FLOAT:+-DORACLE_FLOAT} -DOPUS_BUILD -DUSE_ALLOCA -DENABLE_OPUS_CUSTOM_API -DCUSTOM_MODES -I"$opus/include" -I"$opus/celt" -I"$opus/silk" -I"$opus/src" "$test_dir/fixed_multi_decode.c" "$opus/libopus.a" -lm -o "$tmp/decoder"
+make -s -C "$opus" -f Makefile.unix -j"${JOBS:-4}" FIXED_POINT=1 CDEFINES="ENABLE_OPUS_CUSTOM_API CUSTOM_MODES ${RES24:+ENABLE_RES24} ${PARALLEL:+OPUS_AMBISONICS_MAX_ORDER=12}" libopus.a
+cc -O2 ${PARALLEL:+-DORACLE_PARALLEL} ${DETAIL:+-DFIXED_OPUS_DETAIL} ${RES24:+-DENABLE_RES24} -DFIXED_POINT ${FLOAT:+-DORACLE_FLOAT} -DOPUS_BUILD -DUSE_ALLOCA -DENABLE_OPUS_CUSTOM_API -DCUSTOM_MODES -I"$opus/include" -I"$opus/celt" -I"$opus/silk" -I"$opus/src" "$test_dir/fixed_multi_decode.c" "$opus/libopus.a" -lm -o "$tmp/decoder"
 mkdir -p "$tmp/blood/tests"
 cp "$root/package.blood" "$tmp/blood/"
 cp -R "$root/src" "$tmp/blood/"

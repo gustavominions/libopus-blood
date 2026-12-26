@@ -12,6 +12,7 @@ pub struct OpusFixedMultiDecoder {
     pcm:Vec<i32>=Vec.new<i32>()
     pcm_stride:u64=0
     packets:Vec<OpusPacket>=Vec.new<OpusPacket>()
+    parallel:Vec<FixedParallelDecodeGroup>=Vec.new<FixedParallelDecodeGroup>()
 }
 
 pub fn OpusFixedMultiDecoder.new_surround(rate: u64, channels: u64, family: u64) -> Option<OpusFixedMultiDecoder> {
@@ -149,6 +150,119 @@ priv fn opus_fixed_multi_run(mut d: OpusFixedMultiDecoder, packet: [u8], capacit
         at = end
     }
     .Some(if fec == 0 { samples } else { fec })
+}
+
+priv struct FixedParallelDecodeGroup {
+    start:u64
+    end:u64
+    decoders:Vec<OpusFixedDecoder>=Vec.new<OpusFixedDecoder>()
+    pcm:Vec<i32>=Vec.new<i32>()
+    successful:u64=0
+    failed:bool=false
+    scratch:OpusFixedScratch=OpusFixedScratch.new()
+}
+
+@inline(always)
+priv fn fixed_multi_copy(mut to:[i32],from:[i32]) {let _=to.copy_from(from)}
+
+@overflow(wrap)
+priv fn fixed_parallel_group_store(mut group:FixedParallelDecodeGroup,ch:u64,samples:u64,coupled:bool) {
+    if coupled {
+        for i in 0..samples {
+            group.pcm[ch*samples+i]=group.scratch.pcm[2*i]
+            group.pcm[(ch+1)*samples+i]=group.scratch.pcm[2*i+1]
+        }
+    } else {fixed_multi_copy(mut group.pcm[ch*samples..(ch+1)*samples],group.scratch.pcm[..samples])}
+}
+
+@overflow(wrap)
+priv fn opus_fixed_multi_run_parallel(mut d:OpusFixedMultiDecoder,packet:[u8],capacity:u64)->Option<u64> needs {std.tasks.Tasks} {
+    let width=std.tasks.Tasks.width()
+    if d.streams<32||width<=1||packet.is_empty() {return opus_fixed_multi_run(mut d,packet,capacity,0)}
+    let at=0u64
+    let samples=0u64
+    let offsets=[0u64;256]
+    d.packets.clear()
+    for stream in 0..d.streams {
+        if at>=packet.len() {return .None}
+        let p=opus_parse_framed_packet(packet[at..],stream+1<d.streams)?
+        let count=p.count*p.frame*d.scale/d.downsample
+        if samples!=0&&count!=samples {return .None}
+        samples=count
+        at+=p.consumed
+        offsets[stream+1]=at
+        d.packets.push(p)
+    }
+    if at!=packet.len()||samples>capacity {return .None}
+    fixed_multi_pcm_prepare(mut d,samples)
+    let chunk=(d.streams+width-1)/width
+    let count=(d.streams+chunk-1)/chunk
+    let groups=std.mem.take(mut d.parallel)
+    if groups.cap()<count {groups=Vec.with_capacity<FixedParallelDecodeGroup>(count)}
+    while groups.len()<count {groups.push(FixedParallelDecodeGroup {start:0,end:0})}
+    for g in 0..count {
+        groups[g].start=g*chunk
+        groups[g].end=std.num.min((g+1)*chunk,d.streams)
+    }
+    let decoders:[OpusFixedDecoder]=d.decoders[..]
+    let parsed:[OpusPacket]=d.packets[..]
+    let coupled=d.coupled
+    std.tasks.par_for_chunks_mut(mut groups[..count],1,|_,mut items| {
+        for g in 0..items.len() {
+            let start=items[g].start
+            let end=items[g].end
+            let first=multi_channel(start,coupled)
+            let count=multi_channel(end,coupled)-first
+            items[g].successful=0
+            items[g].failed=false
+            items[g].decoders.clear()
+            if items[g].decoders.cap()<end-start {items[g].decoders=Vec.with_capacity<OpusFixedDecoder>(end-start)}
+            if items[g].pcm.len()<count*samples {items[g].pcm=Vec.filled(count*samples,0i32)}
+            for stream in start..end {
+                let dec=decoders[stream].clone()
+                let got=opus_fixed_decode_packet(mut dec,mut items[g].scratch,packet[offsets[stream]..offsets[stream+1]],parsed[stream])
+                let ok=got is .Some(_)
+                items[g].decoders.push(move dec)
+                if !ok {items[g].failed=true;break}
+                let ch=multi_channel(stream,coupled)-first
+                fixed_parallel_group_store(mut items[g],ch,samples,stream<coupled)
+                items[g].successful=multi_channel(stream+1,coupled)-first
+            }
+        }
+    })
+    let good=fixed_multi_commit_groups(mut d,mut groups[..count],samples)
+    d.parallel=groups
+    if !good {return .None}
+    .Some(samples)
+}
+
+@overflow(wrap)
+priv fn fixed_multi_commit_groups(mut d:OpusFixedMultiDecoder,mut groups:[FixedParallelDecodeGroup],samples:u64)->bool {
+    let coupled=d.coupled
+    let good=true
+    for g in 0..groups.len() {
+        if good {
+            let start=groups[g].start
+            let first=multi_channel(start,coupled)*samples
+            let count=groups[g].successful*samples
+            let stream=start+groups[g].decoders.len()
+            while stream>start {
+                stream-=1
+                let dec=try {groups[g].decoders.pop()?} catch { _ => return false }
+                d.decoders[stream]=dec
+            }
+            fixed_multi_copy(mut d.pcm[first..first+count],groups[g].pcm[..count])
+            good=!groups[g].failed
+        } else {groups[g].decoders.clear()}
+    }
+    good
+}
+
+/// opt-in parallel streams with ordered state commit on error.
+pub fn OpusFixedMultiDecoder.decode_parallel(mut d:OpusFixedMultiDecoder,packet:[u8],mut pcm:[i16])->Option<u64> needs {std.tasks.Tasks} {
+    let samples=opus_fixed_multi_run_parallel(mut d,packet,pcm.len()/d.channels)?
+    opus_fixed_multi_write(d,samples,mut pcm)
+    .Some(samples)
 }
 
 @inline(always)

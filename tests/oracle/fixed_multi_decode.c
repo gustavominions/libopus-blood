@@ -113,7 +113,11 @@ static void emit(int rate,int channels,int family,int ms,int fec,int projection)
     printf("    let d=match %s." BLOOD_NEW "(%d,%d,%d,%d,",projection?"OpusFixedProjectionDecoder":"OpusFixedMultiDecoder",rate,channels,streams,coupled);
     bytes(projection?matrix:mapping,projection?matrix_size:channels);
     printf(") {.Some(v)=>v,_=>{assert false;return}}\n");
+#ifdef ORACLE_PARALLEL
+    printf("    let pcm=Vec.filled(%d,0" BLOOD_TYPE ")\n    assert d.set_gain(128)\n    provide {std.tasks.PoolTasks} {\n",n*channels);
+#else
     printf("    let pcm=[0" BLOOD_TYPE ";%d]\n    assert d.set_gain(128)\n",n*channels);
+#endif
     uint32_t seed=0x71d1a541;int left=0;
     for(int f=0;f<6;f++){
         for(int i=0;i<n*channels;i++){left=(3*left+(int)(next(&seed)&65535)-32768)/4;pcm[i]=left/2;}
@@ -138,14 +142,27 @@ static void emit(int rate,int channels,int family,int ms,int fec,int projection)
         uint32_t range=0;
         if(projection)opus_projection_decoder_ctl(pd,OPUS_GET_FINAL_RANGE(&range));else opus_multistream_decoder_ctl(d,OPUS_GET_FINAL_RANGE(&range));
         if(got!=n)abort();
-        printf("    assert d." BLOOD_DECODE "(p%d,mut pcm)==.Some(%d)\n    assert " BLOOD_DIGEST "(pcm)==%" PRIu64 "u64\n    assert d.final_range()==%uu32\n",f,n,digest(out,n*channels),range);
+        printf("    assert d." BLOOD_DECODE
+#ifdef ORACLE_PARALLEL
+            "_parallel"
+#endif
+            "(p%d,mut pcm)==.Some(%d)\n    assert " BLOOD_DIGEST "(pcm)==%" PRIu64 "u64\n    assert d.final_range()==%uu32\n",f,n,digest(out,n*channels),range);
     }
+#ifdef ORACLE_PARALLEL
+    printf("    }\n");
+#endif
     printf("}\n");
     if(projection){opus_projection_encoder_destroy(pe);opus_projection_decoder_destroy(pd);}else{opus_multistream_encoder_destroy(e);opus_multistream_decoder_destroy(d);}
     free(pcm);free(packet);free(out);
 }
 int main(void)
 {
+#ifdef ORACLE_PARALLEL
+    for(int r=24000;r<=48000;r*=2)for(int fec=0;fec<2;fec++){
+        emit(r,64,255,10,fec,0);
+        emit(r,64,3,10,fec,1);
+    }
+#else
     int rates[]={8000,12000,16000,24000,48000},ch[]={4,6,9,11};
     for(int r=0;r<5;r++)for(int fec=0;fec<2;fec++)for(int ms=10;ms<=20;ms+=10){
         emit(rates[r],5,99,ms,fec,0);
@@ -154,5 +171,6 @@ int main(void)
         emit(rates[r],4,2,ms,fec,0);
         for(int i=0;i<4;i++)emit(rates[r],ch[i],3,ms,fec,1);
     }
+#endif
     return 0;
 }
