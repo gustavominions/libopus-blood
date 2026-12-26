@@ -3707,3 +3707,31 @@ test "silk unwarped path filters preserve each lane" {
         }
     }}
 }
+
+@overflow(wrap)
+priv fn silk_excitation_ref(q:[i16],mut out:[i32],seed0:i32,offset:i32)->i32 {
+    let seed=seed0
+    for i in 0..q.len() {
+        seed=fix_rand(seed)
+        let p=q[i].to_i32()
+        let e=(p<<14)+offset
+        if p>0 {e-=1280} else if p<0 {e+=1280}
+        out[i]=if seed<0 {-e} else {e}
+        seed+=p
+    }
+    seed
+}
+
+test "silk excitation vector scan preserves pulse dependent random state" {
+    let seed=0x4d350c9bu32
+    let q=[0i16;80];let a=[0i32;80];let b=[0i32;80]
+    for t in 0..1024u64 {
+        for i in 0..80u64 {seed=celt_rand(seed);q[i]=seed.to_i16()}
+        seed=celt_rand(seed);let s=seed.to_i32()
+        seed=celt_rand(seed);let off=seed.to_i32()
+        let v=s
+        for i in 0..10u64 {v=silk_excitation8(q,mut a,i*8,v,off)}
+        let r=silk_excitation_ref(q,mut b,s,off)
+        assert v==r&&a==b
+    }
+}

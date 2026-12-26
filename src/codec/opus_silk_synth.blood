@@ -168,18 +168,40 @@ priv fn silk_whiten(mut out: [i16], x: [i16], lpc: [i16; 16], order: u64) {
     }
 }
 
+// prefix scan of the pulse-dependent lcg.
+@inline(always)
+@overflow(wrap)
+priv fn silk_excitation8(q:[i16],mut out:[i32],i:u64,seed:i32,offset:i32)->i32 {
+    let p=std.simd.i32x8.widen_i16(std.simd.i16x8.load_slice(q,i))
+    let v=std.simd.i32x8.to_array(p)
+    let z=p+std.simd.i32x8.from_array([0,v[0],v[1],v[2],v[3],v[4],v[5],v[6]])*std.simd.i32x8.splat(196314165)
+    v=std.simd.i32x8.to_array(z)
+    z+=std.simd.i32x8.from_array([0,0,v[0],v[1],v[2],v[3],v[4],v[5]])*std.simd.i32x8.splat(-1268468999)
+    v=std.simd.i32x8.to_array(z)
+    z+=std.simd.i32x8.from_array([0,0,0,0,v[0],v[1],v[2],v[3]])*std.simd.i32x8.splat(2007447089)
+    let post=silk_rand8(seed)+z
+    let zero=std.simd.i32x8.splat(0)
+    let e=(p<<std.simd.i32x8.splat(14))+std.simd.i32x8.splat(offset)
+    let step=std.simd.i32x8.splat(1280)
+    e+=std.simd.i32x8.select(p<zero,step,std.simd.i32x8.select(p>zero,zero-step,zero))
+    std.simd.i32x8.store_slice(std.simd.i32x8.select(post-p<zero,zero-e,e),mut out,i)
+    std.simd.i32x8.lane(post,7)
+}
+
 /// Frame audio from pulses and parameters.
 @overflow(wrap)
 priv fn silk_core(mut c: SilkChannel, mut k: SilkControl, mut out: [i16], q: [i16; 320]) {
     let offset = SILK_QUANTIZATION_OFFSETS_Q10[((c.ix.signal_type >> 1) * 2 + c.ix.quant_offset).to_u64()].to_i32() << 4
     let seed = c.ix.seed
-    for i in 0..c.frame_len {
-        seed = fix_rand(seed)
-        let p = q[i].to_i32()
-        let e = (p << 14) + offset
-        if p > 0 { e -= 1280 } else if p < 0 { e += 1280 }
-        c.exc_q14[i] = if seed < 0 { -e } else { e }
-        seed += p
+    let i=0u64
+    while i+8<=c.frame_len {seed=silk_excitation8(q,mut c.exc_q14,i,seed,offset);i+=8}
+    while i<c.frame_len {
+        seed=fix_rand(seed)
+        let p=q[i].to_i32()
+        let e=(p<<14)+offset
+        if p>0 {e-=1280} else if p<0 {e+=1280}
+        c.exc_q14[i]=if seed<0 {-e} else {e}
+        seed+=p;i+=1
     }
     let interp = c.ix.nlsf_interp < 4
     let n = c.subfr_len
@@ -523,9 +545,19 @@ priv fn silk_cng(mut c: SilkChannel, k: SilkControl, mut out: [i16]) {
     while mask.to_u64() > n { mask = mask >> 1 }
     let sig = [0i32; 336]
     for i in 0..16u64 { sig[i] = c.cng_synth[i] }
-    for i in 0..n {
-        c.cng_seed = fix_rand(c.cng_seed)
-        sig[16 + i] = c.cng_exc_q14[((c.cng_seed >> 24) & mask).to_u64()]
+    let i=0u64
+    while i+8<=n {
+        let seeds=silk_rand8(c.cng_seed)
+        let q=std.simd.i32x8.to_array((seeds>>std.simd.i32x8.splat(24))&std.simd.i32x8.splat(mask))
+        let v=std.simd.i32x8.from_array([c.cng_exc_q14[q[0].to_u64()],c.cng_exc_q14[q[1].to_u64()],c.cng_exc_q14[q[2].to_u64()],c.cng_exc_q14[q[3].to_u64()],c.cng_exc_q14[q[4].to_u64()],c.cng_exc_q14[q[5].to_u64()],c.cng_exc_q14[q[6].to_u64()],c.cng_exc_q14[q[7].to_u64()]])
+        std.simd.i32x8.store_slice(v,mut sig,16+i)
+        c.cng_seed=std.simd.i32x8.lane(seeds,7)
+        i+=8
+    }
+    while i<n {
+        c.cng_seed=fix_rand(c.cng_seed)
+        sig[16+i]=c.cng_exc_q14[((c.cng_seed>>24)&mask).to_u64()]
+        i+=1
     }
     silk_lpc_synth(mut sig[..16 + n], silk_nlsf_to_lpc(c.cng_nlsf, c.order), c.order)
     let g10 = g >> 6

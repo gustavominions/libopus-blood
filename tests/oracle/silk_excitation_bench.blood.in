@@ -1,0 +1,36 @@
+namespace opus
+@overflow(wrap)
+priv fn excitation_scalar(q:[i16],mut out:[i32],seed0:i32,offset:i32)->i32 {
+    let seed=seed0
+    for i in 0..q.len() {
+        seed=fix_rand(seed)
+        let p=q[i].to_i32()
+        let e=(p<<14)+offset
+        if p>0 {e-=1280} else if p<0 {e+=1280}
+        out[i]=if seed<0 {-e} else {e}
+        seed+=p
+    }
+    seed
+}
+@overflow(wrap)
+pub fn main()->u8 needs {std.sys.Stdio,std.sys.Env} fails {std.sys.IoError} {
+    let args=std.os.args()
+    if args.len()!=2 {return 1}
+    let n=std.num.parse_u64(args[0])??0
+    let vector=args[1]=="vector"
+    if n==0||n>320||n%8!=0 {return 2}
+    let q=[0i16;320];let out=[0i32;320]
+    let seed=0x1d4637a1u32
+    for i in 0..n {seed=celt_rand(seed);q[i]=(seed.to_i32()>>24).to_i16()}
+    let h=14695981039346656037u64
+    let state=seed.to_i32()
+    for t in 0..262144u64 {
+        seed=celt_rand(seed);q[t%n]=(seed.to_i32()>>24).to_i16()
+        if vector {
+            for j in 0..n/8 {state=silk_excitation8(q,mut out,8*j,state,1600)}
+        } else {state=excitation_scalar(q[..n],mut out[..n],state,1600)}
+        h=(h^out[t%n].to_u32().to_u64()^state.to_u32().to_u64())*1099511628211
+    }
+    std.sys.Stdio.write_out(std.bytes.of_str("$h\n"))?
+    0
+}
