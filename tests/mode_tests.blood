@@ -3176,3 +3176,10 @@ test "restricted encoder delay history is not rewritten needlessly" {
         }
     }
 }
+
+test "opus version and error strings" {
+    assert opus_get_version_string()=="libopus-blood 0.1.0"
+    let expected=["success","invalid argument","buffer too small","internal error","corrupted stream","request not implemented","invalid state","memory allocation failed"]
+    for i in 0..8u64 {assert opus_strerror(-i.to_i32())==expected[i]}
+    for n in [1i32,-8,2147483647,-2147483647-1] {assert opus_strerror(n)=="unknown error"}
+}

@@ -1,0 +1,17 @@
+namespace opus
+
+pub fn opus_get_version_string()->str {"libopus-blood 0.1.0"}
+
+pub fn opus_strerror(code:i32)->str {
+    match code {
+        0=>"success",
+        -1=>"invalid argument",
+        -2=>"buffer too small",
+        -3=>"internal error",
+        -4=>"corrupted stream",
+        -5=>"request not implemented",
+        -6=>"invalid state",
+        -7=>"memory allocation failed",
+        _=>"unknown error"
+    }
+}
