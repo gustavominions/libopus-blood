@@ -83,14 +83,81 @@ pub struct OpusEncoder {
     lfe: bool = false
     qext:bool=false
     control: SilkEncControl = SilkEncControl {}
-    silk: SilkEncoder
+    silk:Vec<SilkEncoder>=Vec.new<SilkEncoder>()
     celt: CeltEncoder
     celt96: Vec<CeltMode>
-    analysis: InfoState = InfoState {}
+    analysis:Vec<InfoState>=Vec.new<InfoState>()
     dred_model:Vec<DredStreamModel>=Vec.new<DredStreamModel>()
     dred_state:Vec<DredStreamState>=Vec.new<DredStreamState>()
     dred_duration:u64=0
     s: OpusEncState
+}
+
+priv fn enc_copy_plain(mut dst:OpusEncoder,src:OpusEncoder) {
+    dst.config=src.config
+    dst.application=src.application
+    dst.rate=src.rate
+    dst.channels=src.channels
+    dst.frame_units=src.frame_units
+    dst.lsb_depth=src.lsb_depth
+    dst.prediction_disabled=src.prediction_disabled
+    dst.force_celt=src.force_celt
+    dst.lfe=src.lfe
+    dst.qext=src.qext
+    dst.dred_duration=src.dred_duration
+    dst.control=src.control.clone()
+    dst.s=src.s.clone()
+    dst.celt.chans=src.celt.chans
+    dst.celt.upsample=src.celt.upsample
+    dst.celt.bitrate=src.celt.bitrate
+    dst.celt.vbr=src.celt.vbr
+    dst.celt.constrained=src.celt.constrained
+    dst.celt.complexity=src.celt.complexity
+    dst.celt.loss=src.celt.loss
+    dst.celt.lsb=src.celt.lsb
+    dst.celt.no_inversion=src.celt.no_inversion
+    dst.celt.lfe=src.celt.lfe
+    dst.celt.signalling=src.celt.signalling
+    dst.celt.qext=src.celt.qext
+    dst.celt.has_mask=src.celt.has_mask
+    dst.celt.mask=src.celt.mask
+    dst.celt.prediction=src.celt.prediction
+    dst.celt.s=src.celt.s.clone()
+}
+
+priv fn enc_snapshot(mut dst:OpusEncoder,src:OpusEncoder) {
+    enc_copy_plain(mut dst,src)
+    if dst.celt.past.len()!=src.celt.past.len() {dst.celt.past=src.celt.past.clone()}
+    else {for i in 0..src.celt.past.len() {dst.celt.past[i]=src.celt.past[i]}}
+    if src.analysis.is_empty() {dst.analysis.clear()}
+    else if dst.analysis.is_empty() {
+        if dst.analysis.cap()==0 {dst.analysis=Vec.with_capacity<InfoState>(1)}
+        dst.analysis.push(src.analysis[0].clone())
+    } else {dst.analysis[0]=src.analysis[0].clone()}
+    if src.silk.is_empty() {dst.silk.clear()}
+    else if dst.silk.is_empty() {
+        if dst.silk.cap()==0 {dst.silk=Vec.with_capacity<SilkEncoder>(1)}
+        dst.silk.push(src.silk[0].clone())
+    } else {dst.silk[0]=src.silk[0].clone()}
+    dst.celt96=src.celt96.clone()
+    dst.dred_model=src.dred_model.clone()
+    dst.dred_state=src.dred_state.clone()
+}
+
+priv fn enc_commit(mut dst:OpusEncoder,mut tx:OpusEncoder) {
+    enc_copy_plain(mut dst,tx)
+    let celt_past=std.mem.take(mut tx.celt.past)
+    tx.celt.past=std.mem.replace(mut dst.celt.past,move celt_past)
+    let silk=std.mem.take(mut tx.silk)
+    tx.silk=std.mem.replace(mut dst.silk,move silk)
+    let analysis=std.mem.take(mut tx.analysis)
+    tx.analysis=std.mem.replace(mut dst.analysis,move analysis)
+    let celt96=std.mem.take(mut tx.celt96)
+    tx.celt96=std.mem.replace(mut dst.celt96,move celt96)
+    let dred_model=std.mem.take(mut tx.dred_model)
+    tx.dred_model=std.mem.replace(mut dst.dred_model,move dred_model)
+    let dred_state=std.mem.take(mut tx.dred_state)
+    tx.dred_state=std.mem.replace(mut dst.dred_state,move dred_state)
 }
 
 priv struct OpusEncState {
@@ -187,7 +254,6 @@ pub fn OpusEncoder.new(rate: u64, channels: u64, application: OpusApplication) -
         application
         rate
         channels
-        silk: SilkEncoder.new()
         celt: CeltEncoder.new(channels)
         celt96
         s: OpusEncState { stream_channels: channels }
@@ -290,8 +356,8 @@ pub fn OpusEncoder.set_prediction_disabled(mut e: OpusEncoder, disabled: bool) {
 pub fn OpusEncoder.in_dtx(e: OpusEncoder) -> bool {
     if !e.config.dtx { return false }
     if e.control.dtx && (e.s.prev_mode == .Silk || e.s.prev_mode == .Hybrid) {
-        if e.silk.ch[0].quiet < 10 { return false }
-        if e.s.stream_channels == 2 && !e.silk.prev_mid_only && e.silk.ch[1].quiet < 10 { return false }
+        if e.silk.is_empty()||e.silk[0].ch[0].quiet < 10 { return false }
+        if e.s.stream_channels == 2 && !e.silk[0].prev_mid_only && e.silk[0].ch[1].quiet < 10 { return false }
         return true
     }
     e.s.idle >= 400
@@ -329,10 +395,10 @@ pub fn OpusEncoder.dred_duration(e:OpusEncoder) -> u64 {e.dred_duration}
 pub fn OpusEncoder.reset(mut e: OpusEncoder) {
     if !e.dred_state.is_empty() {e.dred_state[0].reset()}
     e.s = OpusEncState { stream_channels: e.channels }
-    e.silk = SilkEncoder.new()
+    e.silk.clear()
     e.control = SilkEncControl {}
     e.celt.reset()
-    e.analysis = InfoState {}
+    e.analysis.clear()
 }
 
 /// Range encoder state after the last packet; a decoder must end up with the same value.
@@ -724,16 +790,20 @@ priv fn enc_packet(mut e: OpusEncoder, mut k: OpusEncScratch, n: u64, depth: i32
     let info = OpusInfo {}
     e.celt.lsb = fix_min(depth, e.lsb_depth)
     let silent = enc_silent(k.input[..n * chans], e.celt.lsb)
-    let read_pos = e.analysis.read_pos
-    let read_part = e.analysis.read_part
+    let read_pos=if e.analysis.is_empty() {0} else {e.analysis[0].read_pos}
+    let read_part=if e.analysis.is_empty() {0} else {e.analysis[0].read_part}
     let analysed = enc_analysis_active(e)
     if analysed {
+        if e.analysis.is_empty() {
+            if e.analysis.cap()==0 {e.analysis=Vec.with_capacity<InfoState>(1)}
+            e.analysis.push(InfoState {})
+        }
         if k.analysis.is_empty() {k.analysis=Vec.with_capacity<InfoScratch>(1);k.analysis.push(InfoScratch {})}
-        if k.analysis_input.is_empty() {info_run_lookahead(mut e.analysis,mut k.analysis[0],k.input[..n*chans],chans,e.rate,e.celt.lsb,n)}
-        else {info_run_lookahead(mut e.analysis,mut k.analysis[0],k.analysis_input,chans,e.rate,e.celt.lsb,n)}
-        info = info_get(mut e.analysis, n, e.rate)
-    } else if e.analysis.started {
-        e.analysis = InfoState {}
+        if k.analysis_input.is_empty() {info_run_lookahead(mut e.analysis[0],mut k.analysis[0],k.input[..n*chans],chans,e.rate,e.celt.lsb,n)}
+        else {info_run_lookahead(mut e.analysis[0],mut k.analysis[0],k.analysis_input,chans,e.rate,e.celt.lsb,n)}
+        info = info_get(mut e.analysis[0], n, e.rate)
+    } else if !e.analysis.is_empty()&&e.analysis[0].started {
+        e.analysis.clear()
     }
     if !silent&&(!info.valid||info.speech>0.1) {
         e.s.peak_energy=std.f32.max(0.999*e.s.peak_energy,enc_mean_energy(k.input[..n*chans]))
@@ -821,7 +891,7 @@ priv fn enc_packet(mut e: OpusEncoder, mut k: OpusEncScratch, n: u64, depth: i32
     equiv = enc_equiv_rate(e.s.bitrate, e.s.stream_channels, frames, c, e.s.mode)
     let prefill: i32 = 0
     if e.s.mode != .Celt && e.s.prev_mode == .Celt {
-        e.silk = SilkEncoder.new()
+        e.silk.clear()
         prefill = 1
     }
     enc_choose_bandwidth(mut e, voice, equiv, frames * limit * 8)
@@ -857,8 +927,8 @@ priv fn enc_packet(mut e: OpusEncoder, mut k: OpusEncScratch, n: u64, depth: i32
     }
     let count = size / part
     if analysed {
-        e.analysis.read_pos = read_pos
-        e.analysis.read_part = read_part
+        e.analysis[0].read_pos = read_pos
+        e.analysis[0].read_part = read_part
     }
     let header: i32 = if count == 2 { 3 } else { 2 + (count - 1) * 2 }
     let room = limit
@@ -901,7 +971,7 @@ priv fn enc_packet(mut e: OpusEncoder, mut k: OpusEncScratch, n: u64, depth: i32
             j.limit=fix_min(j.limit,fix_max(2,sum-at.to_i32()-dred_room.to_i32()-i))
             j.dred_bytes=job.dred_bytes*part/size
         }
-        if analysed { info = info_get(mut e.analysis, part.to_u64(), e.rate) }
+        if analysed { info = info_get(mut e.analysis[0], part.to_u64(), e.rate) }
         let from = i.to_u64() * part.to_u64() * chans
         j.silent = enc_silent(k.input[from..from + part.to_u64() * chans], e.celt.lsb)
         let used = enc_frame(mut e, mut k, i.to_u64() * part.to_u64() * chans, part.to_u64(), j, info, mut toc, at)
@@ -1144,7 +1214,11 @@ priv fn enc_frame(
 
     if k.pcm.len()<(n+ahead)*chans {k.pcm=Vec.filled((n+ahead)*chans,0.0f32)}
     opus_copy(mut k.pcm[..ahead * chans], e.s.delay[(kept - ahead) * chans..kept * chans])
-    let smooth = if e.s.mode == .Celt { 193536 } else { e.silk.cutoff() }
+    if e.s.mode!=.Celt&&e.silk.is_empty() {
+        if e.silk.cap()==0 {e.silk=Vec.with_capacity<SilkEncoder>(1)}
+        e.silk.push(SilkEncoder.new())
+    }
+    let smooth = if e.s.mode == .Celt { 193536 } else { e.silk[0].cutoff() }
     e.s.hp_smooth = fix_mlawb(e.s.hp_smooth, smooth - e.s.hp_smooth, 983)
     let new = ahead * chans
     let end = new + n * chans
@@ -1185,13 +1259,13 @@ priv fn enc_frame(
             enc_gain_fade(mut e.s.delay[lead..lead + quarter * chans], 0.0, 1.0, chans, rate)
             opus_zero(mut e.s.delay[..lead])
             for i in 0..kept * chans { k.pcm16[i] = opus_to_i16(e.s.delay[i]).to_i16() }
-            e.silk.encode(mut e.control, mut k.silk[0], k.pcm16[..kept * chans], mut k.redundant, prefill, active)
+            e.silk[0].encode(mut e.control, mut k.silk[0], k.pcm16[..kept * chans], mut k.redundant, prefill, active)
             e.control.can_switch = false
         }
         for i in 0..n * chans { k.pcm16[i] = opus_to_i16(k.pcm[new + i]).to_i16() }
-        let used = e.silk.encode(mut e.control, mut k.silk[0], k.pcm16[..n * chans], mut k.range, 0, active)
+        let used = e.silk[0].encode(mut e.control, mut k.silk[0], k.pcm16[..n * chans], mut k.range, 0, active)
         if active < 0 {
-            active = if e.silk.ch[0].ix.signal_type != 0 { 1 } else { 0 }
+            active = if e.silk[0].ch[0].ix.signal_type != 0 { 1 } else { 0 }
             if !e.dred_state.is_empty() {
                 for i in 0..units {e.dred_state[0].activity[i]=active.to_u8()}
             }

@@ -478,6 +478,7 @@ priv fn multi_encode_parallel(mut e:OpusMultiEncoder,pcm16:[i16],pcmf:[f32],pcm2
 }
 
 priv struct ParallelEncodeGroup {
+    done:u64=0
     start:u64
     end:u64
     encoders:Vec<OpusEncoder>=Vec.new<OpusEncoder>()
@@ -616,7 +617,7 @@ priv fn multi_encode_streams_prefix(mut e:OpusMultiEncoder,pcm16:[i16],pcmf:[f32
         for g in 0..items.len() {
             let start=items[g].start
             let end=items[g].end
-            items[g].encoders.clear()
+            items[g].done=0
             items[g].packets.clear()
             items[g].failed=false
             if items[g].encoders.cap()<end-start {items[g].encoders=Vec.with_capacity<OpusEncoder>(end-start)}
@@ -624,18 +625,21 @@ priv fn multi_encode_streams_prefix(mut e:OpusMultiEncoder,pcm16:[i16],pcmf:[f32
                 items[g].scratch=Vec.with_capacity<OpusEncScratch>(1)
                 items[g].scratch.push(OpusEncScratch.new())
             }
+            let scratch=std.mem.take(mut items[g].scratch)
             let packet=[0u8;22956]
             let padded=[0u8;22956]
             for stream in start..end {
-                let enc=encoders[stream].clone()
+                let slot=stream-start
+                if slot<items[g].encoders.len() {enc_snapshot(mut items[g].encoders[slot],encoders[stream])}
+                else {items[g].encoders.push(encoders[stream].clone())}
                 let last=stream+1==streams
                 let capacity=if capacities[stream]!=0 {capacities[stream]} else if last {cap} else {cap-2}
                 let coded=if stream<coupled {2u64} else {1u64}
                 let first=multi_channel(stream,coupled)
-                multi_encode_stream_input(mut items[g].scratch[0],enc,samples,channels,sources,first,coded,mixed,pcm16,pcmf,pcm24,length,rate,projected)
-                if cbr&&last {enc.set_bitrate((capacity*8*rate/samples).to_i32())}
-                let got=enc_packet(mut enc,mut items[g].scratch[0],samples,depth,mut packet[..capacity])
-                items[g].encoders.push(move enc)
+                multi_encode_stream_input(mut scratch[0],items[g].encoders[slot],samples,channels,sources,first,coded,mixed,pcm16,pcmf,pcm24,length,rate,projected)
+                if cbr&&last {items[g].encoders[slot].set_bitrate((capacity*8*rate/samples).to_i32())}
+                let got=enc_packet(mut items[g].encoders[slot],mut scratch[0],samples,depth,mut packet[..capacity])
+                items[g].done+=1
                 let size=match got {.Some(v)=>v,_=>{items[g].failed=true;break}}
                 let parsed=match opus_parse_packet(packet[..size]) {.Some(v)=>v,_=>{items[g].failed=true;break}}
                 if !last {
@@ -649,6 +653,7 @@ priv fn multi_encode_streams_prefix(mut e:OpusMultiEncoder,pcm16:[i16],pcmf:[f32
                     items[g].packets.push_bytes(padded[..n])
                 } else {items[g].packets.push_bytes(packet[..size])}
             }
+            items[g].scratch=scratch
         }
     })
     let result=multi_commit_encode_groups(mut e,mut groups[..count])
@@ -665,15 +670,14 @@ priv fn multi_commit_encode_groups(mut e:OpusMultiEncoder,mut groups:[ParallelEn
     for g in 0..groups.len() {
         if good {
             let start=groups[g].start
-            let stream=start+groups[g].encoders.len()
+            let stream=start+groups[g].done
             while stream>start {
                 stream-=1
-                let enc=try {groups[g].encoders.pop()?} catch {_=>{good=false;break}}
-                e.encoders[stream]=enc
+                enc_commit(mut e.encoders[stream],mut groups[g].encoders[stream-start])
             }
             out.push_bytes(groups[g].packets)
             good=good&&!groups[g].failed
-        } else {groups[g].encoders.clear()}
+        }
         groups[g].packets.clear()
     }
     if !good {return .None}

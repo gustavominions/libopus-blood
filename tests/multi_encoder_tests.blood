@@ -501,8 +501,8 @@ test "fixed multistream templates retain independent state" {
 test "parallel encoder commit stops at first failed stream" {
     let e=match OpusMultiEncoder.new_surround(48000,4,255,.Audio) {.Some(v)=>v,_=>{assert false;return}}
     let groups=Vec.with_capacity<ParallelEncodeGroup>(2)
-    let a=ParallelEncodeGroup {start:0,end:2,failed:true}
-    let b=ParallelEncodeGroup {start:2,end:4}
+    let a=ParallelEncodeGroup {start:0,end:2,done:2,failed:true}
+    let b=ParallelEncodeGroup {start:2,end:4,done:2}
     for i in 0..4u64 {
         let enc=e.encoders[i].clone()
         enc.s.range=(i+1).to_u32()
@@ -603,6 +603,29 @@ test "fixed parallel silk snapshots survive mode changes" {
                 assert p.is_some()&&p==q&&a.final_range()==b.final_range()
             }
             if phase!=1 {assert b.encoders[0].state.silk.len()==1&&b.encoders[0].state.silk.cap()==1}
+        }
+        if std.tasks.Tasks.width()>1 {assert !b.parallel.is_empty()&&b.parallel[0].done>0}
+    }
+}
+
+test "float parallel silk snapshots survive mode changes" {
+    let ch=36u64
+    let a=match OpusMultiEncoder.new_surround(48000,ch,255,.Voip) {.Some(v)=>v,_=>{assert false;return}}
+    let b=match OpusMultiEncoder.new_surround(48000,ch,255,.Voip) {.Some(v)=>v,_=>{assert false;return}}
+    let pcm=Vec.filled(ch*960,0i32)
+    let seed:u32=0x13be529a
+    assert b.encoders[0].silk.is_empty()
+    provide {std.tasks.PoolTasks} {
+        for phase in 0..3u64 {
+            let cfg=if phase==1 {OpusConfig {bitrate:(ch*128000).to_i32(),complexity:10,signal:.Music,bandwidth:.Full,vbr:true}} else {OpusConfig {bitrate:(ch*16000).to_i32(),complexity:10,signal:.Voice,bandwidth:.Wide,vbr:true}}
+            assert a.configure_checked(cfg)&&b.configure_checked(cfg)
+            for j in 0..5u64 {
+                for i in 0..pcm.len() {seed=celt_rand(seed);pcm[i]=seed.to_i32()>>13}
+                let p=a.encode24(pcm)
+                let q=b.encode24_parallel(pcm)
+                assert p.is_some()&&p==q&&a.final_range()==b.final_range()
+            }
+            if phase!=1 {assert b.encoders[0].silk.len()==1&&b.encoders[0].silk.cap()==1}
         }
         if std.tasks.Tasks.width()>1 {assert !b.parallel.is_empty()&&b.parallel[0].done>0}
     }
