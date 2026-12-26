@@ -17,16 +17,16 @@ defs=
 case "$bench" in
     codec|multistream) ;;
     bundled) test "${FIXED:-0}" = 1 ;;
-    reset) defs=ENABLE_QEXT ;;
+    reset) ;;
     projection) defs=OPUS_AMBISONICS_MAX_ORDER=12 ;;
     *) echo "bench must be codec, projection, multistream, bundled or reset" >&2; exit 1 ;;
 esac
 if [ "${RECOVERY:-0}" = 1 ]; then test "$bench" = projection || test "$bench" = multistream; fi
 fixture="$bench"
 if [ "${QEXT96:-0}" = 1 ]; then
-    test "$bench" = codec
+    test "$bench" = codec || test "$bench" = reset
     defs="$defs ENABLE_QEXT"
-    fixture=qext96
+    if [ "$bench" = codec ]; then fixture=qext96; fi
 fi
 case "$native" in
     scalar) ;;
@@ -128,7 +128,7 @@ print("mode action format frames native_ms blood_ms blood/native checksum native
 if bench == "codec" and os.environ.get("QEXT96") == "1":
     cases = [("celt96", a, d + "/" + s) for a in ("encode", "decode") for d, s in (("2.5", "noise"), ("10", "impulse"), ("20", "noise"), ("20", "ramp"))]
 elif bench == "reset":
-    profiles = ("16000", "48000", "96000")
+    profiles = ("96000",) if os.environ.get("QEXT96") == "1" else ("16000", "48000")
     for rate in profiles:
         Path(root,f"packet-{rate}").write_bytes(subprocess.check_output([f"{root}/native",rate,"packet"]))
     cases = [(p, a, "16") for p in profiles for a in ("decode", "reset")]
@@ -163,12 +163,9 @@ for profile, action, fmt in cases:
             digest[impl] = out
     exact = digest["native"] == digest["port"]
     status = "exact" if exact else "different"
-    if bench == "reset":
-        if digest["native"].split()[0] != digest["port"].split()[0]:
-            raise SystemExit(f"duration/range mismatch: {profile} {action}")
-        if not exact:
-            status = "range-exact/pcm-different"
-    elif not exact and native_mode != "avx2":
+    if bench == "reset" and digest["native"].split()[0] != digest["port"].split()[0]:
+        raise SystemExit(f"duration/range mismatch: {profile} {action}")
+    if not exact and native_mode != "avx2":
         raise SystemExit(f"checksum mismatch: {profile} {action} {fmt}")
     if bench == "codec":
         expected = {"silk": (64, 0, 0), "hybrid": (0, 64, 0), "celt": (0, 0, 64), "celt96": (0, 0, 64)}[profile]

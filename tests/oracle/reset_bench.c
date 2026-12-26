@@ -13,8 +13,8 @@ static int packet_file(int rate)
     if(opus_encoder_ctl(enc,OPUS_SET_BITRATE(rate==16000?24000:256000))||
        opus_encoder_ctl(enc,OPUS_SET_COMPLEXITY(5))||
        opus_encoder_ctl(enc,OPUS_SET_VBR(0))||
-       opus_encoder_ctl(enc,OPUS_SET_SIGNAL(rate==16000?OPUS_SIGNAL_VOICE:OPUS_SIGNAL_MUSIC))||
-       opus_encoder_ctl(enc,OPUS_SET_QEXT(rate==96000)))return 3;
+       opus_encoder_ctl(enc,OPUS_SET_SIGNAL(rate==16000?OPUS_SIGNAL_VOICE:OPUS_SIGNAL_MUSIC)))return 3;
+    if(rate==96000&&opus_encoder_ctl(enc,OPUS_SET_QEXT(1)))return 3;
     int16_t pcm[3840];
     unsigned char packet[3826];
     uint32_t seed=0x18374ab2u;
