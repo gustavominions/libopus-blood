@@ -42,10 +42,17 @@ if [ "${FIXED:-0}" = 1 ]; then
 else
     make -s -C "$tmp/opus" -f Makefile.unix -j"${JOBS:-4}" CDEFINES="$defs" libopus.a
 fi
-cc $flags -I"$tmp/opus/include" "$test_dir/${bench}_bench.c" "$tmp/opus/libopus.a" -lm -o "$tmp/native"
+source="$test_dir/${bench}_bench.c"
+if [ "${VBR:-0}" = 1 ]; then
+    test "$bench" = projection
+    sed 's/OPUS_SET_VBR(0)/OPUS_SET_VBR(1)/' "$source" >"$tmp/vbr_bench.c"
+    source="$tmp/vbr_bench.c"
+fi
+cc $flags -I"$tmp/opus/include" "$source" "$tmp/opus/libopus.a" -lm -o "$tmp/native"
 cp "$root/package.blood" "$tmp/blood/"
 cp -R "$root/src" "$tmp/blood/"
 cp "$test_dir/${bench}_bench.blood.in" "$tmp/blood/main.blood"
+if [ "${VBR:-0}" = 1 ]; then sed -i 's/vbr:false/vbr:true/' "$tmp/blood/main.blood"; fi
 if [ "${FIXED:-0}" = 1 ]; then
     case "$bench" in
         codec) sed -i 's/OpusEncoder.new(/OpusFixedEncoder.new_res24(/;s/OpusDecoder.new_rate(/OpusFixedDecoder.new_res24(/;s/OpusEncScratch/OpusFixedEncScratch/;s/OpusScratch/OpusFixedScratch/' "$tmp/blood/main.blood" ;;
@@ -73,7 +80,7 @@ repeats = int(os.environ.get("REPEATS", "5"))
 if repeats < 3:
     raise SystemExit("use at least three repeats")
 
-print(f"native build: {native_mode}, fixed: {os.environ.get('FIXED', '0')}, blood parallel: {os.environ.get('BLOOD_PARALLEL', '0')}", flush=True)
+print(f"native build: {native_mode}, fixed: {os.environ.get('FIXED', '0')}, blood parallel: {os.environ.get('BLOOD_PARALLEL', '0')}, vbr: {os.environ.get('VBR', '0')}", flush=True)
 print("mode action format frames native_ms blood_ms blood/native checksum", flush=True)
 if bench == "codec":
     cases = [(p, a, "-") for p in ("silk", "hybrid", "celt") for a in ("encode", "decode")]

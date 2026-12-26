@@ -41,3 +41,11 @@ node --no-warnings "$tmp/run.mjs" "$tmp/codec.wasm" > "$tmp/actual"
 diff -u "$tmp/expected" "$tmp/actual"
 test "$(wc -l < "$tmp/actual")" = 2
 printf 'fixed projection: native/wasm checksums match\n'
+cp "$test_dir/wasm_projection_encode.blood.in" main.blood
+blood build opus.main --release -o "$tmp/native"
+blood build opus.main --release --target wasm32-wasip1 -o "$tmp/codec.wasm"
+BLOOD_THREADS=4 "$tmp/native" > "$tmp/expected"
+node --no-warnings "$tmp/run.mjs" "$tmp/codec.wasm" > "$tmp/actual"
+diff -u "$tmp/expected" "$tmp/actual"
+test "$(wc -l < "$tmp/actual")" = 2
+printf 'float projection encoder: native/wasm checksums match\n'

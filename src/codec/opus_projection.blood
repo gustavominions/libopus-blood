@@ -1101,7 +1101,7 @@ pub fn OpusProjectionEncoder.encode24(mut e: OpusProjectionEncoder, pcm: [i32]) 
     multi_encode(mut e.multistream, [], [], pcm, pcm.len(), e.matrix, e.dimension,e.matrix24)
 }
 
-/// opt-in parallel matrix input; packet encoding remains ordered.
+/// opt-in parallel input and independent streams when the packet budget permits.
 pub fn OpusProjectionEncoder.encode_parallel(mut e:OpusProjectionEncoder,pcm:[i16]) -> Option<Vec<u8>> needs {std.tasks.Tasks} {
     multi_encode_parallel(mut e.multistream,pcm,[],[],pcm.len(),e.matrix,e.dimension,[])
 }

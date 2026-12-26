@@ -34,7 +34,12 @@ int main(int argc,char **argv)
             int len=unhex(hex,bytes);
             int duration=opus_projection_decode(d,bytes,len,pcm,rate/50,0);
             opus_uint32 got;
-            if(opus_projection_decoder_ctl(d,OPUS_GET_FINAL_RANGE(&got))||duration!=rate/50||got!=range||len!=ch*80) {
+#ifdef ORACLE_VBR
+            int bad_length=len<=0;
+#else
+            int bad_length=len!=ch*80;
+#endif
+            if(opus_projection_decoder_ctl(d,OPUS_GET_FINAL_RANGE(&got))||duration!=rate/50||got!=range||bad_length) {
                 fprintf(stderr,"case %u rate %d ch %d frame %d duration %d/%d range %u/%u len %d/%d\n",id,rate,ch,f,duration,rate/50,got,range,len,ch*80);
                 return 5;
             }
@@ -43,6 +48,10 @@ int main(int argc,char **argv)
         opus_projection_encoder_destroy(e);
         opus_projection_decoder_destroy(d);
     }
+#ifdef ORACLE_VBR
+    printf("%d projection configurations, %d packets: native matrices, duration and range match\n",count,count*3);
+#else
     printf("%d projection configurations, %d packets: native matrices, duration, range and CBR match\n",count,count*3);
+#endif
     return count!=(argc>1?atoi(argv[1]):50);
 }

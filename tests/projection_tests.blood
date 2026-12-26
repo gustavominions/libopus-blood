@@ -421,3 +421,26 @@ test "parallel projection input preserves frame and analysis state" {
         assert fb.encode_float_parallel(fp) is .None
     }
 }
+
+test "parallel projection encoding preserves budgets and qext state" {
+    let ch=64u64
+    let a=match OpusProjectionEncoder.new_extended(48000,ch,.LowDelay) {.Some(v)=>v,_=>{assert false;return}}
+    let b=match OpusProjectionEncoder.new_extended(48000,ch,.LowDelay) {.Some(v)=>v,_=>{assert false;return}}
+    let pcm=Vec.filled(ch*960,0i32)
+    let seed:u32=0xf6a29821
+    provide {std.tasks.PoolTasks} {
+        for mode in 0..4u64 {
+            let bitrate=if mode==1 {-1i32} else if mode==2 {(ch*32000).to_i32()} else {(ch*256000).to_i32()}
+            let cfg=OpusConfig {complexity:3,bitrate,vbr:mode==0||mode==3}
+            assert a.configure_checked(cfg)&&b.configure_checked(cfg)
+            a.set_qext(mode==3)
+            b.set_qext(mode==3)
+            for n in [120u64,960] {
+                for i in 0..ch*n {seed=celt_rand(seed);pcm[i]=((seed>>8).to_i32()-8388608)/2}
+                let x=a.encode24(pcm[..ch*n])
+                let y=b.encode24_parallel(pcm[..ch*n])
+                assert x==y&&x is .Some(_)&&a.final_range()==b.final_range()
+            }
+        }
+    }
+}
