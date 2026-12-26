@@ -17,6 +17,26 @@ priv struct CeltFixedMdct {
     max_lm: u64
 }
 
+priv struct CeltFixedStandardPlans {
+    narrow:[CeltFixedFft;4]
+    precise:[CeltFixedFft;4]
+    wide:[CeltFixedFft;4]
+}
+
+priv const CELT_FIXED_STANDARD_PLANS:CeltFixedStandardPlans=CeltFixedStandardPlans {
+    narrow:[celt_fixed_fft_standard_plan(60,480,false),celt_fixed_fft_standard_plan(120,480,false),celt_fixed_fft_standard_plan(240,480,false),celt_fixed_fft_standard_plan(480,480,false)],
+    precise:[celt_fixed_fft_standard_plan(60,480,true),celt_fixed_fft_standard_plan(120,480,true),celt_fixed_fft_standard_plan(240,480,true),celt_fixed_fft_standard_plan(480,480,true)],
+    wide:[celt_fixed_fft_standard_plan(120,960,true),celt_fixed_fft_standard_plan(240,960,true),celt_fixed_fft_standard_plan(480,960,true),celt_fixed_fft_standard_plan(960,960,true)]
+}
+
+@inline(always)
+priv fn celt_fixed_mdct_plan(m:view CeltFixedMdct,lm:u64,t:view CeltFixedStandardPlans)->view CeltFixedFft from {m,t} {
+    if !m.standard {return m.fft[lm]}
+    if !m.qext {return t.narrow[lm]}
+    if m.short==120 {return t.precise[lm]}
+    t.wide[lm]
+}
+
 priv struct CeltFixedMdctScratch {
     fft: [CeltFixedComplex;1024] = [CeltFixedComplex {};1024]
 }
@@ -32,7 +52,7 @@ priv fn celt_fixed_mdct_new_mode(mode: CeltModeView,qext:bool) -> Option<CeltFix
     let maxn=mode.short<<mode.max_lm
     let m=CeltFixedMdct { qext,standard,qscale:if qext&&mode.rate==96000&&(mode.short==240||mode.short==180) {2} else {1},
         qtrig:Vec.with_capacity<i32>(if qext&&!standard {2*maxn} else {0}),qwindow:Vec.with_capacity<i32>(if qext&&!standard {mode.overlap} else {0}),
-        fft:Vec.with_capacity<CeltFixedFft>(mode.max_lm+1),trig:Vec.with_capacity<i16>(if !qext&&!standard {2*maxn} else {0}),window:Vec.with_capacity<i16>(if !qext&&!standard {mode.overlap} else {0}),
+        fft:Vec.with_capacity<CeltFixedFft>(if standard {0} else {mode.max_lm+1}),trig:Vec.with_capacity<i16>(if !qext&&!standard {2*maxn} else {0}),window:Vec.with_capacity<i16>(if !qext&&!standard {mode.overlap} else {0}),
         short:mode.short,overlap:mode.overlap,max_lm:mode.max_lm }
     if !standard {
         for i in 0..mode.overlap {
@@ -44,11 +64,10 @@ priv fn celt_fixed_mdct_new_mode(mode: CeltModeView,qext:bool) -> Option<CeltFix
     }
     for lm in 0..mode.max_lm+1 {
         let n=mode.short<<lm
-        // shorter plans use the largest plan's twiddles.
-        let plan=celt_fixed_fft_new_plan(n/2,maxn/2,standard,qext,lm==mode.max_lm)?
-        m.fft.push(plan)
         m.offset[lm]=if standard {2*maxn-2*n} else if qext {m.qtrig.len()} else {m.trig.len()}
         if standard {continue}
+        let plan=celt_fixed_fft_new_plan(n/2,maxn/2,false,qext,lm==mode.max_lm)?
+        m.fft.push(plan)
         for i in 0..n/2 {
             if qext {
                 let angle=6.2831853071795864769*(i.to_f64()+0.125)/(2*n).to_f64()
@@ -79,7 +98,7 @@ priv fn celt_fixed_mdct_forward(m: CeltFixedMdct,mut k: CeltFixedMdctScratch,x: 
     let half=n/2
     let ov=m.overlap
     if x.len()<n+ov || out.len()<n { return false }
-    let f=m.fft[lm]
+    let f=celt_fixed_mdct_plan(m,lm,CELT_FIXED_STANDARD_PLANS)
     let window=if m.standard&&!m.qext {CELT_FIX_WINDOW120[..]} else {m.window[..]}
     let qwindow=if m.standard&&m.qext {if m.short==120 {QEXT_WINDOW120[..]} else {QEXT_WINDOW240[..]}} else {m.qwindow[..]}
     let reverse=if f.reverse.is_empty() {match f.n {60=>CELT_FIX_REVERSE60[..],120=>CELT_FIX_REVERSE120[..],240=>CELT_FIX_REVERSE240[..],480=>CELT_FIX_REVERSE480[..],_=>CELT_FIX_REVERSE960[..]}} else {f.reverse[..]}
@@ -126,7 +145,7 @@ priv fn celt_fixed_mdct_forward(m: CeltFixedMdct,mut k: CeltFixedMdctScratch,x: 
     }
     let scale=f.scale_shift-1
     let head=fix_max(0,fix_min(scale,28-celt_fix_logi(peak)))
-    celt_fixed_fft_impl(f,m.fft[m.max_lm].twiddle,mut k.fft[..half],scale-head)
+    celt_fixed_fft_impl(f,if m.standard {f.twiddle[..]} else {m.fft[m.max_lm].twiddle[..]},mut k.fft[..half],scale-head)
     for i in 0..half {
         let a=celt_mdct_trig(m.qext,qtrig,trig,t+2*i)
         let b=celt_mdct_trig(m.qext,qtrig,trig,t+2*i+1)
@@ -238,7 +257,7 @@ priv fn celt_fixed_mdct_backward(m: CeltFixedMdct,mut k: CeltFixedMdctScratch,x:
     let half=n/2
     let ov=m.overlap
     if x.len()<n || out.len()<n+ov/2 { return false }
-    let f=m.fft[lm]
+    let f=celt_fixed_mdct_plan(m,lm,CELT_FIXED_STANDARD_PLANS)
     let window=if m.standard&&!m.qext {CELT_FIX_WINDOW120[..]} else {m.window[..]}
     let qwindow=if m.standard&&m.qext {if m.short==120 {QEXT_WINDOW120[..]} else {QEXT_WINDOW240[..]}} else {m.qwindow[..]}
     let reverse=if f.reverse.is_empty() {match f.n {60=>CELT_FIX_REVERSE60[..],120=>CELT_FIX_REVERSE120[..],240=>CELT_FIX_REVERSE240[..],480=>CELT_FIX_REVERSE480[..],_=>CELT_FIX_REVERSE960[..]}} else {f.reverse[..]}
@@ -263,7 +282,7 @@ priv fn celt_fixed_mdct_backward(m: CeltFixedMdct,mut k: CeltFixedMdctScratch,x:
         let yi=celt_ff_mult(b,x1,m.qext)-celt_ff_mult(a,x2,m.qext)
         k.fft[reverse[i].to_u64()]=CeltFixedComplex { r:yi,i:yr }
     }
-    celt_fixed_fft_impl(f,m.fft[m.max_lm].twiddle,mut k.fft[..half],pre-post)
+    celt_fixed_fft_impl(f,if m.standard {f.twiddle[..]} else {m.fft[m.max_lm].twiddle[..]},mut k.fft[..half],pre-post)
     i=0
     if !m.qext {while i+4<=half {mdct_backward_post4(trig,k,t,n,ov,i,post,mut out);i+=4}}
     for i in i..half {

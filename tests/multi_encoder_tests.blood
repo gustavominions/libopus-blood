@@ -498,8 +498,8 @@ test "fixed multistream templates retain independent state" {
             assert d.decoders[i].sample_rate()==rate
             assert d.decoders[i].state.channels==if i<2 {2} else {1}
             assert e.encoders[i].state.channels==d.decoders[i].state.channels
-            assert d.decoders[i].mdct.fft[3].n==if rate==96000 {960} else {480}
-            assert e.encoders[i].mdct.fft[3].n==d.decoders[i].mdct.fft[3].n
+            assert celt_fixed_mdct_plan(d.decoders[i].mdct,3,CELT_FIXED_STANDARD_PLANS).n==if rate==96000 {960} else {480}
+            assert celt_fixed_mdct_plan(e.encoders[i].mdct,3,CELT_FIXED_STANDARD_PLANS).n==celt_fixed_mdct_plan(d.decoders[i].mdct,3,CELT_FIXED_STANDARD_PLANS).n
         }
         assert d.decoders[1].set_gain(128)
         assert d.decoders[0].state.celt.mem.is_empty()&&d.decoders[1].state.celt.mem.is_empty()

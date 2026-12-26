@@ -72,24 +72,32 @@ priv fn celt_fixed_fft_new_mode(n: u64,base: u64,standard: bool,qext:bool) -> Op
 }
 
 @overflow(wrap)
+priv fn celt_fixed_fft_standard_plan(n:u64,base:u64,qext:bool)->CeltFixedFft {
+    let scale_shift=celt_fix_logi(n.to_i32())
+    let scale=if qext {(((1073741824i64<<scale_shift.to_i64())+n.to_i64()/2)/n.to_i64()).to_i32()} else {((1073741824+n.to_i32()/2)/n.to_i32())>>(15-scale_shift)}
+    let f=CeltFixedFft {n,base,qext,standard:true,twiddle:Vec.new<[i32;2]>(),reverse:Vec.new<u16>(),scale,scale_shift}
+    match n {
+        60=>{f.levels=3;f.radix=[5,3,4,0,0,0,0,0,0,0];f.remaining=[12,4,1,0,0,0,0,0,0,0]}
+        120=>{f.levels=4;f.radix=[5,3,2,4,0,0,0,0,0,0];f.remaining=[24,8,4,1,0,0,0,0,0,0]}
+        240=>{f.levels=4;f.radix=[5,3,4,4,0,0,0,0,0,0];f.remaining=[48,16,4,1,0,0,0,0,0,0]}
+        480=>{f.levels=5;f.radix=[5,3,4,2,4,0,0,0,0,0];f.remaining=[96,32,8,4,1,0,0,0,0,0]}
+        960=>{f.levels=5;f.radix=[5,3,4,4,4,0,0,0,0,0];f.remaining=[192,64,16,4,1,0,0,0,0,0]}
+        _=>{}
+    }
+    f
+}
+
+@overflow(wrap)
 priv fn celt_fixed_fft_new_plan(n:u64,base:u64,standard:bool,qext:bool,twiddles:bool)->Option<CeltFixedFft> {
     let max=if qext {1024u64} else {512u64}
     if n<2 || n>max || base<n || base>max || base%n!=0 { return .None }
     let ratio=base/n
     if ratio&(ratio-1)!=0 { return .None }
+    let native=standard&&(base==480||qext&&base==960)
+    if native&&(n==60||n==120||n==240||n==480||n==960) {return .Some(celt_fixed_fft_standard_plan(n,base,qext))}
     let scale_shift=celt_fix_logi(n.to_i32())
     let scale=if qext {(((1073741824i64<<scale_shift.to_i64())+n.to_i64()/2)/n.to_i64()).to_i32()} else if n==1u64<<scale_shift.to_u64() { 32767 } else { ((1073741824+n.to_i32()/2)/n.to_i32())>>(15-scale_shift) }
-    let f=CeltFixedFft { n,base,qext,standard:standard&&(base==480||qext&&base==960),twiddle:Vec.new<[i32;2]>(),reverse:Vec.new<u16>(),scale,scale_shift }
-    if f.standard {
-        match n {
-            60=>{f.levels=3;f.radix=[5,3,4,0,0,0,0,0,0,0];f.remaining=[12,4,1,0,0,0,0,0,0,0];return .Some(f)}
-            120=>{f.levels=4;f.radix=[5,3,2,4,0,0,0,0,0,0];f.remaining=[24,8,4,1,0,0,0,0,0,0];return .Some(f)}
-            240=>{f.levels=4;f.radix=[5,3,4,4,0,0,0,0,0,0];f.remaining=[48,16,4,1,0,0,0,0,0,0];return .Some(f)}
-            480=>{f.levels=5;f.radix=[5,3,4,2,4,0,0,0,0,0];f.remaining=[96,32,8,4,1,0,0,0,0,0];return .Some(f)}
-            960=>{f.levels=5;f.radix=[5,3,4,4,4,0,0,0,0,0];f.remaining=[192,64,16,4,1,0,0,0,0,0];return .Some(f)}
-            _=>{}
-        }
-    }
+    let f=CeltFixedFft { n,base,qext,standard:native,twiddle:Vec.new<[i32;2]>(),reverse:Vec.new<u16>(),scale,scale_shift }
     let value=n
     let p:u64=4
     loop {

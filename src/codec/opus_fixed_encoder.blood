@@ -409,7 +409,7 @@ priv fn fixed_enc_packet_core(mut e:OpusFixedEncoderState,mode:CeltModeView,mdct
         }
         read_pos=e.analysis[0].info.read_pos
         read_part=e.analysis[0].info.read_part
-        fixed_info_run_lookahead(mut e.analysis[0],mut k.analysis[0],mdct.fft[3],k.analysis_input,chans,e.rate,e.celt.lsb,n)
+        fixed_info_run_lookahead(mut e.analysis[0],mut k.analysis[0],celt_fixed_mdct_plan(mdct,3,CELT_FIXED_STANDARD_PLANS),k.analysis_input,chans,e.rate,e.celt.lsb,n)
         info=info_get(mut e.analysis[0].info,n,e.rate)
     } else if !e.analysis.is_empty()&&e.analysis[0].info.started {e.analysis.clear()}
     if !silent||!e.analysis_enabled {e.s.voice=-1}

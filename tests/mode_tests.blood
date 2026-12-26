@@ -918,7 +918,11 @@ test "qext fixed mdct uses q31 coefficients" {
             assert QEXT_WINDOW120[0]==144497
             assert QEXT_WINDOW120[119]==2147483643
             assert QEXT_FFT960[0][0]==2147483647
-            for lm in 0..m.max_lm+1 {assert m.fft[lm].standard&&m.fft[lm].twiddle.is_empty()}
+            assert m.fft.is_empty()
+            for lm in 0..m.max_lm+1 {
+                let plan=celt_fixed_mdct_plan(m,lm,CELT_FIXED_STANDARD_PLANS)
+                assert plan.standard&&plan.twiddle.is_empty()
+            }
             assert m.qtrig.is_empty()
             let k=CeltFixedMdctScratch {}
             let input=[0i32;1080]
@@ -1056,7 +1060,7 @@ test "qext 96k mode has native transform dimensions" {
         assert m.max_lm==3
         assert m.effective==21
         if celt_fixed_mdct_new_mode(celt_mode_view(m,CELT_STATIC_MODE_TABLES),true) is .Some(mdct) {
-            assert mdct.fft[3].n==960
+            assert celt_fixed_mdct_plan(mdct,3,CELT_FIXED_STANDARD_PLANS).n==960
             assert mdct.qscale==2
             assert mdct.qwindow.is_empty()
             assert celt_plc_window(mdct,0)==(36124>>16)
@@ -2991,6 +2995,26 @@ test "planar 96 khz transform preserves scalar bits" {
             assert celt_transform_backward_scalar(mode,mut a,f[..half],lm,mut y[..half+mode.overlap/2])
             assert celt_transform_backward(mode,mut b,g[..half],lm,mut z[..half+mode.overlap/2])
             for i in 0..half+mode.overlap/2 {assert y[i].to_bits()==z[i].to_bits()}
+        }
+    }
+}
+
+test "fixed standard mdct plans do not allocate" {
+    for rate in [48000u64,96000] {
+        let mode=match celt_mode_new_qext(rate,rate/50) {.Some(v)=>v,_=>{assert false;return}}
+        for qext in [false,true] {
+            if rate==96000&&!qext {continue}
+            let before=std.perf.heap_allocs()
+            let m=match celt_fixed_mdct_new_mode(celt_mode_view(mode,CELT_STATIC_MODE_TABLES),qext) {.Some(v)=>v,_=>{assert false;return}}
+            assert m.fft.is_empty()
+            for lm in 0..4u64 {
+                let plan=celt_fixed_mdct_plan(m,lm,CELT_FIXED_STANDARD_PLANS)
+                assert plan.n==(rate/800)<<lm
+                assert plan.base==rate/100
+                assert plan.qext==qext&&plan.standard
+                assert plan.reverse.is_empty()&&plan.twiddle.is_empty()
+            }
+            assert std.perf.heap_allocs()==before
         }
     }
 }
