@@ -8,10 +8,10 @@
 int main(int argc,char **argv)
 {
     if(argc!=4)return 1;
-    if(strcmp(argv[1],"large")&&strcmp(argv[1],"medium")&&strcmp(argv[1],"small"))return 1;
+    if(strcmp(argv[1],"large")&&strcmp(argv[1],"medium")&&strcmp(argv[1],"small")&&strcmp(argv[1],"compact"))return 1;
     if(strcmp(argv[2],"encode")&&strcmp(argv[2],"decode")&&strcmp(argv[2],"loss")&&strcmp(argv[2],"fec_fallback"))return 1;
     if(strcmp(argv[3],"16")&&strcmp(argv[3],"24")&&strcmp(argv[3],"float"))return 1;
-    int ch=!strcmp(argv[1],"large")?169:!strcmp(argv[1],"medium")?36:4;
+    int ch=!strcmp(argv[1],"large")?169:!strcmp(argv[1],"medium")?36:!strcmp(argv[1],"compact")?16:4;
     int decode=strcmp(argv[2],"encode")!=0,is_float=!strcmp(argv[3],"float"),is24=!strcmp(argv[3],"24");
     int recovery=!strcmp(argv[2],"loss")||!strcmp(argv[2],"fec_fallback");
     int streams,coupled,err,size,sz=ch*960,cap=ch*1276;

@@ -128,7 +128,8 @@ elif bench == "codec":
     cases = [(p, a, "-") for p in ("silk", "hybrid", "celt") for a in ("encode", "decode")]
 else:
     actions = ("loss", "fec_fallback") if os.environ.get("RECOVERY") == "1" else ("encode", "decode")
-    cases = [(p, a, f) for p in ("small", "medium", "large") for a in actions for f in ("16", "24", "float")]
+    profiles = ("small", "compact", "medium", "large") if os.environ.get("COMPACT") == "1" else ("small", "medium", "large")
+    cases = [(p, a, f) for p in profiles for a in actions for f in ("16", "24", "float")]
 for profile, action, fmt in cases:
     values = {"native": [], "port": []}
     cpu_values = {"native": [], "port": []}
@@ -158,7 +159,7 @@ for profile, action, fmt in cases:
                 raise SystemExit("unexpected codec mode")
         frames = 2048 if action == "encode" else 16384
     else:
-        frames = {"small": 512, "medium": 128, "large": 32}[profile]
+        frames = {"small": 512, "compact": 512, "medium": 128, "large": 32}[profile]
     native, port = (statistics.median(values[k]) for k in ("native", "port"))
     native_cpu, port_cpu = (statistics.median(cpu_values[k]) for k in ("native", "port"))
     print(f"{profile} {action} {fmt} {frames} {native:.2f} {port:.2f} {port/native:.3f} {'exact' if exact else 'different'} {native_cpu:.2f} {port_cpu:.2f} {port_cpu/native_cpu:.3f}", flush=True)

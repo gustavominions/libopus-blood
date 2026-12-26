@@ -185,8 +185,10 @@ priv fn opus_fixed_multi_run_parallel(mut d:OpusFixedMultiDecoder,packet:[u8],ca
 
 @overflow(wrap)
 priv fn opus_fixed_multi_run_parallel_mode(mut d:OpusFixedMultiDecoder,packet:[u8],capacity:u64,fec:u64)->Option<u64> needs {std.tasks.Tasks} {
-    let width=std.tasks.Tasks.width()
-    let minimum=if fec>=480*d.scale/d.downsample||fec==0&&!packet.is_empty()&&opus.packet.frame_samples(packet[0])>=480 {16u64} else {32u64}
+    let workers=std.tasks.Tasks.width()
+    let frame=if packet.is_empty()||fec!=0 {0u64} else {opus.packet.frame_samples(packet[0])}
+    let minimum=if fec>=960*d.scale/d.downsample||frame>=960 {8u64} else if fec>=480*d.scale/d.downsample||frame>=480 {16u64} else {32u64}
+    let width=if d.streams<16 {std.num.min(workers,4u64)} else {workers}
     if d.streams<minimum||width<=1 {return opus_fixed_multi_run(mut d,packet,capacity,fec)}
     if fec!=0&&(fec>OPUS_MAX_SAMPLES*d.scale/d.downsample||fec%(120*d.scale/d.downsample)!=0) {return .None}
     let at=0u64
@@ -663,15 +665,20 @@ priv fn fixed_multi_encode_parallel_into(mut e:OpusFixedMultiEncoder,pcm:[i16],r
     out.clear()
     let channels=e.channels
     let width=std.tasks.Tasks.width()
-    if width<=1||e.streams<32||e.family==1||dimension!=0&&channels<64 {return fixed_multi_encode_mixed_into(mut e,pcm,res,fp,projection,dimension,false,mut out)}
+    if width<=1||e.streams<8||e.family==1 {return fixed_multi_encode_mixed_into(mut e,pcm,res,fp,projection,dimension,false,mut out)}
     let length=if !fp.is_empty() {fp.len()} else if res.is_empty() {pcm.len()} else {res.len()}
     if length==0||length%channels!=0 {return .None}
     let coded=e.encoders[0].state.channels
     let samples=fixed_enc_frame_size(e.encoders[0],length/channels*coded,OPUS_MAX_PACKET)?
-    if samples<64 {return fixed_multi_encode_mixed_into(mut e,pcm,res,fp,projection,dimension,false,mut out)}
+    let minimum=if samples>=e.rate/50 {8u64} else if samples>=e.rate/100 {16u64} else {32u64}
+    if samples<64||e.streams<minimum {return fixed_multi_encode_mixed_into(mut e,pcm,res,fp,projection,dimension,false,mut out)}
     for i in 0..std.num.min(fp.len(),samples*channels) {if !fp[i].is_finite() {return .None}}
     if dimension==0 {return fixed_multi_encode_streams_parallel_into(mut e,pcm,res,fp,length,samples,false,mut out)}
     if e.mixed.len()<samples*channels {e.mixed=Vec.filled(samples*channels,0i32)}
+    if channels<64 {
+        fixed_project_mix_input(projection,dimension,channels,pcm,res,fp,e.res24,mut e.mixed[..samples*channels])
+        return fixed_multi_encode_streams_parallel_into(mut e,pcm,res,fp,length,samples,true,mut out)
+    }
     let chunk=((samples+width-1)/width+3)/4*4*channels
     let res24=e.res24
     std.tasks.par_for_chunks_mut(mut e.mixed[..samples*channels],chunk,|i,mut out| {
@@ -682,8 +689,7 @@ priv fn fixed_multi_encode_parallel_into(mut e:OpusFixedMultiEncoder,pcm:[i16],r
             if res.is_empty() {res[..0]} else {res[at..end]},
             if fp.is_empty() {fp[..0]} else {fp[at..end]},res24,mut out)
     })
-    if e.streams>=32&&e.family!=1 {return fixed_multi_encode_streams_parallel_into(mut e,pcm,res,fp,length,samples,true,mut out)}
-    fixed_multi_encode_mixed_into(mut e,pcm,res,fp,projection,dimension,true,mut out)
+    fixed_multi_encode_streams_parallel_into(mut e,pcm,res,fp,length,samples,true,mut out)
 }
 
 priv struct FixedParallelEncodeGroup {

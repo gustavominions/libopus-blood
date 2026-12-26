@@ -530,49 +530,53 @@ test "parallel encoder commit stops at first failed stream" {
 }
 
 test "parallel raw multistream preserves mapping and packet budget" {
-    let ch=66u64
-    let mapping=[255u8;66]
-    for i in 0..64u64 {mapping[i]=((i*17)%64).to_u8()}
-    mapping[64]=0
-    let a=match OpusMultiEncoder.new(48000,ch,33,31,mapping,.Audio) {.Some(v)=>v,_=>{assert false;return}}
-    let b=match OpusMultiEncoder.new(48000,ch,33,31,mapping,.Audio) {.Some(v)=>v,_=>{assert false;return}}
-    let f=match OpusFixedMultiEncoder.new_res24(48000,ch,33,31,mapping,.Audio) {.Some(v)=>v,_=>{assert false;return}}
-    let g=match OpusFixedMultiEncoder.new_res24(48000,ch,33,31,mapping,.Audio) {.Some(v)=>v,_=>{assert false;return}}
-    let seed:u32=0x17fcab3e
-    let pcm=Vec.filled(ch*960,0i16)
-    let pcm24=Vec.filled(pcm.len(),0i32)
-    let fp=Vec.filled(pcm.len(),0f32)
-    f.set_analysis_enabled(true)
-    g.set_analysis_enabled(true)
-    let out=Vec.new<u8>()
-    let fixed_out=Vec.new<u8>()
-    provide {std.tasks.PoolTasks} {
-        for mode in 0..5u64 {
-            let bitrate=if mode==0 {-1i32} else if mode==1 {500*ch.to_i32()} else {(ch*32000).to_i32()}
-            let cfg=OpusConfig {complexity:10,bitrate,vbr:mode==2||mode==4,dtx:true}
-            assert a.configure_checked(cfg)&&b.configure_checked(cfg)&&f.configure_checked(cfg)&&g.configure_checked(cfg)
-            a.set_qext(mode==4)
-            b.set_qext(mode==4)
-            f.set_qext(mode==4)
-            g.set_qext(mode==4)
-            for units in [1u64,4,8] {
-                assert a.set_frame_duration(units)&&b.set_frame_duration(units)&&f.set_frame_duration(units)&&g.set_frame_duration(units)
-                let n=if units<8 {2*120*units} else {960u64}
-                for i in 0..ch*n {
-                    seed=celt_rand(seed)
-                    pcm24[i]=if units==4 {0} else {seed.to_i32()>>10}
-                    pcm[i]=(pcm24[i]>>8).to_i16()
-                    fp[i]=pcm24[i].to_f32()/8388608.0
+    for ch in [38u64,66] {
+        let used=ch-2
+        let coupled=if ch==66 {31u64} else {9u64}
+        let streams=used-coupled
+        let mapping=Vec.filled(ch,255u8)
+        for i in 0..used {mapping[i]=((i*17)%used).to_u8()}
+        mapping[used]=0
+        let a=match OpusMultiEncoder.new(48000,ch,streams,coupled,mapping,.Audio) {.Some(v)=>v,_=>{assert false;return}}
+        let b=match OpusMultiEncoder.new(48000,ch,streams,coupled,mapping,.Audio) {.Some(v)=>v,_=>{assert false;return}}
+        let f=match OpusFixedMultiEncoder.new_res24(48000,ch,streams,coupled,mapping,.Audio) {.Some(v)=>v,_=>{assert false;return}}
+        let g=match OpusFixedMultiEncoder.new_res24(48000,ch,streams,coupled,mapping,.Audio) {.Some(v)=>v,_=>{assert false;return}}
+        let seed:u32=0x17fcab3e
+        let pcm=Vec.filled(ch*960,0i16)
+        let pcm24=Vec.filled(pcm.len(),0i32)
+        let fp=Vec.filled(pcm.len(),0f32)
+        f.set_analysis_enabled(true)
+        g.set_analysis_enabled(true)
+        let out=Vec.new<u8>()
+        let fixed_out=Vec.new<u8>()
+        provide {std.tasks.PoolTasks} {
+            for mode in 0..5u64 {
+                let bitrate=if mode==0 {-1i32} else if mode==1 {500*ch.to_i32()} else {(ch*32000).to_i32()}
+                let cfg=OpusConfig {complexity:10,bitrate,vbr:mode==2||mode==4,dtx:true}
+                assert a.configure_checked(cfg)&&b.configure_checked(cfg)&&f.configure_checked(cfg)&&g.configure_checked(cfg)
+                a.set_qext(mode==4)
+                b.set_qext(mode==4)
+                f.set_qext(mode==4)
+                g.set_qext(mode==4)
+                for units in [1u64,4,8] {
+                    assert a.set_frame_duration(units)&&b.set_frame_duration(units)&&f.set_frame_duration(units)&&g.set_frame_duration(units)
+                    let n=if units<8 {2*120*units} else {960u64}
+                    for i in 0..ch*n {
+                        seed=celt_rand(seed)
+                        pcm24[i]=if units==4 {0} else {seed.to_i32()>>10}
+                        pcm[i]=(pcm24[i]>>8).to_i16()
+                        fp[i]=pcm24[i].to_f32()/8388608.0
+                    }
+                    let x=if units==1 {a.encode(pcm[..ch*n])} else if units==4 {a.encode24(pcm24[..ch*n])} else {a.encode_float(fp[..ch*n])}
+                    let y=if units==1 {b.encode_parallel_into(pcm[..ch*n],mut out)} else if units==4 {b.encode24_parallel_into(pcm24[..ch*n],mut out)} else {b.encode_float_parallel_into(fp[..ch*n],mut out)}
+                    assert y==.Some(out.len())&&x==.Some(out.clone())&&a.final_range()==b.final_range()
+                    let xf=if units==1 {f.encode(pcm[..ch*n])} else if units==4 {f.encode24(pcm24[..ch*n])} else {f.encode_float(fp[..ch*n])}
+                    let yf=if units==1 {g.encode_parallel_into(pcm[..ch*n],mut fixed_out)} else if units==4 {g.encode24_parallel_into(pcm24[..ch*n],mut fixed_out)} else {g.encode_float_parallel_into(fp[..ch*n],mut fixed_out)}
+                    assert yf==.Some(fixed_out.len())&&xf==.Some(fixed_out.clone())&&f.final_range()==g.final_range()
                 }
-                let x=if units==1 {a.encode(pcm[..ch*n])} else if units==4 {a.encode24(pcm24[..ch*n])} else {a.encode_float(fp[..ch*n])}
-                let y=if units==1 {b.encode_parallel_into(pcm[..ch*n],mut out)} else if units==4 {b.encode24_parallel_into(pcm24[..ch*n],mut out)} else {b.encode_float_parallel_into(fp[..ch*n],mut out)}
-                assert y==.Some(out.len())&&x==.Some(out.clone())&&a.final_range()==b.final_range()
-                let xf=if units==1 {f.encode(pcm[..ch*n])} else if units==4 {f.encode24(pcm24[..ch*n])} else {f.encode_float(fp[..ch*n])}
-                let yf=if units==1 {g.encode_parallel_into(pcm[..ch*n],mut fixed_out)} else if units==4 {g.encode24_parallel_into(pcm24[..ch*n],mut fixed_out)} else {g.encode_float_parallel_into(fp[..ch*n],mut fixed_out)}
-                assert yf==.Some(fixed_out.len())&&xf==.Some(fixed_out.clone())&&f.final_range()==g.final_range()
             }
+            if std.tasks.Tasks.width()>1 {assert !b.parallel.is_empty()&&!g.parallel.is_empty()}
         }
-        if std.tasks.Tasks.width()>1 {assert !b.parallel.is_empty()&&!g.parallel.is_empty()}
     }
 }
 
