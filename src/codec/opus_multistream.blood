@@ -538,7 +538,7 @@ priv fn multi_encode_parallel_into(mut e:OpusMultiEncoder,pcm16:[i16],pcmf:[f32]
     if length==0||length%channels!=0 {return .None}
     let coded=e.encoders[0].channels
     let samples=enc_frame_size(e.encoders[0],length/channels*coded,OPUS_MAX_PACKET)?
-    let minimum=if surround {if samples>=e.rate/25 {3u64} else {8u64}} else if samples>=e.rate/50 {8u64} else if samples>=e.rate/100 {16u64} else {32u64}
+    let minimum=if surround {if samples>=e.rate/100 {3u64} else {8u64}} else if samples>=e.rate/50 {8u64} else if samples>=e.rate/100 {16u64} else {32u64}
     if samples<64||e.streams<minimum {return multi_encode_mixed_into(mut e,pcm16,pcmf,pcm24,length,projection,dimension,projection24,false,mut out)}
     if !pcmf.is_empty() {for i in 0..samples*channels {if !pcmf[i].is_finite() {return .None}}}
     multi_prepare_surround(mut e,samples,pcm16,pcmf,pcm24)

@@ -1,0 +1,42 @@
+namespace opus
+@overflow(wrap)
+pub fn main()->u8 needs {std.sys.Stdio,std.sys.Env} fails {std.sys.IoError} {
+    let args=std.os.args()
+    if args.len()!=5 {return 1}
+    let ch=std.num.parse_u64(args[0])??0
+    let rate=std.num.parse_u64(args[1])??0
+    let ms=std.num.parse_u64(args[2])??0
+    let vbr=args[3]=="vbr"
+    let fmt=args[4]
+    if (ch!=6&&ch!=8)||(rate!=48000&&rate!=96000)||(ms!=10&&ms!=20&&ms!=60&&ms!=120) {return 1}
+    let n=rate*ms/1000
+    let sz=n*ch
+    let enc=match OpusMultiEncoder.new_surround(rate,ch,1,.LowDelay) {.Some(v)=>v,_=>return 2}
+    if !enc.configure_checked(OpusConfig {bitrate:(48000*ch).to_i32(),vbr,complexity:6,signal:.Music}) {return 3}
+    enc.set_qext(false)
+    let pcm=Vec.filled(32*sz,0i16)
+    let pcm24=Vec.filled(32*sz,0i32)
+    let fp=Vec.filled(32*sz,0f32)
+    let seed=0x571694c2u32
+    for i in 0..pcm.len() {
+        seed=celt_rand(seed)
+        pcm[i]=(seed>>16).to_u16().to_i16()/(1+(i%ch).to_i16())
+        pcm24[i]=((seed>>8).to_i32()-8388608)/(1+(i%ch).to_i32())
+        fp[i]=pcm24[i].to_f32()/8388608.0
+    }
+    let p=Vec.new<u8>()
+    let h=14695981039346656037u64
+    let rh=h
+    for t in 0..if ms<=20 {1024u64} else {160u64} {
+        let at=t%32*sz
+        let got=if fmt=="float" {enc.encode_float_into(fp[at..at+sz],mut p)} else if fmt=="24" {enc.encode24_into(pcm24[at..at+sz],mut p)} else {enc.encode_into(pcm[at..at+sz],mut p)}
+        let len=match got {.Some(v)=>v,_=>return 4}
+        rh=(rh^len)*1099511628211
+        rh=(rh^enc.final_range().to_u64())*1099511628211
+        h=(h^len)*1099511628211
+        h=(h^enc.final_range().to_u64())*1099511628211
+        for b in p {h=(h^b.to_u64())*1099511628211}
+    }
+    std.sys.Stdio.write_out(std.bytes.of_str("$h $rh\n"))?
+    0
+}

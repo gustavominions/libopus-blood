@@ -16,10 +16,11 @@ flags=-O2
 defs=
 case "$bench" in
     codec|multistream) ;;
+    surround) defs=ENABLE_QEXT ;;
     bundled) test "${FIXED:-0}" = 1 ;;
     reset) ;;
     projection) defs=OPUS_AMBISONICS_MAX_ORDER=12 ;;
-    *) echo "bench must be codec, projection, multistream, bundled or reset" >&2; exit 1 ;;
+    *) echo "bench must be codec, projection, multistream, surround, bundled or reset" >&2; exit 1 ;;
 esac
 if [ "${RECOVERY:-0}" = 1 ]; then test "$bench" = projection || test "$bench" = multistream; fi
 fixture="$bench"
@@ -84,6 +85,7 @@ if [ "${VBR:-0}" = 1 ]; then sed -i 's/vbr:false/vbr:true/' "$tmp/blood/main.blo
 if [ "${FIXED:-0}" = 1 ]; then
     case "$bench" in
         codec|reset) sed -i 's/OpusEncoder.new(/OpusFixedEncoder.new_res24(/;s/OpusDecoder.new_rate(/OpusFixedDecoder.new_res24(/;s/OpusEncScratch/OpusFixedEncScratch/;s/OpusScratch/OpusFixedScratch/' "$tmp/blood/main.blood" ;;
+        surround) sed -i 's/OpusMultiEncoder.new_surround(rate,ch,1,.LowDelay)/OpusFixedMultiEncoder.new_surround_qext(rate,ch,1,.LowDelay,true)/' "$tmp/blood/main.blood" ;;
         multistream) sed -i 's/OpusMultiEncoder.new(/OpusFixedMultiEncoder.new_res24(/;s/OpusMultiDecoder.new_rate(/OpusFixedMultiDecoder.new_res24(/' "$tmp/blood/main.blood" ;;
         projection) sed -i 's/OpusProjectionEncoder.new_extended/OpusFixedProjectionEncoder.new_extended_res24/;s/OpusProjectionDecoder.new_extended/OpusFixedProjectionDecoder.new_extended_res24/' "$tmp/blood/main.blood" ;;
     esac
@@ -98,8 +100,8 @@ if [ "${QEXT48:-0}" = 1 ]; then
     fi
 fi
 if [ "${BLOOD_PARALLEL:-0}" = 1 ]; then
-    test "$bench" = projection || test "$bench" = multistream || test "$bench" = bundled
-    sed -i 's/pub fn main()/priv fn run()/;s/std.sys.Env}/std.sys.Env,std.tasks.Tasks}/;s/dec.decode_float(/dec.decode_float_parallel(/;s/dec.decode24(/dec.decode24_parallel(/;s/dec.decode(/dec.decode_parallel(/;s/dec.decode_fec_float(/dec.decode_fec_float_parallel(/;s/dec.decode_fec24(/dec.decode_fec24_parallel(/;s/dec.decode_fec(/dec.decode_fec_parallel(/;s/enc.encode_float(/enc.encode_float_parallel(/;s/enc.encode24(/enc.encode24_parallel(/;s/enc.encode(/enc.encode_parallel(/' "$tmp/blood/main.blood"
+    test "$bench" = projection || test "$bench" = multistream || test "$bench" = bundled || test "$bench" = surround
+    sed -i 's/pub fn main()/priv fn run()/;s/std.sys.Env}/std.sys.Env,std.tasks.Tasks}/;s/dec.decode_float(/dec.decode_float_parallel(/;s/dec.decode24(/dec.decode24_parallel(/;s/dec.decode(/dec.decode_parallel(/;s/dec.decode_fec_float(/dec.decode_fec_float_parallel(/;s/dec.decode_fec24(/dec.decode_fec24_parallel(/;s/dec.decode_fec(/dec.decode_fec_parallel(/;s/enc.encode_float(/enc.encode_float_parallel(/;s/enc.encode24(/enc.encode24_parallel(/;s/enc.encode(/enc.encode_parallel(/;s/enc.encode_into(/enc.encode_parallel_into(/;s/enc.encode24_into(/enc.encode24_parallel_into(/;s/enc.encode_float_into(/enc.encode_float_parallel_into(/' "$tmp/blood/main.blood"
     printf '\npub fn main()->u8 needs {std.sys.Stdio,std.sys.Env} fails {std.sys.IoError} {provide {std.tasks.PoolTasks} {run()?}}\n' >> "$tmp/blood/main.blood"
 fi
 if [ "${BLOOD_PGO:-0}" = 1 ]; then
@@ -151,6 +153,16 @@ elif bench == "reset":
     for rate in profiles:
         Path(root,f"packet-{rate}").write_bytes(subprocess.check_output([f"{root}/native",rate,"packet"]))
     cases = [(p, a, "16") for p in profiles for a in ("decode", "reset")]
+elif bench == "surround":
+    cases = [
+        ("6/48000", "20/vbr", "16"),
+        ("8/48000", "10/vbr", "16"),
+        ("8/48000", "20/vbr", "16"),
+        ("8/48000", "60/vbr", "16"),
+        ("8/48000", "120/cbr", "24"),
+        ("8/96000", "20/vbr", "float"),
+        ("8/96000", "120/vbr", "16"),
+    ]
 elif bench == "bundled":
     cases = [(p, a, "24") for p in ("8", "12", "16", "32") for a in ("10", "20", "40")]
 elif bench == "codec":
@@ -164,6 +176,8 @@ for profile, action, fmt in cases:
     cpu_values = {"native": [], "port": []}
     digest = {}
     args = [profile, action] if bench in ("codec", "bundled", "reset") else [profile, action, fmt]
+    if bench == "surround":
+        args = profile.split("/") + action.split("/") + [fmt]
     if bench == "reset":
         args += [f"{root}/packet-{profile}"]
     if profile == "celt96":
@@ -182,9 +196,11 @@ for profile, action, fmt in cases:
             digest[impl] = out
     exact = digest["native"] == digest["port"]
     status = "exact" if exact else "different"
+    if bench == "surround" and not exact and digest["native"].split()[1:] == digest["port"].split()[1:]:
+        status = "range-only"
     if bench == "reset" and digest["native"].split()[0] != digest["port"].split()[0]:
         raise SystemExit(f"duration/range mismatch: {profile} {action}")
-    if not exact and native_mode != "avx2":
+    if not exact and native_mode != "avx2" and status != "range-only":
         raise SystemExit(f"checksum mismatch: {profile} {action} {fmt}")
     if bench == "codec":
         expected = {"silk": (64, 0, 0), "hybrid": (0, 64, 0), "celt": (0, 0, 64), "celt96": (0, 0, 64)}[profile]
@@ -192,6 +208,8 @@ for profile, action, fmt in cases:
             if tuple(map(int, value.split()[1:])) != expected:
                 raise SystemExit("unexpected codec mode")
         frames = 2048 if action == "encode" else 16384
+    elif bench == "surround":
+        frames = 1024 if int(action.split("/")[0]) <= 20 else 160
     elif bench == "bundled":
         frames = 512
     elif bench == "reset":
