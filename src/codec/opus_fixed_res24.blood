@@ -403,6 +403,46 @@ priv fn celt_fixed_preemphasis24(rate:u64,pcm:[i32],mut out:[i32],stride:u64,ups
 priv fn celt_fixed_preemphasis24_mode(rate:u64,qext:bool,pcm:[i32],mut out:[i32],stride:u64,upsample:u64,mem:i32) -> i32 {
     let c=celt_fixed_preemph_mode(rate,qext)
     let m=mem
+    if out.is_empty() {return mem}
+    if upsample==1 {
+        if c[1]==0 {
+            out[0]=(fix_limit(pcm[0],-16777216,16777216)<<4)-mem
+            let shift=std.simd.i32x4.splat(4)
+            let coef=std.simd.i32x4.splat(c[0])
+            let i=1u64
+            while i+4<=out.len() {
+                let at=i*stride
+                let v=if stride==1 {std.simd.i32x4.load_slice(pcm,at)} else {std.simd.i32x4.from_array([pcm[at],pcm[at+stride],pcm[at+2*stride],pcm[at+3*stride]])}
+                let p=if stride==1 {std.simd.i32x4.load_slice(pcm,at-1)} else {std.simd.i32x4.from_array([pcm[at-stride],pcm[at],pcm[at+stride],pcm[at+2*stride]])}
+                let x=std.simd.i32x4.clamp(v,-16777216,16777216)<<shift
+                let last=std.simd.i32x4.clamp(p,-16777216,16777216)<<shift
+                std.simd.i32x4.store_slice(x-celt_ff_mulq15x4(coef,last),mut out,i)
+                i+=4
+            }
+            while i<out.len() {
+                let x=(fix_limit(pcm[i*stride],-16777216,16777216)<<4)
+                let last=(fix_limit(pcm[(i-1)*stride],-16777216,16777216)<<4)
+                out[i]=x-celt_fix_mul16(c[0],last)
+                i+=1
+            }
+            return celt_fix_mul16(c[0],(fix_limit(pcm[(out.len()-1)*stride],-16777216,16777216)<<4))
+        }
+        if qext&&rate==96000 {
+            let coef2=(c[2]<<18)+celt_fix_pshr(((1<<25)-c[3]*c[2])*c[2],7)
+            for i in 0..out.len() {
+                let t=celt_fix_q31(coef2,(fix_limit(pcm[i*stride],-16777216,16777216)<<4))<<1
+                out[i]=t+m
+                m=celt_fix_mul16(c[1],out[i])-celt_fix_mul16(c[0],t)
+            }
+        } else {
+            for i in 0..out.len() {
+                let t=celt_fix_mul16(c[2],(fix_limit(pcm[i*stride],-16777216,16777216)<<4))<<3
+                out[i]=t+m
+                m=celt_fix_mul16(c[1],out[i])-celt_fix_mul16(c[0],t)
+            }
+        }
+        return m
+    }
     for i in 0..out.len() {
         let x=if i%upsample==0 {fix_limit(pcm[i/upsample*stride],-16777216,16777216)<<4} else {0}
         if c[1]!=0 {

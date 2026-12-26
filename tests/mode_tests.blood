@@ -1721,3 +1721,52 @@ test "96k decoder conversion buffers preserve output and limits" {
         } else {assert false}
     }
 }
+
+@overflow(wrap)
+priv fn test_fixed_preemph_reference(rate:u64,qext:bool,x:[i32],mut out:[i32],mem:i32)->i32 {
+    let c=celt_fixed_preemph_mode(rate,qext)
+    let m=mem
+    for i in 0..x.len() {
+        if c[1]!=0 {
+            let t=if qext&&rate==96000 {
+                let coef=(c[2]<<18)+celt_fix_pshr(((1<<25)-c[3]*c[2])*c[2],7)
+                celt_fix_q31(coef,x[i])<<1
+            } else {celt_fix_mul16(c[2],x[i])<<3}
+            out[i]=t+m
+            m=celt_fix_mul16(c[1],out[i])-celt_fix_mul16(c[0],t)
+        } else {
+            out[i]=x[i]-m
+            m=celt_fix_mul16(c[0],x[i])
+        }
+    }
+    m
+}
+
+test "direct fixed preemphasis matches scalar rounding" {
+    let seed:u32=0x8361952a
+    let a=[0i16;512]
+    let b=[0i32;512]
+    let x=[0i32;256]
+    let want=[0i32;256]
+    let got=[0i32;256]
+    for rate in [8000u64,16000,32000,48000,96000] {
+        for qext in [false,true] {
+            for stride in [1u64,2] {
+                for up in [1u64,2,3,4,6] {
+                    for n in [0u64,1,2,4,5,7,8,17,120,255] {
+                        for i in 0..a.len() {seed=celt_rand(seed);a[i]=seed.to_i16();seed=celt_rand(seed);b[i]=seed.to_i32()>>5}
+                        let mem=seed.to_i32()
+                        for i in 0..n {x[i]=if i%up==0 {a[(i/up)*stride].to_i32()<<CELT_SIG_SHIFT} else {0}}
+                        let expected=test_fixed_preemph_reference(rate,qext,x[..n],mut want[..n],mem)
+                        assert celt_fixed_preemphasis_mode(rate,qext,a,mut got[..n],stride,up,mem)==expected
+                        for i in 0..n {assert got[i]==want[i]}
+                        for i in 0..n {x[i]=if i%up==0 {fix_limit(b[(i/up)*stride],-16777216,16777216)<<4} else {0}}
+                        let expected=test_fixed_preemph_reference(rate,qext,x[..n],mut want[..n],mem)
+                        assert celt_fixed_preemphasis24_mode(rate,qext,b,mut got[..n],stride,up,mem)==expected
+                        for i in 0..n {assert got[i]==want[i]}
+                    }
+                }
+            }
+        }
+    }
+}

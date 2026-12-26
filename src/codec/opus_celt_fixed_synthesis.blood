@@ -111,6 +111,45 @@ priv fn celt_fixed_preemphasis(rate:u64,pcm:[i16],mut out:[i32],stride:u64,upsam
 priv fn celt_fixed_preemphasis_mode(rate:u64,qext:bool,pcm:[i16],mut out:[i32],stride:u64,upsample:u64,mem:i32) -> i32 {
     let c=celt_fixed_preemph_mode(rate,qext)
     let m=mem
+    if out.is_empty() {return mem}
+    if upsample==1 {
+        if c[1]==0 {
+            out[0]=(pcm[0].to_i32()<<CELT_SIG_SHIFT)-mem
+            let shift=std.simd.i32x4.splat(CELT_SIG_SHIFT)
+            let q=std.simd.i32x4.splat(15-CELT_SIG_SHIFT)
+            let coef=std.simd.i32x4.splat(c[0])
+            let i=1u64
+            while i+4<=out.len() {
+                let at=i*stride
+                let v=std.simd.i32x4.from_array([pcm[at].to_i32(),pcm[at+stride].to_i32(),pcm[at+2*stride].to_i32(),pcm[at+3*stride].to_i32()])
+                let p=std.simd.i32x4.from_array([pcm[at-stride].to_i32(),pcm[at].to_i32(),pcm[at+stride].to_i32(),pcm[at+2*stride].to_i32()])
+                std.simd.i32x4.store_slice((v<<shift)-((p*coef)>>q),mut out,i)
+                i+=4
+            }
+            while i<out.len() {
+                let x=(pcm[i*stride].to_i32()<<CELT_SIG_SHIFT)
+                let last=(pcm[(i-1)*stride].to_i32()<<CELT_SIG_SHIFT)
+                out[i]=x-celt_fix_mul16(c[0],last)
+                i+=1
+            }
+            return celt_fix_mul16(c[0],(pcm[(out.len()-1)*stride].to_i32()<<CELT_SIG_SHIFT))
+        }
+        if qext&&rate==96000 {
+            let coef2=(c[2]<<18)+celt_fix_pshr(((1<<25)-c[3]*c[2])*c[2],7)
+            for i in 0..out.len() {
+                let t=celt_fix_q31(coef2,(pcm[i*stride].to_i32()<<CELT_SIG_SHIFT))<<1
+                out[i]=t+m
+                m=celt_fix_mul16(c[1],out[i])-celt_fix_mul16(c[0],t)
+            }
+        } else {
+            for i in 0..out.len() {
+                let t=celt_fix_mul16(c[2],(pcm[i*stride].to_i32()<<CELT_SIG_SHIFT))<<3
+                out[i]=t+m
+                m=celt_fix_mul16(c[1],out[i])-celt_fix_mul16(c[0],t)
+            }
+        }
+        return m
+    }
     for i in 0..out.len() {
         let x=if i%upsample==0 { pcm[(i/upsample)*stride].to_i32()<<CELT_SIG_SHIFT } else { 0 }
         if c[1]!=0 {
