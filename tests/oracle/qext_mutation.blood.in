@@ -1,0 +1,87 @@
+namespace opus
+@overflow(wrap)
+pub fn main()->u8 needs {std.sys.Stdio} fails {std.sys.IoError} {
+    let seed=0x87f90bc1u32
+    let id=0u64
+    let index=0u64
+    let extensions=0u64
+    for rate in [48000u64,96000] {
+        for ch in [1u64,2] {
+            for units in [1u64,4,8,16,48] {
+                for bitrate in [128000i32,512000] {
+                    id+=1
+                    let e=match OpusEncoder.new(rate,ch,.LowDelay) {.Some(v)=>v,_=>return 1}
+                    e.set_qext(true)
+                    e.configure(OpusConfig {bitrate:bitrate*ch.to_i32(),complexity:5,vbr:false,bandwidth:.Full})
+                    let d=match OpusDecoder.new_rate(rate,ch) {.Some(v)=>v,_=>return 2}
+                    let ek=OpusEncScratch.new()
+                    let dk=OpusScratch.new()
+                    let pcm=[0f32;23040]
+                    let output=[0u8;22956]
+                    let packet=[0u8;22956]
+                    let decoded=[0f32;23040]
+                    let n=rate*units/400
+                    for frame in 0..3u64 {
+                        for i in 0..n*ch {seed=celt_rand(seed);pcm[i]=((seed>>16).to_i32()-32768).to_f32()/65536.0}
+                        let size=match e.encode_float(mut ek,pcm[..n*ch],mut output) {.Some(v)=>v,_=>return 3}
+                        let parsed=match opus_parse_packet(output[..size]) {.Some(v)=>v,_=>return 7}
+                        let pad=parsed.padding
+                        let start=parsed.consumed-pad
+                        if opus.packet.ExtensionIterator.new(pad,parsed.count) is .Some(it) {
+                            while it.find(output[start..parsed.consumed],124) is .Some(ext) {
+                                if ext.len>0 {extensions+=1}
+                            }
+                        }
+                        for trial in 0..32u64 {
+                            for i in 0..size {packet[i]=output[i]}
+                            let len=size
+                            let reset=trial<16
+                            if reset {d.reset()}
+                            let m=trial%16
+                            if m==1 {len=std.num.max(1,size/2)}
+                            if m==2 {len=std.num.max(1,size-1)}
+                            if m==3 {packet[0]^=3}
+                            if m==4&&size>1 {packet[1]^=0xff}
+                            if m==5 {packet[size-1]^=0xff}
+                            if m==6 {len=std.num.min(size,3)}
+                            if m==7&&size>2 {packet[2]^=127}
+                            if m==8||m==9||m==10 {
+                                for _ in 0..m-6 {
+                                    seed=celt_rand(seed)
+                                    let pos=seed.to_u64()%size
+                                    seed=celt_rand(seed)
+                                    packet[pos]^=(seed>>24).to_u8()
+                                }
+                            }
+                            if m==12&&pad>0 {packet[start]^=0xff}
+                            if m==13&&pad>1 {packet[start+pad/2]^=0xff}
+                            if m==14&&pad>1 {len=size-pad/2}
+                            if m==15&&pad>0 {packet[size-1]=0}
+                            let ignore=trial%4==3
+                            d.set_ignore_extensions(ignore)
+                            decoded.fill(-12345.0)
+                            let got=match d.decode_float(mut dk,packet[..len],mut decoded) {.Some(v)=>v.to_i32(),_=>-1}
+                            if got>0 {
+                                let end=got.to_u64()*ch
+                                if end>decoded.len() {return 4}
+                                for v in decoded[..end] {if !v.is_finite() {return 5}}
+                                if end<decoded.len()&&decoded[end]!= -12345.0 {return 6}
+                            }
+                            index+=1
+                            let hex=std.bytes.Bytes.with_capacity(2*len)
+                            for v in packet[..len] {hex.push_hex(v.to_u64(),2,.Lower)}
+                            let range=if got>0 {d.final_range()} else {0u32}
+                            let rr=if reset {1u64} else {0}
+                            let ii=if ignore {1u64} else {0}
+                            std.sys.Stdio.write_out(std.bytes.of_str("$index $id $rate $ch $rr $ii $len $got $range "))?
+                            std.sys.Stdio.write_out(std.bytes.of_str(std.text.from_utf8_lossy(hex.view_of())))?
+                            std.sys.Stdio.write_out(std.bytes.of_str("\n"))?
+                        }
+                    }
+                }
+            }
+        }
+    }
+    if index!=3840||extensions==0 {return 8}
+    0
+}
