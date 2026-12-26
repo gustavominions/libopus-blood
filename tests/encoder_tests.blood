@@ -509,17 +509,15 @@ test "silk four path reconstruction matches scalar" {
         seed=celt_rand(seed)
         let ltp=seed.to_i32()
         let flip=std.simd.i32x4.from_array(values[5])<std.simd.i32x4.splat(0)
-        let got=nsq_sample4(std.simd.i32x4.from_array(values[0]),std.simd.i32x4.from_array(values[1]),flip,
+        let got=nsq_sample4(std.simd.i32x4.from_array(values[0]),flip,
             ltp,std.simd.i32x4.from_array(values[2]),x,std.simd.i32x4.from_array(values[3]),std.simd.i32x4.from_array(values[4]))
         for j in 0..4u64 {
             let p=nsq_sample(values[0][j],values[1][j],values[5][j]<0,ltp,values[2][j],x,values[3][j],values[4][j])
-            assert got[j].q==p.q
-            assert got[j].cost==p.cost
-            assert got[j].xq==p.xq
-            assert got[j].diff==p.diff
-            assert got[j].lf==p.lf
-            assert got[j].shape==p.shape
-            assert got[j].exc==p.exc
+            assert got.xq[j]==p.xq
+            assert got.diff[j]==p.diff
+            assert got.lf[j]==p.lf
+            assert got.shape[j]==p.shape
+            assert got.exc[j]==p.exc
         }
     }
 }
