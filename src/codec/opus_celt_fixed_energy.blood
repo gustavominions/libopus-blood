@@ -261,7 +261,7 @@ priv fn celt_fixed_energy_peak(x:[i32])->i32 {
 
 @inline(always)
 @overflow(wrap)
-priv fn celt_q31x8(a:simd<i32,8>,b:simd<i32,8>)->simd<i32,8> {
+priv fn celt_q31x8_round(a:simd<i32,8>,b:simd<i32,8>,round:bool)->simd<i32,8> {
     let s=std.simd.i32x8.splat(16)
     let q=std.simd.i32x8.splat(15)
     let mask=std.simd.i32x8.splat(65535)
@@ -272,8 +272,11 @@ priv fn celt_q31x8(a:simd<i32,8>,b:simd<i32,8>)->simd<i32,8> {
     let bl=b&mask
     let p=ah*bl
     let r=bh*al
-    ((ah*bh)<<std.simd.i32x8.splat(1))+(p>>q)+(r>>q)+(((p&low)+(r&low)+(((al*bl)>>s)&mask))>>q)
+    ((ah*bh)<<std.simd.i32x8.splat(1))+(p>>q)+(r>>q)+(((p&low)+(r&low)+(((al*bl)>>s)&mask)+std.simd.i32x8.splat(if round {16384} else {0}))>>q)
 }
+
+@inline(always)
+priv fn celt_q31x8(a:simd<i32,8>,b:simd<i32,8>)->simd<i32,8> {celt_q31x8_round(a,b,false)}
 
 @inline(always)
 @overflow(wrap)

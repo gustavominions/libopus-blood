@@ -325,10 +325,51 @@ priv fn celt_qext_comb_gains(a:CeltFixedComb) -> [i32;3] {
     [2*a.gain*taps[t],2*a.gain*taps[t+1],2*a.gain*taps[t+2]]
 }
 
+@inline(always)
 @overflow(wrap)
 priv fn celt_qext_comb_tap(x:[i32],at:u64,t:u64,g:[i32;3],scale:u64) -> i32 {
+    if g[0]==0&&g[1]==0&&g[2]==0 {return 0}
     let p=at-t*scale
-    celt_qext_p31(g[0],x[p])+celt_qext_p31(g[1],x[p-scale]+x[p+scale])+celt_qext_p31(g[2],x[p-2*scale]+x[p+2*scale])
+    let sum=celt_qext_p31(g[0],x[p])+celt_qext_p31(g[1],x[p-scale]+x[p+scale])
+    if g[2]!=0 {sum+=celt_qext_p31(g[2],x[p-2*scale]+x[p+2*scale])}
+    sum
+}
+
+@inline(always)
+@overflow(wrap)
+priv fn celt_qext_taps8(x:[i32],at:u64,t:u64,scale:u64,g0:simd<i32,8>,g1:simd<i32,8>,g2:simd<i32,8>,outer:bool)->simd<i32,8> {
+    let p=at-t*scale
+    let v0=std.simd.i32x8.load_slice(x,p)
+    let v1=std.simd.i32x8.load_slice(x,p-scale)+std.simd.i32x8.load_slice(x,p+scale)
+    let sum=celt_q31x8_round(g0,v0,true)+celt_q31x8_round(g1,v1,true)
+    if outer {
+        let v2=std.simd.i32x8.load_slice(x,p-2*scale)+std.simd.i32x8.load_slice(x,p+2*scale)
+        sum+=celt_q31x8_round(g2,v2,true)
+    }
+    sum
+}
+
+@inline(always)
+@overflow(wrap)
+priv fn celt_qext_comb8(x:[i32],at:u64,t:u64,g:[i32;3],scale:u64)->simd<i32,8> {
+    let sum=celt_qext_taps8(x,at,t,scale,std.simd.i32x8.splat(g[0]),std.simd.i32x8.splat(g[1]),std.simd.i32x8.splat(g[2]),g[2]!=0)
+    let v=std.simd.i32x8.load_slice(x,at)+sum-std.simd.i32x8.splat(1)
+    std.simd.i32x8.clamp(v,-CELT_FIX_SIG_SAT,CELT_FIX_SIG_SAT)
+}
+
+@inline(always)
+@overflow(wrap)
+priv fn celt_qext_fade8(x:[i32],at:u64,t0:u64,t1:u64,g0:[i32;3],g1:[i32;3],scale:u64,w:simd<i32,8>)->simd<i32,8> {
+    let f=celt_q31x8_round(w,w,false)
+    let v=std.simd.i32x8.load_slice(x,at)-std.simd.i32x8.splat(3)
+    if g0[0]!=0||g0[1]!=0||g0[2]!=0 {
+        let a=std.simd.i32x8.splat(2147483647)-f
+        v+=celt_qext_taps8(x,at,t0,scale,celt_q31x8_round(a,std.simd.i32x8.splat(g0[0]),false),celt_q31x8_round(a,std.simd.i32x8.splat(g0[1]),false),celt_q31x8_round(a,std.simd.i32x8.splat(g0[2]),false),g0[2]!=0)
+    }
+    if g1[0]!=0||g1[1]!=0||g1[2]!=0 {
+        v+=celt_qext_taps8(x,at,t1,scale,celt_q31x8_round(f,std.simd.i32x8.splat(g1[0]),false),celt_q31x8_round(f,std.simd.i32x8.splat(g1[1]),false),celt_q31x8_round(f,std.simd.i32x8.splat(g1[2]),false),g1[2]!=0)
+    }
+    std.simd.i32x8.clamp(v,-CELT_FIX_SIG_SAT,CELT_FIX_SIG_SAT)
 }
 
 @overflow(wrap)
@@ -341,14 +382,26 @@ priv fn celt_fixed_comb_mode(mut x:[i32],at:u64,n:u64,a:CeltFixedComb,b:CeltFixe
     let g1=celt_qext_comb_gains(b)
     let qwindow=if m.standard&&m.qext {if m.short==120 {QEXT_WINDOW120[..]} else {QEXT_WINDOW240[..]}} else {m.qwindow[..]}
     let fade=if t0==t1&&a.gain==b.gain&&a.tapset==b.tapset {0} else {qwindow.len()}
-    for i in 0..fade {
+    let fi=0u64
+    while fi+8<=fade {
+        let v=celt_qext_fade8(x,at+fi,t0,t1,g0,g1,m.qscale,std.simd.i32x8.load_slice(qwindow,fi))
+        std.simd.i32x8.store_slice(v,mut x,at+fi)
+        fi+=8
+    }
+    for i in fi..fade {
         let f=celt_fix_q31(qwindow[i],qwindow[i])
         let g=[celt_fix_q31(2147483647-f,g0[0]),celt_fix_q31(2147483647-f,g0[1]),celt_fix_q31(2147483647-f,g0[2])]
         let h=[celt_fix_q31(f,g1[0]),celt_fix_q31(f,g1[1]),celt_fix_q31(f,g1[2])]
         x[at+i]=celt_fixed_sig_sat(x[at+i]+celt_qext_comb_tap(x,at+i,t0,g,m.qscale)+celt_qext_comb_tap(x,at+i,t1,h,m.qscale)-3)
     }
     if b.gain!=0 {
-        for i in fade..n {x[at+i]=celt_fixed_sig_sat(x[at+i]+celt_qext_comb_tap(x,at+i,t1,g1,m.qscale)-1)}
+        let i=fade
+        while i+8<=n {
+            let v=celt_qext_comb8(x,at+i,t1,g1,m.qscale)
+            std.simd.i32x8.store_slice(v,mut x,at+i)
+            i+=8
+        }
+        for j in i..n {x[at+j]=celt_fixed_sig_sat(x[at+j]+celt_qext_comb_tap(x,at+j,t1,g1,m.qscale)-1)}
     }
 }
 
@@ -366,11 +419,27 @@ priv fn celt_fixed_comb_copy_mode(mut y:[i32],x:[i32],at:u64,n:u64,a:CeltFixedCo
     let g1=celt_qext_comb_gains(b)
     let qwindow=if m.standard&&m.qext {if m.short==120 {QEXT_WINDOW120[..]} else {QEXT_WINDOW240[..]}} else {m.qwindow[..]}
     let fade=if !window||(t0==t1&&a.gain==b.gain&&a.tapset==b.tapset) {0} else {qwindow.len()}
-    for i in 0..fade {
+    let fi=0u64
+    while fi+8<=fade {
+        let v=celt_qext_fade8(x,at+fi,t0,t1,g0,g1,m.qscale,std.simd.i32x8.load_slice(qwindow,fi))
+        std.simd.i32x8.store_slice(v,mut y,fi)
+        fi+=8
+    }
+    for i in fi..fade {
         let f=celt_fix_q31(qwindow[i],qwindow[i])
         let g=[celt_fix_q31(2147483647-f,g0[0]),celt_fix_q31(2147483647-f,g0[1]),celt_fix_q31(2147483647-f,g0[2])]
         let h=[celt_fix_q31(f,g1[0]),celt_fix_q31(f,g1[1]),celt_fix_q31(f,g1[2])]
         y[i]=celt_fixed_sig_sat(x[at+i]+celt_qext_comb_tap(x,at+i,t0,g,m.qscale)+celt_qext_comb_tap(x,at+i,t1,h,m.qscale)-3)
     }
-    for i in fade..n {y[i]=if b.gain==0 {x[at+i]} else {celt_fixed_sig_sat(x[at+i]+celt_qext_comb_tap(x,at+i,t1,g1,m.qscale)-1)}}
+    if b.gain==0 {
+        for i in fade..n {y[i]=x[at+i]}
+        return
+    }
+    let i=fade
+    while i+8<=n {
+        let v=celt_qext_comb8(x,at+i,t1,g1,m.qscale)
+        std.simd.i32x8.store_slice(v,mut y,i)
+        i+=8
+    }
+    for j in i..n {y[j]=celt_fixed_sig_sat(x[at+j]+celt_qext_comb_tap(x,at+j,t1,g1,m.qscale)-1)}
 }

@@ -30,6 +30,7 @@ for variant in float fixed float-qext fixed-qext; do
 done
 python3 - "$tmp" <<'PY'
 import pathlib
+import math
 import random
 import struct
 import subprocess
@@ -81,6 +82,46 @@ for rate,frame,qext in [(8000,80,False),(12000,120,False),(16000,160,False),(240
                 assert nraw.read_bytes()==braw.read_bytes(),('round trip',rate,frame,fixed,channels,fmt)
                 count+=1
 print(count,'native custom demo pcm comparisons and packet streams match')
+stress=0
+for qext,cases in [(False,[(48000,n) for n in [120,240,480,960]]),
+                   (True,[(48000,n) for n in [360,480,960]]+[(96000,n) for n in [240,480,960,1920]])]:
+    r=random.Random(405732)
+    for rate,frame in cases:
+        for channels in [1,2]:
+            for fmt in [2,3]:
+                data=bytearray()
+                for j in range(64):
+                    for i in range(frame*channels):
+                        phase=j%13
+                        if phase<2: v=0
+                        elif phase<4: v=r.randrange(-32768,32768) if i%17==0 else 0
+                        elif phase<6: v=(i*193%65536)-32768
+                        elif phase<8: v=r.randrange(-2048,2048)
+                        elif phase<10: v=r.randrange(-32768,32768)
+                        else: v=round(math.sin(i*0.024)*math.sin(i*0.008)*12000)
+                        if fmt==2: data+=int(v).to_bytes(2,'little',signed=True)
+                        else: data+=int(v*256+r.randrange(128)).to_bytes(3,'little',signed=True)
+                src=p/'source.raw'
+                src.write_bytes(data)
+                for fixed in [False,True]:
+                    native=p/('oracle-'+('fixed' if fixed else 'float')+('-qext' if qext else ''))
+                    portflags=['-fixed'] if fixed else []
+                    common=[str(rate),str(channels),str(frame)]
+                    options=['-'+str(fmt*8)]+(['-qext'] if qext else [])
+                    for cap in sorted(set([max(12,frame*channels//16),max(20,frame*channels//8),max(32,frame*channels//4)])):
+                        nbit=p/'native.bit'; bbit=p/'blood.bit'
+                        enc=['-e',*common,str(cap),*options,'-complexity','5']
+                        run(native,enc,src,nbit)
+                        run(port,enc+portflags,src,bbit)
+                        assert nbit.read_bytes()==bbit.read_bytes(),('stress packets',rate,frame,qext,fixed,channels,fmt,cap)
+                        for loss in [0,5,20,50,80,100]:
+                            nraw=p/'native.raw'; braw=p/'blood.raw'
+                            dec=['-d',*common,*options,'-loss',str(loss)]
+                            run(native,dec,nbit,nraw)
+                            run(port,dec+portflags,nbit,braw)
+                            assert nraw.read_bytes()==braw.read_bytes(),('stress pcm',rate,frame,qext,fixed,channels,fmt,cap,loss)
+                            stress+=1
+print(stress,'custom demo stress scenarios exact')
 for data in [b'\x00',struct.pack('>II',3826,0),struct.pack('>II',5,0)+b'\x80']:
     src.write_bytes(data)
     res=subprocess.run([str(p/'port'),'-d','48000','1','480',str(src),str(p/'blood.raw')],capture_output=True)
