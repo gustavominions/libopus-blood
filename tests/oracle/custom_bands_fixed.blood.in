@@ -1,0 +1,30 @@
+namespace opus
+priv const RES24:bool=false
+@overflow(wrap)
+pub fn main()->u8 needs {std.sys.Stdio} fails {std.sys.IoError} {
+    let rates=[8000u64,12000,16000,22050,24000,32000,44100,48000,64000,96000,48000,96000,48000,96000]
+    let sizes=[160u64,240,320,480,480,640,960,960,960,960,360,720,960,1920]
+    for r in 0..rates.len() {for ch in 1..3u64 {for coded in 1..ch+1 {
+        for signal in (if r>=10 {1u64} else {0})..2u64 {for vbr in 0..2u64 {for cut in 0..3u64 {
+            let rate=rates[r];let n=sizes[r];let qext=r>=10
+            let mode=match OpusCustomMode.new_rate(rate,if qext {960} else {n},ch) {.Some(v)=>v,_=>return 1}
+            let e=if qext {match OpusCustomFixedEncoder.new_qext(rate,n,ch) {.Some(v)=>v,_=>return 1}} else {match OpusCustomFixedEncoder.new(mode) {.Some(v)=>v,_=>return 1}}
+            let end=e.mode().band_count()-2*cut
+            if coded==2&&end<13 {continue}
+            let start=if signal!=0 {0u64} else {cut*2}
+            e.set_signalling(signal!=0); e.set_vbr(vbr!=0);e.set_vbr_constraint(false)
+            if !e.set_channels(coded)||!e.set_bands(start,end)||!e.set_bitrate(32000*coded.to_i32())||!e.set_complexity(5) {return 2}
+            let seed=0xd12c9418u32+(r*100000+ch*10000+coded*1000+signal*100+vbr*10+cut).to_u32()
+            for t in 0..3u64 {
+                let pcm=[0i16;3840];let pcm24=[0i32;3840];let p=[0u8;3826]
+                for i in 0..n*ch {seed=celt_rand(seed);pcm[i]=((seed>>16).to_u16().to_i16().to_i32()/2).to_i16();pcm24[i]=((seed>>8).to_i32()-8388608)/2}
+                let got=if RES24 {e.encode24(pcm24[..n*ch],mut p[..if qext {3826} else {1276}])} else {e.encode(pcm[..n*ch],mut p[..if qext {3826} else {1276}])}
+                let bytes=match got {.Some(v)=>v.to_i32(),_=>-1}
+                let h=14695981039346656037u64
+                if bytes>0 {for v in p[..bytes.to_u64()] {h=(h^v.to_u64())*1099511628211}}
+                std.sys.Stdio.write_out(std.bytes.of_str("$r $ch $coded $signal $vbr $cut $t $end $bytes ${e.final_range()} $h\n"))?
+            }
+        }}}
+    }}}
+    0
+}

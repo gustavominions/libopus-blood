@@ -73,6 +73,10 @@ pub fn OpusCustomMode.new_rate(rate: u64, frame_size: u64, channels: u64) -> Opt
 pub fn OpusCustomMode.sample_rate(m: OpusCustomMode) -> u64 { m.rate }
 pub fn OpusCustomMode.frame_size(m: OpusCustomMode) -> u64 { m.frame_size }
 pub fn OpusCustomMode.channels(m: OpusCustomMode) -> u64 { m.channels }
+pub fn OpusCustomMode.band_count(m:OpusCustomMode)->u64 {m.bands}
+pub fn OpusCustomMode.overlap(m:OpusCustomMode)->u64 {m.overlap}
+pub fn OpusCustomMode.short_frame_size(m:OpusCustomMode)->u64 {m.short}
+pub fn OpusCustomMode.max_frame_size(m:OpusCustomMode)->u64 {m.short<<m.max_lm}
 
 pub fn OpusCustomEncoder.new(mode: OpusCustomMode) -> OpusCustomEncoder {
     let codec = CeltEncoder.new(mode.channels)
@@ -140,6 +144,9 @@ pub fn OpusCustomDecoder.reset(mut d: OpusCustomDecoder) { if d.mode.standard { 
 pub fn OpusCustomDecoder.lookahead(d: OpusCustomDecoder) -> u64 { d.mode.overlap }
 pub fn OpusCustomDecoder.pitch(d: OpusCustomDecoder) -> u64 { if d.mode.standard { d.codec[0].comb.period } else { d.dynamic[0].codec.comb.period } }
 
+pub fn OpusCustomEncoder.set_input_clipping(mut e:OpusCustomEncoder,value:bool) {e.codec.clip=value}
+pub fn OpusCustomEncoder.mode(e:OpusCustomEncoder)->OpusCustomMode {e.mode}
+pub fn OpusCustomDecoder.mode(d:OpusCustomDecoder)->OpusCustomMode {d.mode}
 pub fn OpusCustomEncoder.set_lfe(mut e:OpusCustomEncoder,value:bool) {e.codec.lfe=value}
 pub fn OpusCustomEncoder.energy_mask_bands(e:OpusCustomEncoder)->u64 {
     if e.mode.standard {21} else {celt_mode_view(e.dynamic[0].mode,CELT_STATIC_MODE_TABLES).bands.len()-1}
@@ -237,7 +244,7 @@ pub fn OpusCustomEncoder.encode(mut e: OpusCustomEncoder, pcm: [f32], mut output
         if e.mode.standard||(!e.dynamic.is_empty()&&e.dynamic[0].mode.qext) {
             base=match tmp { 0=>0xe0,1=>0xc0,2=>0xa0,4=>0x80,_=>return .None }
         }
-        e.end=e.mode.bands-2*tmp
+        e.end=e.mode.bands-tmp
         output[0]=base|(lm.to_u8()<<3)|(if e.coded==2 { 4u8 } else { 0u8 })
     }
     let limit=std.num.min(output.len()-header,if e.codec.qext {3825} else {1275})

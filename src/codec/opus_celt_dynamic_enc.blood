@@ -112,14 +112,14 @@ priv fn celt_dynamic_encode_frame(
         r.s.total_bits += (tell - r.tell()).to_u32()
     }
 
-    let pair:Option<[f32;2]>=if s.chans==2&&mode.qext&&mode.rate==96000&&n>=960 {celt_preemphasis_stereo(mode,pcm,mut k.x,n,DYN_ENC_IN,overlap,s.s.preemph)} else {.None}
+    let pair:Option<[f32;2]>=if s.chans==2&&mode.qext&&mode.rate==96000&&n>=960&&(!s.clip||peak<=65536.0) {celt_preemphasis_stereo(mode,pcm,mut k.x,n,DYN_ENC_IN,overlap,s.s.preemph)} else {.None}
     if pair is .Some(v) {
         s.s.preemph=v
     } else {
         for c in 0..s.chans {
             let at=c*DYN_ENC_IN
             for i in 0..count {k.t[i]=pcm[c+i*s.chans]}
-            s.s.preemph[c]=celt_preemphasis_mode(mode,k.t[..n],mut k.x[at+overlap..at+overlap+n],s.s.preemph[c])
+            s.s.preemph[c]=celt_preemphasis_clip(mode,k.t[..n],mut k.x[at+overlap..at+overlap+n],s.s.preemph[c],s.clip&&peak>65536.0)
         }
     }
     for c in 0..s.chans {

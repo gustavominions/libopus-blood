@@ -115,6 +115,8 @@ pub fn OpusCustomFixedEncoder.set_qext(mut e:OpusCustomFixedEncoder,enabled:bool
 pub fn OpusCustomFixedEncoder.set_signalling(mut e:OpusCustomFixedEncoder,v:bool) {e.codec.signalling=v}
 pub fn OpusCustomFixedEncoder.final_range(e:OpusCustomFixedEncoder) -> u32 {e.codec.s.rng}
 pub fn OpusCustomFixedEncoder.lookahead(e:OpusCustomFixedEncoder) -> u64 {e.mode.overlap}
+pub fn OpusCustomFixedEncoder.mode(e:OpusCustomFixedEncoder)->OpusCustomMode {e.descriptor}
+pub fn OpusCustomFixedDecoder.mode(d:OpusCustomFixedDecoder)->OpusCustomMode {d.descriptor}
 pub fn OpusCustomFixedEncoder.set_lfe(mut e:OpusCustomFixedEncoder,value:bool) {e.codec.lfe=value}
 pub fn OpusCustomFixedEncoder.energy_mask_bands(e:OpusCustomFixedEncoder)->u64 {
     celt_mode_view(e.mode,CELT_STATIC_MODE_TABLES).bands.len()-1
@@ -197,7 +199,7 @@ priv fn custom_fixed_encode_input(mut e:OpusCustomFixedEncoder,pcm:[i16],res:[i3
         if e.mode.qext||e.mode.rate==48000 && e.mode.short==120 {
             base=match tmp {0=>0xe0,1=>0xc0,2=>0xa0,4=>0x80,_=>return .None}
         }
-        e.codec.end=e.mode.effective-2*tmp
+        e.codec.end=e.mode.effective-tmp
         output[0]=base|(lm.to_u8()<<3)|(if e.codec.coded==2 {4u8} else {0u8})
     }
     let limit=std.num.min(output.len()-header,if e.codec.qext {3825} else {1275})

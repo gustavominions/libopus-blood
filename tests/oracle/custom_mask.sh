@@ -24,6 +24,8 @@ for mode in float fixed16 fixed24; do
         flags="$flags -DENABLE_RES24"
     fi
     : > "$tmp/expected"
+    : > "$tmp/bands"
+    : > "$tmp/clip"
     for format in plain qext; do
         dir="$tmp/native"
         mkdir "$dir"
@@ -37,6 +39,12 @@ for mode in float fixed16 fixed24; do
         make -s -C "$dir" -f Makefile.unix -j"${JOBS:-4}" $fixed CDEFINES="$qdefs" libopus.a
         cc -O2 $qflags -I"$dir/include" -I"$dir/celt" "$test_dir/custom_mask.c" "$dir/libopus.a" -lm -o "$tmp/oracle"
         "$tmp/oracle" >> "$tmp/expected"
+        cc -O2 $qflags -I"$dir/include" -I"$dir/celt" "$test_dir/custom_bands.c" "$dir/libopus.a" -lm -o "$tmp/oracle"
+        "$tmp/oracle" >> "$tmp/bands"
+        if [ "$mode" = float ]; then
+            cc -O2 $qflags -I"$dir/include" -I"$dir/celt" "$test_dir/custom_clip.c" "$dir/libopus.a" -lm -o "$tmp/oracle"
+            "$tmp/oracle" >> "$tmp/clip"
+        fi
         rm -rf "$dir"
     done
     case "$mode" in
@@ -48,4 +56,20 @@ for mode in float fixed16 fixed24; do
     diff -u "$tmp/expected" "$tmp/actual"
     test "$(wc -l < "$tmp/actual")" = 672
     echo "$mode: 672 custom mask and lfe packets match native"
+    case "$mode" in
+        float) cp "$test_dir/custom_bands.blood.in" "$tmp/blood/main.blood";;
+        fixed16) cp "$test_dir/custom_bands_fixed.blood.in" "$tmp/blood/main.blood";;
+        fixed24) sed 's/RES24:bool=false/RES24:bool=true/' "$test_dir/custom_bands_fixed.blood.in" > "$tmp/blood/main.blood";;
+    esac
+    (cd "$tmp/blood" && blood run --release opus.main) > "$tmp/actual"
+    diff -u "$tmp/bands" "$tmp/actual"
+    test "$(wc -l < "$tmp/actual")" = 1260
+    echo "$mode: 1260 custom band and channel packets match native"
+    if [ "$mode" = float ]; then
+        cp "$test_dir/custom_clip.blood.in" "$tmp/blood/main.blood"
+        (cd "$tmp/blood" && blood run --release opus.main) > "$tmp/actual"
+        diff -u "$tmp/clip" "$tmp/actual"
+        test "$(wc -l < "$tmp/actual")" = 120
+        echo "120 custom input clipping packets match native"
+    fi
 done

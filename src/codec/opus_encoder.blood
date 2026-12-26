@@ -126,6 +126,7 @@ priv fn enc_copy_plain(mut dst:OpusEncoder,src:OpusEncoder) {
     dst.celt.loss=src.celt.loss
     dst.celt.lsb=src.celt.lsb
     dst.celt.no_inversion=src.celt.no_inversion
+    dst.celt.clip=src.celt.clip
     dst.celt.lfe=src.celt.lfe
     dst.celt.signalling=src.celt.signalling
     dst.celt.qext=src.celt.qext
