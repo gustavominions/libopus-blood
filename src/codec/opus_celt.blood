@@ -4,6 +4,13 @@ namespace opus
 /// Memory of one channel: 2048 past samples and a 120-sample tail for the next block.
 priv const CELT_MEM: u64 = 2168
 priv const CELT_HISTORY: u64 = 2048
+priv const CELT_ZERO_HISTORY:[f32;8672]=[0.0;8672]
+
+priv fn celt_float_history_prepare(mut mem:Vec<f32>,n:u64) {
+    if mem.cap()>=n&&n<=CELT_ZERO_HISTORY.len() {
+        mem.items.copy_from_slice(0,CELT_ZERO_HISTORY[..n],0,n)
+    } else {mem=Vec.filled(n,0.0f32)}
+}
 
 struct CeltDecoder {
     chans: u64
@@ -140,7 +147,7 @@ pub fn CeltDecoder.frame(
 @overflow(wrap)
 pub fn CeltDecoder.frame_ext(mut s:CeltDecoder,mut k:CeltScratch,mut r:OpusRange,bytes:u64,
     mut out0:[f32],mut out1:[f32],n:u64,chans:u64,start:u64,end:u64,payload:[u8]) -> bool {
-    if s.mem.is_empty() {s.mem=Vec.filled(s.chans*CELT_MEM,0.0f32)}
+    if s.mem.is_empty() {celt_float_history_prepare(mut s.mem,s.chans*CELT_MEM)}
     let lm: u64 = match n { 120 => 0, 240 => 1, 480 => 2, _ => 3 }
     if bytes <= 1 {
         celt_conceal(mut s, mut k, n, lm, start, end)

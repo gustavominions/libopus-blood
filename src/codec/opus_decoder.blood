@@ -136,39 +136,46 @@ priv fn opus_decoder_new(rate: u64, channels: u64) -> OpusDecoder {
 }
 
 pub fn OpusDecoder.reset(mut d: OpusDecoder) {
-    let gain = d.decode_gain
-    let scale = d.gain_scale
-    let complexity = d.complexity
-    let ignore_extensions=d.ignore_extensions
-    let inversion = d.celt.no_inversion
-    let pitch = d.silk_pitch
-    let neural=move d.celt.neural
-    let model=move d.celt.neural_model
     let lace=move d.silk.lace
     let nolace=move d.silk.nolace
     let bwe=move d.silk.bwe
     let bwe_enabled=d.silk.bwe_enabled
-    d = opus_decoder_new(d.rate, d.channels)
-    d.decode_gain = gain
-    d.gain_scale = scale
-    d.complexity = complexity
-    d.ignore_extensions=ignore_extensions
+    let channels=move d.silk.ch
+    channels.clear()
+    d.silk=silk_decoder_lazy(d.channels,d.rate/1000)
+    d.silk.ch=channels
     d.silk.lace=lace
     d.silk.nolace=nolace
     d.silk.bwe=bwe
     d.silk.bwe_enabled=bwe_enabled
-    d.silk.complexity=complexity
-    d.set_phase_inversion_disabled(inversion)
-    d.silk_pitch = pitch
-    d.celt.neural_complexity=complexity
-    d.celt.neural_model=model
-    d.celt.neural=move neural
+    d.silk.complexity=d.complexity
+    let history=std.mem.take(mut d.celt.mem)
+    history.clear()
+    d.celt.reset()
+    d.celt.mem=history
+    d.celt.neural_complexity=d.complexity
     if !d.celt.neural.is_empty() {
         d.celt.neural[0].state.reset()
-        d.celt.neural[0].fill=0
-        d.celt.neural[0].last=false
         d.celt.neural[0].preemph=0.0
     }
+    if !d.celt96.is_empty() {
+        let history=std.mem.take(mut d.celt96[0].core.mem)
+        history.clear()
+        let core=celt_dynamic_decoder_lazy(celt_mode_view(d.celt96[0].mode,CELT_STATIC_MODE_TABLES),d.channels)
+        core.mem=history
+        core.no_inversion=d.celt.no_inversion
+        d.celt96[0].core=core
+    }
+    d.last_duration=0
+    d.bandwidth=.Auto
+    d.frame_size=120
+    d.packet_mode=.None
+    d.prev_mode=.None
+    d.prev_redundancy=false
+    d.stream_channels=d.channels
+    d.end_band=21
+    d.clip=[0.0;2]
+    d.range=0
 }
 
 pub fn OpusDecoder.packet_samples(d:OpusDecoder,data:[u8])->Option<u64> {

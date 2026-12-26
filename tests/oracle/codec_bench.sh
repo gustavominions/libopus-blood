@@ -17,8 +17,9 @@ defs=
 case "$bench" in
     codec|multistream) ;;
     bundled) test "${FIXED:-0}" = 1 ;;
+    reset) defs=ENABLE_QEXT ;;
     projection) defs=OPUS_AMBISONICS_MAX_ORDER=12 ;;
-    *) echo "bench must be codec, projection, multistream or bundled" >&2; exit 1 ;;
+    *) echo "bench must be codec, projection, multistream, bundled or reset" >&2; exit 1 ;;
 esac
 if [ "${RECOVERY:-0}" = 1 ]; then test "$bench" = projection || test "$bench" = multistream; fi
 fixture="$bench"
@@ -72,7 +73,7 @@ if [ "${MIXED:-0}" = 1 ]; then sed -i 's/let coupled=0u64/let coupled=channels\/
 if [ "${VBR:-0}" = 1 ]; then sed -i 's/vbr:false/vbr:true/' "$tmp/blood/main.blood"; fi
 if [ "${FIXED:-0}" = 1 ]; then
     case "$bench" in
-        codec) sed -i 's/OpusEncoder.new(/OpusFixedEncoder.new_res24(/;s/OpusDecoder.new_rate(/OpusFixedDecoder.new_res24(/;s/OpusEncScratch/OpusFixedEncScratch/;s/OpusScratch/OpusFixedScratch/' "$tmp/blood/main.blood" ;;
+        codec|reset) sed -i 's/OpusEncoder.new(/OpusFixedEncoder.new_res24(/;s/OpusDecoder.new_rate(/OpusFixedDecoder.new_res24(/;s/OpusEncScratch/OpusFixedEncScratch/;s/OpusScratch/OpusFixedScratch/' "$tmp/blood/main.blood" ;;
         multistream) sed -i 's/OpusMultiEncoder.new(/OpusFixedMultiEncoder.new_res24(/;s/OpusMultiDecoder.new_rate(/OpusFixedMultiDecoder.new_res24(/' "$tmp/blood/main.blood" ;;
         projection) sed -i 's/OpusProjectionEncoder.new_extended/OpusFixedProjectionEncoder.new_extended_res24/;s/OpusProjectionDecoder.new_extended/OpusFixedProjectionDecoder.new_extended_res24/' "$tmp/blood/main.blood" ;;
     esac
@@ -108,6 +109,7 @@ else
 fi
 python3 - "$tmp" "$native" "$bench" <<'PY'
 import os
+from pathlib import Path
 import statistics
 import subprocess
 import sys
@@ -125,6 +127,11 @@ print(f"native build: {native_mode}, fixed: {os.environ.get('FIXED', '0')}, bloo
 print("mode action format frames native_ms blood_ms blood/native checksum native_cpu_ms blood_cpu_ms cpu_ratio", flush=True)
 if bench == "codec" and os.environ.get("QEXT96") == "1":
     cases = [("celt96", a, d + "/" + s) for a in ("encode", "decode") for d, s in (("2.5", "noise"), ("10", "impulse"), ("20", "noise"), ("20", "ramp"))]
+elif bench == "reset":
+    profiles = ("16000", "48000", "96000")
+    for rate in profiles:
+        Path(root,f"packet-{rate}").write_bytes(subprocess.check_output([f"{root}/native",rate,"packet"]))
+    cases = [(p, a, "16") for p in profiles for a in ("decode", "reset")]
 elif bench == "bundled":
     cases = [(p, a, "24") for p in ("8", "12", "16", "32") for a in ("10", "20", "40")]
 elif bench == "codec":
@@ -137,7 +144,9 @@ for profile, action, fmt in cases:
     values = {"native": [], "port": []}
     cpu_values = {"native": [], "port": []}
     digest = {}
-    args = [profile, action] if bench in ("codec", "bundled") else [profile, action, fmt]
+    args = [profile, action] if bench in ("codec", "bundled", "reset") else [profile, action, fmt]
+    if bench == "reset":
+        args += [f"{root}/packet-{profile}"]
     if profile == "celt96":
         args += fmt.split("/")
     for i in range(repeats):
@@ -153,7 +162,13 @@ for profile, action, fmt in cases:
                 raise SystemExit("unstable checksum")
             digest[impl] = out
     exact = digest["native"] == digest["port"]
-    if not exact and native_mode != "avx2":
+    status = "exact" if exact else "different"
+    if bench == "reset":
+        if digest["native"].split()[0] != digest["port"].split()[0]:
+            raise SystemExit(f"duration/range mismatch: {profile} {action}")
+        if not exact:
+            status = "range-exact/pcm-different"
+    elif not exact and native_mode != "avx2":
         raise SystemExit(f"checksum mismatch: {profile} {action} {fmt}")
     if bench == "codec":
         expected = {"silk": (64, 0, 0), "hybrid": (0, 64, 0), "celt": (0, 0, 64), "celt96": (0, 0, 64)}[profile]
@@ -163,9 +178,11 @@ for profile, action, fmt in cases:
         frames = 2048 if action == "encode" else 16384
     elif bench == "bundled":
         frames = 512
+    elif bench == "reset":
+        frames = 65536 if action == "reset" else 4096
     else:
         frames = {"small": 512, "compact": 512, "medium": 128, "large": 32}[profile]
     native, port = (statistics.median(values[k]) for k in ("native", "port"))
     native_cpu, port_cpu = (statistics.median(cpu_values[k]) for k in ("native", "port"))
-    print(f"{profile} {action} {fmt} {frames} {native:.2f} {port:.2f} {port/native:.3f} {'exact' if exact else 'different'} {native_cpu:.2f} {port_cpu:.2f} {port_cpu/native_cpu:.3f}", flush=True)
+    print(f"{profile} {action} {fmt} {frames} {native:.2f} {port:.2f} {port/native:.3f} {status} {native_cpu:.2f} {port_cpu:.2f} {port_cpu/native_cpu:.3f}", flush=True)
 PY

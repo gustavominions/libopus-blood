@@ -120,7 +120,10 @@ pub fn OpusFixedDecoder.new(channels:u64) -> Option<OpusFixedDecoder> {OpusFixed
 pub fn OpusFixedScratch.new() -> OpusFixedScratch {OpusFixedScratch {}}
 pub fn OpusFixedDecoder.reset(mut d:OpusFixedDecoder) {
     celt_fixed_decoder_reset(mut d.state.celt,celt_mode_view(d.mode,CELT_STATIC_MODE_TABLES))
+    let channels=move d.state.silk.ch
+    channels.clear()
     d.state.silk=silk_decoder_lazy(d.state.channels,d.state.rate/1000)
+    d.state.silk.ch=channels
     d.state.last_duration=0
     d.state.bandwidth=.Auto
     d.state.frame_size=120

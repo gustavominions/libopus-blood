@@ -645,3 +645,73 @@ test "fixed deemphasis downsample counter matches scalar positions" {
         }
     }
 }
+
+test "decoder reset retains warm history without retaining signal" {
+    for rate in [16000u64,48000,96000] {
+        let app=if rate==16000 {OpusApplication.SilkOnly} else {OpusApplication.LowDelay}
+        let enc=match OpusEncoder.new(rate,2,app) {.Some(v)=>v,_=>{assert false;return}}
+        assert enc.configure_checked(OpusConfig {bitrate:if rate==16000 {24000} else {256000},vbr:false,complexity:5})
+        enc.set_qext(rate==96000)
+        let dec=match OpusDecoder.new_rate(rate,2) {.Some(v)=>v,_=>{assert false;return}}
+        let fresh=match OpusDecoder.new_rate(rate,2) {.Some(v)=>v,_=>{assert false;return}}
+        assert dec.set_gain(128)&&fresh.set_gain(128)
+        assert dec.set_complexity(2)&&fresh.set_complexity(2)
+        dec.set_phase_inversion_disabled(true)
+        fresh.set_phase_inversion_disabled(true)
+        let ek=OpusEncScratch.new()
+        let dk=OpusScratch.new()
+        let fk=OpusScratch.new()
+        let n=rate/50
+        let pcm=Vec.filled(n*2,0i16)
+        let x=Vec.filled(n*2,0f32)
+        let y=Vec.filled(n*2,0f32)
+        let packet=[0u8;3826]
+        let seed=0x9861ab27u32
+        for i in 0..pcm.len() {seed=celt_rand(seed);pcm[i]=seed.to_i16()>>3}
+        let size=match enc.encode(mut ek,pcm,mut packet) {.Some(v)=>v,_=>{assert false;return}}
+        assert dec.decode_float(mut dk,packet[..size],mut x)==.Some(n)
+        let silk=dec.silk.ch.cap()
+        let celt=dec.celt.mem.cap()
+        let dynamic=if dec.celt96.is_empty() {0u64} else {dec.celt96[0].core.mem.cap()}
+        if rate==16000 {assert silk>0}
+        if rate==48000 {assert celt>0}
+        if rate==96000 {assert dynamic>0}
+        dec.reset();dec.reset()
+        assert dec.gain()==128&&dec.complexity()==2&&dec.phase_inversion_disabled()
+        assert dec.last_packet_duration()==0&&dec.final_range()==0
+        assert dec.silk.ch.len()==0&&dec.silk.ch.cap()==silk
+        assert dec.celt.mem.len()==0&&dec.celt.mem.cap()==celt
+        if rate==96000 {assert dec.celt96[0].core.mem.len()==0&&dec.celt96[0].core.mem.cap()==dynamic}
+        assert dec.decode_float(mut dk,packet[..size],mut x)==.Some(n)
+        assert fresh.decode_float(mut fk,packet[..size],mut y)==.Some(n)
+        assert dec.final_range()==fresh.final_range()
+        for i in 0..2*n {assert x[i].to_bits()==y[i].to_bits()}
+        assert dec.silk.ch.cap()==silk&&dec.celt.mem.cap()==celt
+        if rate==96000 {assert dec.celt96[0].core.mem.cap()==dynamic}
+    }
+}
+
+test "fixed decoder reset retains silk channel capacity" {
+    let enc=match OpusFixedEncoder.new_res24(16000,2,.SilkOnly) {.Some(v)=>v,_=>{assert false;return}}
+    assert enc.configure_checked(OpusConfig {bitrate:24000,vbr:false,complexity:5})
+    let dec=match OpusFixedDecoder.new_res24(16000,2) {.Some(v)=>v,_=>{assert false;return}}
+    let fresh=match OpusFixedDecoder.new_res24(16000,2) {.Some(v)=>v,_=>{assert false;return}}
+    let ek=OpusFixedEncScratch.new()
+    let dk=OpusFixedScratch.new()
+    let fk=OpusFixedScratch.new()
+    let pcm=[0i16;640]
+    let packet=[0u8;1276]
+    let seed=0x913a7981u32
+    for i in 0..pcm.len() {seed=celt_rand(seed);pcm[i]=seed.to_i16()>>3}
+    let size=match enc.encode(mut ek,pcm,mut packet) {.Some(v)=>v,_=>{assert false;return}}
+    let x=[0i32;640]
+    let y=[0i32;640]
+    assert dec.decode24(mut dk,packet[..size],mut x)==.Some(320)
+    let cap=dec.state.silk.ch.cap()
+    assert cap>0
+    dec.reset();dec.reset()
+    assert dec.state.silk.ch.len()==0&&dec.state.silk.ch.cap()==cap
+    assert dec.decode24(mut dk,packet[..size],mut x)==.Some(320)
+    assert fresh.decode24(mut fk,packet[..size],mut y)==.Some(320)
+    assert x==y&&dec.final_range()==fresh.final_range()&&dec.state.silk.ch.cap()==cap
+}

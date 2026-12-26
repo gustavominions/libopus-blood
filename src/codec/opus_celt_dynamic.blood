@@ -229,7 +229,7 @@ priv fn celt_dynamic_decode_ext(mut s:CeltDynamicDecoder,mode:CeltModeView,mut k
     let stride=mode.bands.len()-1
     if lm>mode.max_lm || bytes>1275 || chans==0 || chans>2 || start>=end || end>stride { return false }
     if out0.len()<n || (s.chans==2 && out1.len()<n) { return false }
-    if s.mem.is_empty() {s.mem=Vec.filled(s.chans*(celt_view_history(mode)+mode.overlap),0.0f32)}
+    if s.mem.is_empty() {celt_float_history_prepare(mut s.mem,s.chans*(celt_view_history(mode)+mode.overlap))}
     if bytes<=1 {
         if !celt_dynamic_conceal(mut s,mode,mut k,n,lm,start,end) { return false }
         celt_dynamic_output(mut s,mode,mut out0,mut out1,n)
