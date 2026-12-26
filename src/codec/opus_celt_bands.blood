@@ -385,12 +385,21 @@ priv fn celt_theta_steps(mode: CeltBandView, c: CeltBand, n: u64, bits: i32, lm:
     qn
 }
 
+@inline(always)
+priv fn celt_theta_value(qn:i32,index:i32)->u64 {
+    CELT_THETA_VALUE[CELT_THETA_ROW[(qn>>1).to_u64()].to_u64()+index.to_u64()]
+}
+
+@inline(always)
+priv fn celt_theta_log(angle:u64)->i32 {(angle>>48).to_u16().to_i16().to_i32()}
+
 @derive(Copy)
 priv struct CeltTheta {
     theta:i32
     inverted:bool
     cost:i32
     theta_q30:i32=0
+    angle:u64=0
 }
 
 /// Reads the angle that splits a band of `n` samples into halves (`stereo == false`) or channels.
@@ -424,6 +433,7 @@ priv fn celt_read_theta_raw_ext(mode: CeltBandView,
     let before = r.tell_frac()
     let theta:i32=0
     let precise:i32=0
+    let angle:u64=0
     let inverted=false
     if qn != 1 {
         if stereo && n > 2 {
@@ -453,7 +463,8 @@ priv fn celt_read_theta_raw_ext(mode: CeltBandView,
                 r.update(fl.to_u32(), (fl + qn + 1 - theta).to_u32(), ft.to_u32())
             }
         }
-        theta=celt_udiv(theta*16384,qn)
+        angle=celt_theta_value(qn,theta)
+        theta=(angle&65535).to_i32()
         precise=theta<<16
         if q.enabled {
             extra=fix_min(extra,q.total-q.r.tell_frac())
@@ -471,7 +482,7 @@ priv fn celt_read_theta_raw_ext(mode: CeltBandView,
         if c.no_inversion { inverted = false }
     }
     let cost = r.tell_frac() - before
-    CeltTheta {theta,inverted,cost,theta_q30:precise}
+    CeltTheta {theta,inverted,cost,theta_q30:precise,angle}
 }
 
 @overflow(wrap)
@@ -505,14 +516,14 @@ priv fn celt_read_theta_ext(mode: CeltBandView,
     mut q:QextBandDec, mut extra:i32,
 ) -> CeltSplit {
     let t=celt_read_theta_raw_ext(mode,mut c,mut r,n,bits,blocks0,lm,stereo,mut q,mut extra)
-    let s=celt_split(t.theta,t.inverted,n.to_i32(),bits,t.cost,blocks,fill)
+    let s=celt_split(t.theta,t.angle,t.inverted,n.to_i32(),bits,t.cost,blocks,fill)
     if q.enabled {let angle=t.theta_q30.to_f32()/1073741824.0;s.mid=qext_cos(angle);s.side=qext_cos(1.0-angle)}
     s
 }
 
 /// Gains and bit shares of the two parts for a quantized angle.
 @overflow(wrap)
-priv fn celt_split(theta: i32, inverted: bool, ni: i32, bits: i32, cost: i32, blocks: u64, fill: u32) -> CeltSplit {
+priv fn celt_split(theta: i32,angle:u64, inverted: bool, ni: i32, bits: i32, cost: i32, blocks: u64, fill: u32) -> CeltSplit {
     let s = CeltSplit { inverted, mid: 1.0, side: 0.0, delta: -16384, theta, cost, bits: bits - cost, fill }
     let all = (1u32 << blocks.to_u32()) - 1
     if theta == 0 {
@@ -524,11 +535,11 @@ priv fn celt_split(theta: i32, inverted: bool, ni: i32, bits: i32, cost: i32, bl
         s.fill = fill & (all << blocks.to_u32())
         s.delta = 16384
     } else {
-        let m = celt_cos(theta)
-        let d = celt_cos(16384 - theta)
+        let m=((angle>>16)&65535).to_i32()
+        let d=((angle>>32)&65535).to_i32()
         s.mid = m.to_f32() * (1.0 / 32768.0)
         s.side = d.to_f32() * (1.0 / 32768.0)
-        s.delta = celt_frac((ni - 1) << 7, celt_log2tan(d, m))
+        s.delta = celt_frac((ni - 1) << 7,celt_theta_log(angle))
     }
     s
 }

@@ -94,14 +94,14 @@ priv fn fixed_shape_theta_ext(mode: CeltBandView,
     let precise=qext_fixed_angle(s.w,x,y,n,stereo)
     let theta=precise>>16
     let fine:i32=0
+    let angle:u64=0
     let before = r.tell_frac()
     let inverted = false
     if qn != 1 {
         if !stereo || s.round == 0 {
             theta = (theta * qn + 8192) >> 14
             if !stereo && s.avoid_noise && theta > 0 && theta < qn {
-                let t = celt_udiv(theta * 16384, qn)
-                let delta = celt_frac((ni - 1) << 7, celt_log2tan(celt_cos(16384 - t), celt_cos(t)))
+                let delta=celt_frac((ni-1)<<7,celt_theta_log(celt_theta_value(qn,theta)))
                 if delta > bits { theta = qn } else if delta < -bits { theta = 0 }
             }
         } else {
@@ -126,7 +126,8 @@ priv fn fixed_shape_theta_ext(mode: CeltBandView,
             let fl = if theta <= h { (theta * (theta + 1)) >> 1 } else { ft - (((qn + 1 - theta) * (qn + 2 - theta)) >> 1) }
             r.encode(fl.to_u32(), (fl + fs).to_u32(), ft.to_u32())
         }
-        theta = celt_udiv(theta * 16384, qn)
+        angle=celt_theta_value(qn,theta)
+        theta=(angle&65535).to_i32()
         if q.enabled {fine=qext_encode_angle(mut q,mut extra,theta,precise,qn,n)}
         if stereo {
             if theta == 0 {
@@ -150,7 +151,7 @@ priv fn fixed_shape_theta_ext(mode: CeltBandView,
         theta = 0
     }
     let cost = r.tell_frac() - before
-    let t=celt_fixed_split(theta,inverted,cost,n,bits,blocks,fill)
+    let t=celt_fixed_split(theta,angle,inverted,cost,n,bits,blocks,fill)
     if q.enabled {t.mid=qext_fixed_cos(fine);t.side=qext_fixed_cos(1073741824-fine)}
     t
 }

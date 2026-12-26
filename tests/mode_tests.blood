@@ -1567,3 +1567,26 @@ test "fixed pcm24 scratch grows and reuses storage" {
     }
     assert dk.pcm.len()==11520
 }
+
+test "quantized theta table matches cosine and log ratio" {
+    for qb in 4..65i32 {
+        let q0=CELT_EXP2_TABLE8[(qb&7).to_u64()].to_i32()>>(14-(qb>>3))
+        let q=((q0+1)>>1)<<1
+        for i in 0..q+1 {
+            let angle=celt_theta_value(q,i)
+            let t=celt_udiv(i*16384,q)
+            assert (angle&65535).to_i32()==t
+            if i==0 {
+                assert ((angle>>16)&65535)==32767&&((angle>>32)&65535)==0
+            } else if i==q {
+                assert ((angle>>16)&65535)==0&&((angle>>32)&65535)==32767
+            } else {
+                let m=celt_cos(t)
+                let d=celt_cos(16384-t)
+                assert ((angle>>16)&65535).to_i32()==m
+                assert ((angle>>32)&65535).to_i32()==d
+                assert celt_theta_log(angle)==celt_log2tan(d,m)
+            }
+        }
+    }
+}
