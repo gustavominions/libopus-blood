@@ -122,6 +122,20 @@ pub fn DredLatentPacket.decode_payload(data:[u8],max_features:u64,frame_offset:i
     .Some(out)
 }
 
+pub fn DredLatentPacket.decode_debug(data:[u8],q:u64,chunks:u64)->Option<DredLatentPacket> {
+    if data.is_empty()||data.len()>100000||q>15||chunks==0||chunks>50||chunks%2!=0 {return .None}
+    let r=OpusRange.new(data)
+    let p=DredLatentPacket {count:chunks/2}
+    let at=q*DRED_STATE
+    dred_decode_vector(mut r,mut p.state,DRED_STATE_QUANT_SCALES_Q8[at..at+DRED_STATE],DRED_STATE_R_Q8[at..at+DRED_STATE],DRED_STATE_P0_Q8[at..at+DRED_STATE])
+    let at=q*DRED_DIM
+    for i in 0..p.count {
+        dred_decode_vector(mut r,mut p.latents[i][..DRED_DIM],DRED_LATENT_QUANT_SCALES_Q8[at..at+DRED_DIM],DRED_LATENT_R_Q8[at..at+DRED_DIM],DRED_LATENT_P0_Q8[at..at+DRED_DIM])
+        p.latents[i][DRED_DIM]=q.to_f32()*0.125-1.0
+    }
+    .Some(p)
+}
+
 pub fn DredLatentPacket.from_packet(packet:[u8],max_features:u64) -> Option<DredLatentPacket> {
     let p=opus_parse_packet(packet)?
     let data=packet[p.consumed-p.padding..p.consumed]

@@ -1,0 +1,137 @@
+// Copyright (c) 2018 Mozilla.
+// See LICENSE.
+namespace opus.tools.fargan_demo
+
+priv fn read_chunk(fd:std.os.Fd,mut b:std.bytes.Bytes,n:u64)->bool needs {std.sys.Fs} fails {std.sys.IoError} {
+    b.clear()
+    while b.len()<n {
+        if std.sys.Fs.read_some_max(fd,mut b,n-b.len())?==0 {return false}
+    }
+    true
+}
+
+@overflow(wrap)
+priv fn word(data:[u8],at:u64)->u32 {
+    data[at].to_u32()|(data[at+1].to_u32()<<8)|(data[at+2].to_u32()<<16)|(data[at+3].to_u32()<<24)
+}
+
+@overflow(wrap)
+priv fn header(data:[u8],at:u64)->u64 {
+    (data[at].to_u64()<<24)|(data[at+1].to_u64()<<16)|(data[at+2].to_u64()<<8)|data[at+3].to_u64()
+}
+
+@overflow(wrap)
+priv fn write_features(fd:std.os.Fd,features:[f32],mut b:std.bytes.Bytes) needs {std.sys.Fs} fails {std.sys.IoError} {
+    b.resize(features.len()*4,0)
+    let out=b.slice_mut(0,b.len())
+    for i in 0..features.len() {
+        let v=features[i].to_bits()
+        out[4*i]=v.to_u8()
+        out[4*i+1]=(v>>8).to_u8()
+        out[4*i+2]=(v>>16).to_u8()
+        out[4*i+3]=(v>>24).to_u8()
+    }
+    std.sys.Fs.write_all(fd,b.view_of())?
+}
+
+@overflow(wrap)
+priv fn write_pcm(fd:std.os.Fd,pcm:[i16],mut b:std.bytes.Bytes) needs {std.sys.Fs} fails {std.sys.IoError} {
+    b.resize(pcm.len()*2,0)
+    let out=b.slice_mut(0,b.len())
+    for i in 0..pcm.len() {
+        let v=pcm[i].to_u16()
+        out[2*i]=v.to_u8()
+        out[2*i+1]=(v>>8).to_u8()
+    }
+    std.sys.Fs.write_all(fd,b.view_of())?
+}
+
+@overflow(wrap)
+priv fn features(w:opus.NeuralWeights,input:std.os.Fd,output:std.os.Fd)->u8 needs {std.sys.Fs} fails {std.sys.IoError} {
+    let model=match opus.PitchDnnModel.new(w) {.Some(v)=>v,_=>return 1}
+    let state=opus.LpcnetFeatureState.new()
+    let pcm=[0.0f32;160]
+    let f=[0.0f32;36]
+    let b=std.bytes.Bytes.with_capacity(320)
+    let out=std.bytes.Bytes.with_capacity(80)
+    while read_chunk(input,mut b,320)? {
+        let src=b.view_of()
+        for i in 0..160u64 {pcm[i]=(src[2*i].to_u16()|(src[2*i+1].to_u16()<<8)).to_i16().to_f32()}
+        if !state.frame(model,pcm,mut f) {return 1}
+        write_features(output,f[..20],mut out)?
+    }
+    0
+}
+
+priv fn read_features(data:[u8],mut f:[f32])->bool {
+    for i in 0..f.len() {
+        f[i]=std.f32.from_bits(word(data,4*i))
+        if !f[i].is_finite() {return false}
+    }
+    true
+}
+
+priv fn synthesize(w:opus.NeuralWeights,input:std.os.Fd,output:std.os.Fd)->u8 needs {std.sys.Fs} fails {std.sys.IoError} {
+    let model=match opus.FarganModel.new(w) {.Some(v)=>v,_=>return 1}
+    let state=opus.FarganState.new()
+    let b=std.bytes.Bytes.with_capacity(80)
+    let out=std.bytes.Bytes.with_capacity(320)
+    let f=[0.0f32;20]
+    if !read_chunk(input,mut b,80)? {return if b.is_empty() {0} else {1}}
+    if !read_features(b.view_of(),mut f) {return 1}
+    let warm=[0.0f32;100]
+    for i in 0..5u64 {for j in 0..20u64 {warm[20*i+j]=f[j]}}
+    if !state.continue_from(model,[0.0f32;320],warm) {return 1}
+    let pcm=[0i16;160]
+    let skip=80u64
+    while read_chunk(input,mut b,80)? {
+        if !read_features(b.view_of(),mut f)||!state.synthesize16(model,mut pcm,f) {return 1}
+        write_pcm(output,pcm[skip..],mut out)?
+        skip=0
+    }
+    // repeat the last features while flushing the tail
+    if !state.synthesize16(model,mut pcm,f) {return 1}
+    write_pcm(output,pcm[skip..],mut out)?
+    if !state.synthesize16(model,mut pcm,f) {return 1}
+    write_pcm(output,pcm[..80],mut out)?
+    0
+}
+
+priv fn dred(w:opus.NeuralWeights,input:std.os.Fd,output:std.os.Fd)->u8 needs {std.sys.Fs} fails {std.sys.IoError} {
+    let model=match opus.DredNeuralDecoder.new(w) {.Some(v)=>v,_=>return 1}
+    let b=std.bytes.Bytes.with_capacity(4096)
+    let out=std.bytes.Bytes.with_capacity(8000)
+    let f=[0.0f32;2000]
+    let reversed=[0.0f32;2000]
+    loop {
+        if !read_chunk(input,mut b,12)? {return if b.is_empty() {0} else {1}}
+        let q=header(b.view_of(),0)
+        let chunks=header(b.view_of(),4)
+        let len=header(b.view_of(),8)
+        if len==0||len>100000||!read_chunk(input,mut b,len)? {return 1}
+        let p=match opus.DredLatentPacket.decode_debug(b.view_of(),q,chunks) {.Some(v)=>v,_=>return 1}
+        let count=match model.features(p,mut f) {.Some(v)=>v,_=>return 1}
+        for i in 0..count {
+            for j in 0..20u64 {reversed[20*i+j]=f[20*(count-i-1)+j]}
+        }
+        write_features(output,reversed[..20*count],mut out)?
+    }
+    0
+}
+
+pub fn main()->u8 needs {std.sys.Stdio,std.sys.Env,std.sys.Fs} fails {std.sys.IoError} {
+    let args=std.os.args()
+    if (args.len()!=3&&args.len()!=4)||args[1]==args[2]||(args[0]!="-features"&&args[0]!="-fargan-synthesis"&&args[0]!="-dred-decoding") {
+        std.sys.Stdio.write_err_bytes(std.bytes.of_str("usage: fargan_demo -features|-fargan-synthesis|-dred-decoding input output [weights]\n"))?
+        return 1
+    }
+    let data=std.sys.Fs.read(if args.len()==4 {args[3]} else {"weights_blob.bin"})?
+    let w=match opus.NeuralWeights.from_vec(move data) {.Some(v)=>v,_=>return 1}
+    let input=std.sys.Fs.open(args[1],.Read)?
+    defer {std.sys.Fs.close_quiet(move input)}
+    let output=std.sys.Fs.open(args[2],.Truncate)?
+    defer {std.sys.Fs.close_quiet(move output)}
+    if args[0]=="-features" {features(w,input,output)?}
+    else if args[0]=="-fargan-synthesis" {synthesize(w,input,output)?}
+    else {dred(w,input,output)?}
+}
