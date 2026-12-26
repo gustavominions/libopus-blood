@@ -1,0 +1,53 @@
+namespace opus
+@overflow(wrap)
+priv fn run()->u8 needs {std.sys.Stdio,std.tasks.Tasks} fails {std.sys.IoError} {
+    let id=0u64
+    for rate in [48000u64,96000] {
+        for ch in [3u64,6,8,16,36] {
+            for units in [1u64,2,4,8,24,48] {
+                if ch>8&&units<8 {continue}
+                for vbr in [false,true] {
+                    if ch>8&&vbr {id+=4;continue}
+                    for qext in [false,true] {
+                      for app in [0u64,1] {
+                        let n=rate*units/400
+                        let application:OpusApplication=if app==0 {.LowDelay} else {.Audio}
+                        let mapping=Vec.filled(ch,0u8)
+                        for i in 0..ch {mapping[i]=i.to_u8()}
+                        let e=match if ch<=8 {OpusMultiEncoder.new_surround(rate,ch,1,application)} else {OpusMultiEncoder.new(rate,ch,ch-ch/4,ch/4,mapping,application)} {.Some(v)=>v,_=>return 1}
+                        let c=OpusConfig {bitrate:ch.to_i32()*if qext {256000} else {24000},vbr,constrained:false,complexity:5,signal:.Music,bandwidth:.Full}
+                        if !e.configure_checked(c) {return 2}
+                        e.set_qext(qext)
+                        let p=e.clone()
+                        let pcm=Vec.filled(n*ch,0.0f32)
+                        let seed=0x41a92832u32+id.to_u32()
+                        for k in 0..4u64 {
+                            for i in 0..pcm.len() {
+                                seed=celt_rand(seed)
+                                pcm[i]=((seed>>8).to_i32()-8388608).to_f32()/16777216.0
+                                if i%ch==k%ch {pcm[i]*=0.125}
+                                if k==2&&i%ch!=0 {pcm[i]*=0.03125}
+                            }
+                            let packet=match e.encode_float(pcm) {.Some(v)=>v,_=>return 3}
+                            let parallel=match p.encode_float_parallel(pcm) {.Some(v)=>v,_=>return 4}
+                            if packet.len()!=parallel.len()||e.final_range()!=p.final_range() {return 5}
+                            for i in 0..packet.len() {if packet[i]!=parallel[i] {return 5}}
+                            let range=e.final_range()
+                            let b=std.bytes.Bytes.with_capacity(packet.len()*2)
+                            for v in packet {b.push_hex(v.to_u64(),2,.Lower)}
+                            let hex=std.text.from_utf8_lossy(b.view_of())
+                            let v=if vbr {1u64} else {0}
+                            let q=if qext {1u64} else {0}
+                            std.sys.Stdio.write_out(std.bytes.of_str("$id $rate $ch $units $v $q $app $k ${packet.len()} $range $hex\n"))?
+                        }
+                        id+=1
+                      }
+                    }
+                }
+            }
+        }
+    }
+    0
+}
+
+pub fn main()->u8 needs {std.sys.Stdio} fails {std.sys.IoError} {provide {std.tasks.PoolTasks} {run()?}}

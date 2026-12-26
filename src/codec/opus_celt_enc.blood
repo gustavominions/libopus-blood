@@ -361,24 +361,26 @@ priv fn enc_hysteresis(v: f32, limits: [f32], slack: [f32], old: u64) -> u64 {
 
 /// Size of a variable-bitrate frame in eighths of a bit, before the reservoir.
 priv struct SurroundCoding {
-    boost: [f32; 21] = [0.0; 21]
+    boost: [f32; 25] = [0.0; 25]
     trim: f32 = 0.0
     masking: f32 = 0.0
 }
 
 @overflow(wrap)
-priv fn surround_coding(s: CeltEncoder, chans: u64, hybrid: bool) -> SurroundCoding {
+priv fn surround_coding_mode(s: CeltEncoder,bands:[i16],chans: u64, hybrid: bool) -> SurroundCoding {
     let out = SurroundCoding {}
     if !s.has_mask || hybrid || s.lfe { return out }
-    let end = std.num.max(2,s.s.coded)
+    let stride=bands.len()-1
+    if stride<2 || stride>out.boost.len() || stride*chans>s.mask.len() {return out}
+    let end = std.num.min(stride,std.num.max(2,s.s.coded))
     let avg: f32 = 0.0
     let diff: f32 = 0.0
     let count: i32 = 0
     for c in 0..chans {
         for i in 0..end {
-            let mask = std.f32.max(-2.0,std.f32.min(0.25,s.mask[c*21+i]))
+            let mask = std.f32.max(-2.0,std.f32.min(0.25,s.mask[c*stride+i]))
             if mask>0.0 { mask *= 0.5 }
-            let width = celt_width(i)
+            let width = (bands[i+1]-bands[i]).to_i32()
             avg += mask*width.to_f32()
             count += width
             diff += mask*(1+2*i.to_i32()-end.to_i32()).to_f32()
@@ -388,10 +390,10 @@ priv fn surround_coding(s: CeltEncoder, chans: u64, hybrid: bool) -> SurroundCod
     diff = 3.0*diff/(chans*(end-1)*(end+1)*end).to_f32()
     diff = std.f32.max(-0.031,std.f32.min(0.031,diff))
     let mid: u64 = 0
-    while CELT_EBAND5MS[mid+1] < CELT_EBAND5MS[end]/2 { mid+=1 }
+    while bands[mid+1] < bands[end]/2 { mid+=1 }
     let boosted: u64 = 0
     for i in 0..end {
-        let unmask = if chans==2 { std.f32.max(s.mask[i],s.mask[21+i]) } else { s.mask[i] }
+        let unmask = if chans==2 { std.f32.max(s.mask[i],s.mask[stride+i]) } else { s.mask[i] }
         unmask = std.f32.min(0.0,unmask) - (avg+diff*(i.to_i32()-mid.to_i32()).to_f32())
         if unmask>0.25 {
             out.boost[i] = unmask-0.25
@@ -403,7 +405,7 @@ priv fn surround_coding(s: CeltEncoder, chans: u64, hybrid: bool) -> SurroundCod
         if avg>0.0 {
             avg=0.0
             diff=0.0
-            out.boost=[0.0; 21]
+            out.boost=[0.0; 25]
         } else {
             for i in 0..end { out.boost[i]=std.f32.max(0.0,out.boost[i]-0.25) }
         }
@@ -634,8 +636,8 @@ pub fn CeltEncoder.frame(
             celt_scale(mut k.shape.w[c * CELT_RIGHT + a..c * CELT_RIGHT + b], 1.0 / (1.0e-27 + k.shape.energy[i + c * CELT_BANDS]))
         }
     }
-    let surround = surround_coding(s,chans,hybrid)
-    let boosts = enc_boosts(log, log2, s.s.energy.old, start, end, chans, lm, s.lsb, short, s.vbr, s.constrained, effective, s.s.info, s.lfe, surround.boost,tone)
+    let surround = surround_coding_mode(s,CELT_EBAND5MS,chans,hybrid)
+    let boosts = enc_boosts(log, log2, s.s.energy.old, start, end, chans, lm, s.lsb, short, s.vbr, s.constrained, effective, s.s.info, s.lfe, surround.boost[..21],tone)
     let tf = [0i32; 21]
     let select = false
     if effective >= 15 * ch && !hybrid && s.complexity >= 2 && !s.lfe && tone.strength<0.98 {

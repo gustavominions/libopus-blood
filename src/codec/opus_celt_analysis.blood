@@ -499,7 +499,7 @@ priv fn enc_boosts(
     bytes: i32,
     info: OpusInfo,
     lfe: bool,
-    surround_boost: [f32; 21],
+    surround_boost: [f32],
     tone: CeltTone,
 ) -> EncBoosts {
     enc_boosts_mode(CELT_EBAND5MS,CELT_LOGN400,log,log2,old,start,end,chans,lm,lsb,transient,vbr,constrained,bytes,info,lfe,surround_boost,tone)
