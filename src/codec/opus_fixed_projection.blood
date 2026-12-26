@@ -192,7 +192,7 @@ pub fn OpusFixedProjectionEncoder.new_res24(rate:u64,channels:u64,application:Op
 pub fn OpusFixedProjectionEncoder.new_extended_res24(rate:u64,channels:u64,application:OpusApplication) -> Option<OpusFixedProjectionEncoder> {
     let e=OpusFixedProjectionEncoder.new_extended(rate,channels,application)?
     e.multistream.res24=true
-    for i in 0..e.multistream.streams {e.multistream.encoders[i].res24=true}
+    for i in 0..e.multistream.streams {e.multistream.encoders[i].state.res24=true}
     .Some(e)
 }
 

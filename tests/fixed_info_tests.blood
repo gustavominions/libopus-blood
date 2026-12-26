@@ -21,18 +21,18 @@ test "fixed encoder analysis is opt in and resettable" {
         assert !e.analysis_enabled()
         e.configure(OpusConfig {bitrate:64000,complexity:10})
         assert e.encode(mut k,pcm,mut packet)!=.None
-        assert !e.analysis.info.started
+        assert !e.state.analysis.info.started
         e.set_analysis_enabled(true)
         assert e.analysis_enabled()
         assert e.encode(mut k,pcm,mut packet)!=.None
-        assert e.analysis.info.started
-        assert e.analysis.info.count==1
+        assert e.state.analysis.info.started
+        assert e.state.analysis.info.count==1
         e.reset()
         assert e.analysis_enabled()
-        assert !e.analysis.info.started
+        assert !e.state.analysis.info.started
         e.configure(OpusConfig {bitrate:64000,complexity:9})
         assert e.encode(mut k,pcm,mut packet)!=.None
-        assert !e.analysis.info.started
+        assert !e.state.analysis.info.started
         e.set_analysis_enabled(false)
         assert !e.analysis_enabled()
     } else {assert false}

@@ -807,7 +807,7 @@ test "fixed opus res24 encoding" {
                 assert d.decode24(mut dk,packet[..n],mut pcm)==.Some(480)
                 assert d.final_range()==e.final_range()
                 e.reset()
-                assert e.res24
+                assert e.state.res24
             } else {assert false}
         } else {assert false}
     } else {assert false}
@@ -1021,9 +1021,9 @@ test "qext float encoder emits extensions" {
 
 test "fixed qext encoder produces interoperable pcm24" {
     if OpusFixedEncoder.new_qext(48000,2,.LowDelay,true) is .Some(e) {
-        e.config.bitrate=512000
-        e.config.vbr=false
-        e.config.bandwidth=.Full
+        e.state.config.bitrate=512000
+        e.state.config.vbr=false
+        e.state.config.bandwidth=.Full
         let k=OpusFixedEncScratch.new()
         let pcm=[0i32;1920]
         let seed:u32=0x6d289a33
@@ -1391,10 +1391,10 @@ test "96k surround preserves qext in self delimited streams" {
 
 test "fixed hybrid gain keeps q15 width" {
     if OpusFixedEncoder.new(96000,1,.Voip) is .Some(e) {
-        e.s.mode=.Hybrid
-        e.s.bandwidth=4
-        e.config.vbr=false
-        assert fixed_enc_silk_control(mut e,95600,240,1920,false,0)==32767
+        e.state.s.mode=.Hybrid
+        e.state.s.bandwidth=4
+        e.state.config.vbr=false
+        assert fixed_enc_silk_control(mut e.state,95600,240,1920,false,0)==32767
     } else {assert false}
 }
 

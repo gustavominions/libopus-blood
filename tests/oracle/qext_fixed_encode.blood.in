@@ -17,11 +17,11 @@ pub fn main() -> u8 needs {std.sys.Stdio} fails {std.sys.IoError} {
                         let k=OpusFixedEncScratch.new()
                         let d=match OpusFixedDecoder.new_qext(rate,ch,res24) {.Some(v)=>v,_=>return 1}
                         let dk=OpusFixedScratch.new()
-                        e.config.bitrate=b*ch.to_i32()
-                        e.config.vbr=vbr
-                        e.config.constrained=false
-                        e.config.bandwidth=.Full
-                        e.config.complexity=5
+                        e.state.config.bitrate=b*ch.to_i32()
+                        e.state.config.vbr=vbr
+                        e.state.config.constrained=false
+                        e.state.config.bandwidth=.Full
+                        e.state.config.complexity=5
                         let pcm=[0i32;11520]
                         let pcm16=[0i16;11520]
                         let out=[0u8;22956]
