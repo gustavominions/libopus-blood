@@ -151,12 +151,21 @@ priv fn nlsf_smallest(xs: [i32], mut best: [i32; 32], mut at: [u64; 32], keep: u
     }
 }
 
+priv const NLSF_LEVEL_WB:[i16;21]=[-1521,-1368,-1214,-1060,-907,-753,-600,-446,-292,-139,0,138,291,445,599,752,906,1059,1213,1367,1520]
+priv const NLSF_LEVEL_NB:[i16;21]=[-1825,-1641,-1457,-1272,-1088,-904,-719,-535,-351,-166,0,165,350,534,718,903,1087,1271,1456,1640,1824]
+
+@inline(always)
+@overflow(wrap)
+priv fn nlsf_rate(q:i32,row:[u8])->i32 {
+    if q<=-4||q>=4 {108+43*fix_abs(q)} else {row[(q+4).to_u64()].to_i32()}
+}
+
 /// Second stage: a trellis with four survivors over the residual, from the last coefficient down.
 /// Returns the weighted cost.
 @overflow(wrap)
 priv fn nlsf_trellis(mut out: [i32; 17], x: [i32; 16], w: [i32; 16], ec: [u64; 16], pred: [i32; 16], mu: i32, order: u64) -> i32 {
     let wide = order == 16
-    let step: i32 = if wide { 9830 } else { 11796 }
+    let levels=if wide {NLSF_LEVEL_WB} else {NLSF_LEVEL_NB}
     let inv_step: i32 = if wide { 427 } else { 356 }
     let rates = if wide { SILK_NLSF_CB2_BITS_WB_Q5[..] } else { SILK_NLSF_CB2_BITS_NB_MB_Q5[..] }
     let ind = [0i32; 64]
@@ -172,30 +181,10 @@ priv fn nlsf_trellis(mut out: [i32; 17], x: [i32; 16], w: [i32; 16], ec: [u64; 1
             let res = (x[i] - guess).to_i16().to_i32()
             let q = fix_limit(fix_mulbb(inv_step, res) >> 16, -10, 9)
             ind[j * 16 + i] = q
-            let lo = nlsf_level(q, step) + guess
-            let hi = nlsf_level(q + 1, step) + guess
-            let r0: i32 = 0
-            let r1: i32 = 0
-            if q + 1 >= 4 {
-                if q + 1 == 4 {
-                    r0 = row[(q + 4).to_u64()].to_i32()
-                    r1 = 280
-                } else {
-                    r0 = 108 + 43 * q
-                    r1 = r0 + 43
-                }
-            } else if q <= -4 {
-                if q == -4 {
-                    r0 = 280
-                    r1 = row[(q + 5).to_u64()].to_i32()
-                } else {
-                    r0 = 108 - 43 * q
-                    r1 = r0 - 43
-                }
-            } else {
-                r0 = row[(q + 4).to_u64()].to_i32()
-                r1 = row[(q + 5).to_u64()].to_i32()
-            }
+            let lo=levels[(q+10).to_u64()].to_i32()+guess
+            let hi=levels[(q+11).to_u64()].to_i32()+guess
+            let r0=nlsf_rate(q,row)
+            let r1=nlsf_rate(q+1,row)
             let base = rd[j]
             prev[j] = lo
             prev[j + n] = hi
@@ -264,13 +253,37 @@ priv fn nlsf_trellis(mut out: [i32; 17], x: [i32; 16], w: [i32; 16], ec: [u64; 1
     best
 }
 
-/// Reconstruction level `q` in Q10: pulled towards zero by a tenth of a step.
 @inline(always)
 @overflow(wrap)
-priv fn nlsf_level(q: i32, step: i32) -> i32 {
-    let v = q << 10
-    if q > 0 { v -= 102 } else if q < 0 { v += 102 }
-    fix_mulbb(v, step) >> 16
+priv fn nlsf_cb_diff8(x:[i16],base:[u8],weight:[i16],at:u64)->simd<i32,8> {
+    let b=std.simd.i32x8.from_array([base[at].to_i32(),base[at+1].to_i32(),base[at+2].to_i32(),base[at+3].to_i32(),base[at+4].to_i32(),base[at+5].to_i32(),base[at+6].to_i32(),base[at+7].to_i32()])<<std.simd.i32x8.splat(7)
+    let d=std.simd.i32x8.widen_i16(std.simd.i16x8.load_slice(x,at))-b
+    let w=std.simd.i32x8.widen_i16(std.simd.i16x8.load_slice(weight,at))
+    let shift=std.simd.i32x8.splat(16)
+    ((d<<shift)>>shift)*w
+}
+
+@inline(always)
+@overflow(wrap)
+priv fn nlsf_cb_error8(v:simd<i32,8>,last:i32)->i32 {
+    let a=std.simd.i32x8.to_array(v)
+    let next=std.simd.i32x8.from_array([a[1],a[2],a[3],a[4],a[5],a[6],a[7],last])
+    let d=v-(next>>std.simd.i32x8.splat(1))
+    let sign=d>>std.simd.i32x8.splat(31)
+    std.simd.i32x8.reduce_add((d^sign)-sign)
+}
+
+@inline(always)
+@overflow(wrap)
+priv fn nlsf_cb_error(x:[i16],base:[u8],weight:[i16],order:u64)->i32 {
+    let lo=nlsf_cb_diff8(x,base,weight,0)
+    if order==16 {
+        let hi=nlsf_cb_diff8(x,base,weight,8)
+        return nlsf_cb_error8(hi,0)+nlsf_cb_error8(lo,std.simd.i32x8.lane(hi,0))
+    }
+    let a=fix_mulbb(x[9].to_i32()-(base[9].to_i32()<<7),weight[9].to_i32())
+    let b=fix_mulbb(x[8].to_i32()-(base[8].to_i32()<<7),weight[8].to_i32())
+    fix_abs(a)+fix_abs(b-(a>>1))+nlsf_cb_error8(lo,b)
 }
 
 /// Quantizes `x` in place and returns the indices.
@@ -285,16 +298,7 @@ priv fn nlsf_quantize(mut x: [i16; 16], w: [i32; 16], mu: i32, survivors: u64, s
 
     let errs = [0i32; 32]
     for k in 0..32u64 {
-        let sum: i32 = 0
-        let last: i32 = 0
-        let m = order
-        while m > 0 {
-            m -= 1
-            let d = fix_mulbb(x[m].to_i32() - (base[k * order + m].to_i32() << 7), weight[k * order + m].to_i32())
-            sum += fix_abs(d - (last >> 1))
-            last = d
-        }
-        errs[k] = sum
+        errs[k]=nlsf_cb_error(x,base[k*order..(k+1)*order],weight[k*order..(k+1)*order],order)
     }
     let vals = [0i32; 32]
     let at = [0u64; 32]

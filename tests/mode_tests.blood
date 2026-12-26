@@ -3735,3 +3735,53 @@ test "silk excitation vector scan preserves pulse dependent random state" {
         assert v==r&&a==b
     }
 }
+
+/// Reconstruction level `q` in Q10: pulled towards zero by a tenth of a step.
+@inline(always)
+@overflow(wrap)
+priv fn nlsf_level(q: i32, step: i32) -> i32 {
+    let v = q << 10
+    if q > 0 { v -= 102 } else if q < 0 { v += 102 }
+    fix_mulbb(v, step) >> 16
+}
+
+
+test "silk nlsf level and rate lookup preserve all trellis candidates" {
+    for i in 0..21u64 {
+        let q=i.to_i32()-10
+        assert NLSF_LEVEL_WB[i].to_i32()==nlsf_level(q,9830)
+        assert NLSF_LEVEL_NB[i].to_i32()==nlsf_level(q,11796)
+        for row in 0..8u64 {
+            for rates in [SILK_NLSF_CB2_BITS_NB_MB_Q5,SILK_NLSF_CB2_BITS_WB_Q5] {
+                let r=rates[9*row..9*row+9]
+                let ref=if q>4 {108+43*q} else if q< -4 {108-43*q} else if q==4||q== -4 {280} else {r[(q+4).to_u64()].to_i32()}
+                assert nlsf_rate(q,r)==ref
+            }
+        }
+    }
+}
+
+@overflow(wrap)
+priv fn nlsf_cb_error_ref(x:[i16],base:[u8],weight:[i16],order:u64)->i32 {
+    let sum=0i32;let last=0i32;let m=order
+    while m>0 {
+        m-=1
+        let d=fix_mulbb(x[m].to_i32()-(base[m].to_i32()<<7),weight[m].to_i32())
+        sum+=fix_abs(d-(last>>1));last=d
+    }
+    sum
+}
+test "silk vector nlsf first stage preserves codebook errors" {
+    let seed=0x1b6d9ac4u32
+    let x=[0i16;16]
+    for order in [10u64,16] {
+        let base=if order==16 {SILK_NLSF_CB1_WB_Q8[..]} else {SILK_NLSF_CB1_NB_MB_Q8[..]}
+        let w=if order==16 {SILK_NLSF_CB1_WB_WGHT_Q9[..]} else {SILK_NLSF_CB1_WGHT_Q9[..]}
+        for t in 0..128u64 {
+            for i in 0..order {seed=celt_rand(seed);x[i]=seed.to_i16()}
+            for k in 0..32u64 {
+                assert nlsf_cb_error(x,base[k*order..(k+1)*order],w[k*order..(k+1)*order],order)==nlsf_cb_error_ref(x,base[k*order..(k+1)*order],w[k*order..(k+1)*order],order)
+            }
+        }
+    }
+}
