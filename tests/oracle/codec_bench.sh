@@ -39,6 +39,11 @@ cc $flags -I"$tmp/opus/include" "$test_dir/${bench}_bench.c" "$tmp/opus/libopus.
 cp "$root/package.blood" "$tmp/blood/"
 cp -R "$root/src" "$tmp/blood/"
 cp "$test_dir/${bench}_bench.blood.in" "$tmp/blood/main.blood"
+if [ "${BLOOD_PARALLEL:-0}" = 1 ]; then
+    test "$bench" = projection
+    sed -i 's/pub fn main()/priv fn run()/;s/std.sys.Env}/std.sys.Env,std.tasks.Tasks}/;s/dec.decode_float(/dec.decode_float_parallel(/;s/dec.decode24(/dec.decode24_parallel(/;s/dec.decode(/dec.decode_parallel(/' "$tmp/blood/main.blood"
+    printf '\npub fn main()->u8 needs {std.sys.Stdio,std.sys.Env} fails {std.sys.IoError} {provide {std.tasks.PoolTasks} {run()?}}\n' >> "$tmp/blood/main.blood"
+fi
 (cd "$tmp/blood"; blood build opus.main --release -o "$tmp/port")
 python3 - "$tmp" "$native" "$bench" <<'PY'
 import os
