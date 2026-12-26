@@ -626,3 +626,20 @@ test "fixed float input matches scalar quantization" {
         }
     }
 }
+
+test "q31 products preserve signed high words" {
+    let seed:u32=0xb14c2df7
+    let a=[0i32;8]
+    let b=[0i32;8]
+    let edge=[-2147483648i32,-2147483647,-65536,-1,0,1,65535,2147483647]
+    for i in 0..edge.len() {
+        for j in 0..8u64 {a[j]=edge[i];b[j]=edge[j]}
+        let v=std.simd.i32x8.to_array(celt_q31x8(std.simd.i32x8.from_array(a),std.simd.i32x8.from_array(b)))
+        for j in 0..8u64 {assert v[j]==celt_fix_q31(a[j],b[j])}
+    }
+    for _ in 0..32768u64 {
+        for j in 0..8u64 {seed=celt_rand(seed);a[j]=seed.to_i32();seed=celt_rand(seed);b[j]=seed.to_i32()}
+        let v=std.simd.i32x8.to_array(celt_q31x8(std.simd.i32x8.from_array(a),std.simd.i32x8.from_array(b)))
+        for j in 0..8u64 {assert v[j]==celt_fix_q31(a[j],b[j])}
+    }
+}
