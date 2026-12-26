@@ -1,0 +1,54 @@
+namespace opus
+
+priv fn first_encoder(rate:u64,ch:u64)->Option<OpusFixedEncoder> {
+    let e=OpusFixedEncoder.new_qext(rate,ch,.LowDelay,true)?
+    e.configure(OpusConfig {bitrate:(128000*ch).to_i32(),complexity:5,signal:.Music,vbr:false})
+    .Some(e)
+}
+
+@overflow(wrap)
+pub fn main()->u8 needs {std.sys.Stdio,std.sys.Env} fails {std.sys.IoError} {
+    let args=std.os.args()
+    if args.len()!=3||(args[0]!="48"&&args[0]!="96")||(args[1]!="enc"&&args[1]!="dec")||(args[2]!="2.5"&&args[2]!="20") {return 1}
+    let rate=if args[0]=="96" {96000u64} else {48000}
+    let enc=args[1]=="enc"
+    let short_frame=args[2]=="2.5"
+    let n=rate/(if short_frame {400} else {50})
+    let pcm=[0i16;3840]
+    let out=[0i16;3840]
+    let packet=[0u8;3826]
+    let packets=[[0u8;3826];2]
+    let sizes=[0u64;2]
+    let seed:u32=0x418bd721
+    let k=OpusFixedEncScratch.new()
+    let dk=OpusFixedScratch.new()
+    for i in 0..2*n {
+        seed=seed*1664525+1013904223
+        pcm[i]=(seed>>16).to_i16()>>3
+    }
+    for ch in 1..3u64 {
+        let e=match first_encoder(rate,ch) {.Some(v)=>v,_=>return 2}
+        sizes[ch-1]=match e.encode(mut k,pcm[..n*ch],mut packets[ch-1]) {.Some(v)=>v,_=>return 2}
+    }
+    let h:u64=0
+    let reps=if short_frame {4096u64} else {1024}
+    let before=std.perf.heap_allocs()
+    for i in 0..reps {
+        let ch=1+(i&1)
+        if enc {
+            let e=match first_encoder(rate,ch) {.Some(v)=>v,_=>return 3}
+            let size=match e.encode(mut k,pcm[..n*ch],mut packet) {.Some(v)=>v,_=>return 3}
+            h=h*31+size+e.final_range().to_u64()+packet[0].to_u64()+packet[size/2].to_u64()+packet[size-1].to_u64()
+            if i>=reps-2 {for v in packet[..size] {h=h*31+v.to_u64()}}
+        } else {
+            let d=match OpusFixedDecoder.new_qext(rate,ch,true) {.Some(v)=>v,_=>return 4}
+            let size=match d.decode(mut dk,packets[ch-1][..sizes[ch-1]],mut out[..n*ch]) {.Some(v)=>v,_=>return 5}
+            if size!=n {return 5}
+            h=h*31+size+d.final_range().to_u64()+out[0].to_u16().to_u64()+out[n*ch/2].to_u16().to_u64()+out[n*ch-1].to_u16().to_u64()
+            if i>=reps-2 {for v in out[..n*ch] {h=h*31+v.to_u16().to_u64()}}
+        }
+    }
+    let allocs=std.perf.heap_allocs()-before
+    std.sys.Stdio.write_out(std.bytes.of_str("$h $allocs\n"))?
+    0
+}
