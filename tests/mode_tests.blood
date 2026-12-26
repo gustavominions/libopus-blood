@@ -3686,3 +3686,24 @@ test "silk stereo vector predictor preserves transitions and saturation" {
         }
     }}
 }
+
+test "silk unwarped path filters preserve each lane" {
+    let seed=0x71a4d53bu32
+    for order in [12u64,14,16,20,24] {for trial in 0..128u64 {
+        let t=NsqFilters{shape_order:order,warping:0}
+        let a=[[0i32;4];24]
+        let b=[[0i32;24];4]
+        let diff=[0i32;4];let lf=[0i32;4]
+        for i in 0..24u64 {
+            seed=celt_rand(seed);t.ar[i]=seed.to_i16().to_i32()
+            for j in 0..4u64 {seed=celt_rand(seed);a[i][j]=seed.to_i32();b[j][i]=a[i][j]}
+        }
+        for j in 0..4u64 {seed=celt_rand(seed);diff[j]=seed.to_i32();seed=celt_rand(seed);lf[j]=seed.to_i32()}
+        seed=celt_rand(seed);t.tilt=seed.to_i16().to_i32()
+        let v=nsq_ar4(mut a,diff,lf,t)
+        for j in 0..4u64 {
+            assert v[j]==nsq_ar_predict(mut b[j],diff[j],lf[j],t)
+            for i in 0..order {assert a[i][j]==b[j][i]}
+        }
+    }}
+}
