@@ -182,6 +182,17 @@ priv fn celt_fixed_deemphasis(rate:u64,x:[i32],mut pcm:[i16],stride:u64,downsamp
 priv fn celt_fixed_deemphasis_mode(rate:u64,x:[i32],mut pcm:[i16],stride:u64,downsample:u64,mem:i32,accum:bool,qext:bool) -> i32 {
     let c=celt_fixed_preemph_mode(rate,qext)
     let m=mem
+    if downsample==1&&qext&&rate==96000 {
+        for i in 0..x.len() {
+            let t=celt_fixed_sig_sat(x[i]+m)
+            m=celt_fix_mul16(c[0],t)-celt_fix_mul16(c[1],x[i])
+            let y=celt_fix_mul16(c[3],t)<<2
+            let at=i*stride
+            let value=celt_fixed_pcm16(y)
+            pcm[at]=if accum {fix_min(32767,fix_max(-32768,pcm[at].to_i32()+value.to_i32())).to_i16()} else {value}
+        }
+        return m
+    }
     for i in 0..x.len() {
         let t=celt_fixed_sig_sat(x[i]+m)
         m=celt_fix_mul16(c[0],t)

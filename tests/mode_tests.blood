@@ -1787,3 +1787,48 @@ test "fixed mdct vector headroom matches scalar" {
         }
     }
 }
+
+test "fixed pvq register search matches scalar pulse order" {
+    let seed:u32=0x58761eaf
+    let x=[0i32;24]
+    let q=[0i32;24]
+    let y=[0i32;24]
+    let expected=[0i32;24]
+    let actual=[0i32;24]
+    let work=[0i32;24]
+    for n in [8u64,16] {
+        for trial in 0..1024u64 {
+            let k=(trial%181+1).to_i32()
+            let allocated=0i32
+            let xy=0i32
+            let energy=0i32
+            for j in 0..n {
+                seed=celt_rand(seed)
+                x[j]=if trial%7==0 {32767} else if trial%5==0 {0} else {(seed>>17).to_i32()}
+                q[j]=if trial%3==0 {0} else {std.num.min((seed%5).to_i32(),k-1-allocated)}
+                allocated+=q[j]
+                xy+=q[j]*x[j]
+                energy+=q[j]*q[j]
+                y[j]=2*q[j]
+                expected[j]=q[j]
+                actual[j]=q[j]
+                work[j]=y[j]
+            }
+            let left=k-allocated
+            let score=xy
+            let yy=energy
+            for i in 0..left {
+                let shift=1+celt_fix_logi(allocated+i+1)
+                yy+=1
+                let best=fixed_pvq_best_scalar(x[..n],y[..n],score,yy,shift)
+                score+=x[best]
+                yy+=y[best]
+                expected[best]+=1
+                y[best]+=2
+            }
+            let got=fixed_pvq_greedy_registers(x[..n],mut work[..n],mut actual[..n],k,left,xy,energy,n==16)
+            assert got==yy
+            for j in 0..n {assert expected[j]==actual[j];assert y[j]==work[j]}
+        }
+    }
+}

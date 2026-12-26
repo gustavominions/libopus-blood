@@ -19,6 +19,17 @@ priv fn celt_fixed_deemphasis_res_mode(rate:u64,x:[i32],mut pcm:[i32],stride:u64
         }
         return m
     }
+    if downsample==1&&qext&&rate==96000 {
+        for i in 0..x.len() {
+            let t=celt_fixed_sig_sat(x[i]+m)
+            m=celt_fix_mul16(c[0],t)-celt_fix_mul16(c[1],x[i])
+            let y=celt_fix_mul16(c[3],t)<<2
+            let at=i*stride
+            let v=if res24 {celt_fix_pshr(y,4)} else {celt_fixed_pcm16(y).to_i32()}
+            pcm[at]=if !accum {v} else if res24 {pcm[at]+v} else {fix_limit(pcm[at]+v,-32768,32767)}
+        }
+        return m
+    }
     for i in 0..x.len() {
         let t=celt_fixed_sig_sat(x[i]+m)
         m=celt_fix_mul16(c[0],t)
@@ -50,6 +61,27 @@ priv fn celt_fixed_decoder_res(mut s:CeltFixedDecoder,mode:CeltMode,mut pcm:[i32
             m1=celt_fix_mul16(c[0],b)
             let v0=if res24 {celt_fix_pshr(a,4)} else {celt_fixed_pcm16(a).to_i32()}
             let v1=if res24 {celt_fix_pshr(b,4)} else {celt_fixed_pcm16(b).to_i32()}
+            pcm[2*i]=if !accum {v0} else if res24 {pcm[2*i]+v0} else {fix_limit(pcm[2*i]+v0,-32768,32767)}
+            pcm[2*i+1]=if !accum {v1} else if res24 {pcm[2*i+1]+v1} else {fix_limit(pcm[2*i+1]+v1,-32768,32767)}
+        }
+        s.preemph[0]=m0
+        s.preemph[1]=m1
+        return
+    }
+    if s.chans==2&&s.downsample==1&&mode.qext&&mode.rate==96000 {
+        let x0=s.mem[at..celt_mode_history(mode)]
+        let x1=s.mem[size+at..size+celt_mode_history(mode)]
+        let m0=s.preemph[0]
+        let m1=s.preemph[1]
+        for i in 0..n {
+            let a=celt_fixed_sig_sat(x0[i]+m0)
+            let b=celt_fixed_sig_sat(x1[i]+m1)
+            m0=celt_fix_mul16(c[0],a)-celt_fix_mul16(c[1],x0[i])
+            m1=celt_fix_mul16(c[0],b)-celt_fix_mul16(c[1],x1[i])
+            let y0=celt_fix_mul16(c[3],a)<<2
+            let y1=celt_fix_mul16(c[3],b)<<2
+            let v0=if res24 {celt_fix_pshr(y0,4)} else {celt_fixed_pcm16(y0).to_i32()}
+            let v1=if res24 {celt_fix_pshr(y1,4)} else {celt_fixed_pcm16(y1).to_i32()}
             pcm[2*i]=if !accum {v0} else if res24 {pcm[2*i]+v0} else {fix_limit(pcm[2*i]+v0,-32768,32767)}
             pcm[2*i+1]=if !accum {v1} else if res24 {pcm[2*i+1]+v1} else {fix_limit(pcm[2*i+1]+v1,-32768,32767)}
         }

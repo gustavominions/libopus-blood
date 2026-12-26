@@ -545,3 +545,52 @@ test "silk decoder history is allocated only when used" {
     y.reset()
     assert x.silk.ch.is_empty()&&y.state.silk.ch.is_empty()
 }
+
+@overflow(wrap)
+priv fn qext_deemphasis_reference(x:[i32],mut pcm:[i32],stride:u64,mem:i32,accum:bool,res24:bool)->i32 {
+    let m=mem
+    for i in 0..x.len() {
+        let t=celt_fixed_sig_sat(x[i]+m)
+        m=celt_fix_mul16(30245,t)-celt_fix_mul16(7209,x[i])
+        let y=celt_fix_mul16(5415,t)<<2
+        let v=if res24 {celt_fix_pshr(y,4)} else {celt_fixed_pcm16(y).to_i32()}
+        let at=i*stride
+        pcm[at]=if !accum {v} else if res24 {pcm[at]+v} else {fix_limit(pcm[at]+v,-32768,32767)}
+    }
+    m
+}
+
+test "wide fixed deemphasis matches scalar recurrence" {
+    let mode=match celt_mode_new_qext(96000,1920) {.Some(v)=>v,_=>{assert false;return}}
+    let s=celt_fixed_decoder_new(mode,2)
+    let history=celt_mode_history(mode)
+    let size=history+mode.overlap
+    let seed:u32=0x79b3ad21
+    for i in 0..s.mem.len() {seed=celt_rand(seed);s.mem[i]=seed.to_i32()>>2}
+    s.preemph=[123456,-654321]
+    let a=[0i32;3840]
+    let b=[0i32;3840]
+    let c=[0i32;3840]
+    let d=[0i16;3840]
+    for n in [1u64,7,240,480,960,1920] {
+        for res24 in [false,true] {
+            for accum in [false,true] {
+                for i in 0..2*n {a[i]=(i%197).to_i32()*173-17000;b[i]=a[i];c[i]=a[i];d[i]=a[i].to_i16()}
+                let left=s.mem[history-n..history]
+                let right=s.mem[size+history-n..size+history]
+                let m0=qext_deemphasis_reference(left,mut b[..2*n],2,s.preemph[0],accum,res24)
+                let m1=qext_deemphasis_reference(right,mut b[1..2*n],2,s.preemph[1],accum,res24)
+                assert celt_fixed_deemphasis_res_mode(96000,left,mut c[..2*n],2,1,s.preemph[0],accum,res24,true)==m0
+                assert celt_fixed_deemphasis_res_mode(96000,right,mut c[1..2*n],2,1,s.preemph[1],accum,res24,true)==m1
+                if !res24 {
+                    assert celt_fixed_deemphasis_mode(96000,left,mut d[..2*n],2,1,s.preemph[0],accum,true)==m0
+                    assert celt_fixed_deemphasis_mode(96000,right,mut d[1..2*n],2,1,s.preemph[1],accum,true)==m1
+                    for i in 0..2*n {assert d[i].to_i32()==b[i]}
+                }
+                celt_fixed_decoder_res(mut s,mode,mut a[..2*n],n,accum,res24)
+                assert s.preemph==[m0,m1]
+                for i in 0..2*n {assert a[i]==b[i];assert c[i]==b[i]}
+            }
+        }
+    }
+}
