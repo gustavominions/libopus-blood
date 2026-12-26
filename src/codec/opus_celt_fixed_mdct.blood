@@ -86,6 +86,7 @@ priv fn celt_fixed_mdct_forward(m: CeltFixedMdct,mut k: CeltFixedMdctScratch,x: 
     let ov=m.overlap
     if x.len()<n+ov || out.len()<n { return false }
     let f=m.fft[lm]
+    let reverse=if f.reverse.is_empty() {match f.n {60=>CELT_FIX_REVERSE60[..],120=>CELT_FIX_REVERSE120[..],240=>CELT_FIX_REVERSE240[..],480=>CELT_FIX_REVERSE480[..],_=>CELT_FIX_REVERSE960[..]}} else {f.reverse[..]}
     let peak:i32=1
     let invalid:i32=0
     let t=m.offset[lm]
@@ -122,7 +123,7 @@ priv fn celt_fixed_mdct_forward(m: CeltFixedMdct,mut k: CeltFixedMdctScratch,x: 
         let ai=(v.i^si)-si
         invalid|=ar|ai
         peak=fix_max(peak,fix_max(ar,ai))
-        k.fft[f.reverse[i].to_u64()]=v
+        k.fft[reverse[i].to_u64()]=v
     }
     if invalid<0 {
         for v in k.fft[..half] {peak=fix_max(peak,fix_max(v.r.abs(),v.i.abs()))}
@@ -148,7 +149,7 @@ priv fn mdct_trig4(trig:[i16],at:u64)->simd<i32,4> {
 
 @inline(always)
 @overflow(wrap)
-priv fn mdct_backward_pre4(trig:[i16],mut k:CeltFixedMdctScratch,x:[i32],f:CeltFixedFft,t:u64,n:u64,i:u64,pre:i32) {
+priv fn mdct_backward_pre4(trig:[i16],mut k:CeltFixedMdctScratch,x:[i32],reverse:[u16],t:u64,n:u64,i:u64,pre:i32) {
     let a=mdct_trig4(trig,t+2*i)
     let b=mdct_trig4(trig,t+2*i+1)
     let shift=std.simd.i32x4.splat(pre)
@@ -158,7 +159,7 @@ priv fn mdct_backward_pre4(trig:[i16],mut k:CeltFixedMdctScratch,x:[i32],f:CeltF
     let x2=std.simd.i32x4.from_array([x[q],x[q-2],x[q-4],x[q-6]])<<shift
     let yr=std.simd.i32x4.to_array(celt_ff_mulq15x4(b,x2)+celt_ff_mulq15x4(a,x1))
     let yi=std.simd.i32x4.to_array(celt_ff_mulq15x4(b,x1)-celt_ff_mulq15x4(a,x2))
-    for j in 0..4u64 {k.fft[f.reverse[i+j].to_u64()]=CeltFixedComplex {r:yi[j],i:yr[j]}}
+    for j in 0..4u64 {k.fft[reverse[i+j].to_u64()]=CeltFixedComplex {r:yi[j],i:yr[j]}}
 }
 
 @inline(always)
@@ -242,6 +243,7 @@ priv fn celt_fixed_mdct_backward(m: CeltFixedMdct,mut k: CeltFixedMdctScratch,x:
     let ov=m.overlap
     if x.len()<n || out.len()<n+ov/2 { return false }
     let f=m.fft[lm]
+    let reverse=if f.reverse.is_empty() {match f.n {60=>CELT_FIX_REVERSE60[..],120=>CELT_FIX_REVERSE120[..],240=>CELT_FIX_REVERSE240[..],480=>CELT_FIX_REVERSE480[..],_=>CELT_FIX_REVERSE960[..]}} else {f.reverse[..]}
     let t=m.offset[lm]
     let trig=if m.standard&&!m.qext {CELT_FIX_MDCT960[..]} else {m.trig[..]}
     let wide=m.standard&&m.qext&&m.short==240
@@ -253,7 +255,7 @@ priv fn celt_fixed_mdct_backward(m: CeltFixedMdct,mut k: CeltFixedMdctScratch,x:
     let pre=fix_max(0,29-celt_fix_logi(1+peak))
     let post=fix_min(pre,fix_max(0,19-celt_fix_logi(sum.abs())))
     let i=0u64
-    if !m.qext {while i+4<=half {mdct_backward_pre4(trig,mut k,x,f,t,n,i,pre);i+=4}}
+    if !m.qext {while i+4<=half {mdct_backward_pre4(trig,mut k,x,reverse,t,n,i,pre);i+=4}}
     for i in i..half {
         let a=celt_mdct_trig(m.qext,qtrig,trig,t+2*i)
         let b=celt_mdct_trig(m.qext,qtrig,trig,t+2*i+1)
@@ -261,7 +263,7 @@ priv fn celt_fixed_mdct_backward(m: CeltFixedMdct,mut k: CeltFixedMdctScratch,x:
         let x2=x[n-1-2*i]<<pre
         let yr=celt_ff_mult(b,x2,m.qext)+celt_ff_mult(a,x1,m.qext)
         let yi=celt_ff_mult(b,x1,m.qext)-celt_ff_mult(a,x2,m.qext)
-        k.fft[f.reverse[i].to_u64()]=CeltFixedComplex { r:yi,i:yr }
+        k.fft[reverse[i].to_u64()]=CeltFixedComplex { r:yi,i:yr }
     }
     celt_fixed_fft_impl(f,m.fft[m.max_lm].twiddle,mut k.fft[..half],pre-post)
     i=0

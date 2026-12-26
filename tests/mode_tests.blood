@@ -1918,3 +1918,17 @@ test "fixed pvq packed signs and vector preparation match scalar" {
         }
     }
 }
+
+test "standard fixed fft reversal uses exact static plans" {
+    for n in [60u64,120,240,480,960] {
+        let base=if n==960 {960u64} else {480}
+        let qext=base==960
+        let a=match celt_fixed_fft_new_mode(n,base,true,qext) {.Some(v)=>v,_=>{assert false;return}}
+        let b=match celt_fixed_fft_new_mode(n,base,false,qext) {.Some(v)=>v,_=>{assert false;return}}
+        assert a.reverse.is_empty()
+        assert a.levels==b.levels
+        for j in 0..a.levels {assert a.radix[j]==b.radix[j];assert a.remaining[j]==b.remaining[j]}
+        let reverse=match n {60=>CELT_FIX_REVERSE60[..],120=>CELT_FIX_REVERSE120[..],240=>CELT_FIX_REVERSE240[..],480=>CELT_FIX_REVERSE480[..],_=>CELT_FIX_REVERSE960[..]}
+        for i in 0..n {assert reverse[i]==b.reverse[i]}
+    }
+}
