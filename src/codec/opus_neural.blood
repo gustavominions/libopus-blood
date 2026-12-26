@@ -73,6 +73,7 @@ priv struct NeuralLinear {
     diag:Vec<f32>=Vec.new<f32>()
     scale:Vec<f32>=Vec.new<f32>()
     offsets:Vec<i32>=Vec.new<i32>()
+    pairs:Vec<i16>=Vec.new<i16>()
 }
 
 priv struct NeuralLinearSpec {
@@ -133,6 +134,16 @@ priv fn neural_load_linear(w:NeuralWeights,s:NeuralLinearSpec) -> Option<NeuralL
 @overflow(wrap)
 priv fn neural_weight_offsets(mut l:NeuralLinear) {
     if l.weights.is_empty()||!l.floats.is_empty() {return}
+    if l.inputs<=32&&l.weights.len()<=4096&&l.indices.is_empty() {
+        l.pairs=Vec.filled(l.weights.len(),0i16)
+        for k in 0..l.weights.len()/32 {
+            for row in 0..8u64 {
+                for col in 0..4u64 {l.pairs[32*k+16*(col/2)+2*row+col%2]=l.weights[32*k+4*row+col].to_i16()}
+            }
+        }
+        l.weights=Vec.new<i8>()
+        return
+    }
     l.offsets=Vec.filled(l.outputs,0i32)
     let pos=0u64
     let w=0u64
@@ -149,9 +160,14 @@ priv fn neural_weight_offsets(mut l:NeuralLinear) {
     }
 }
 
+@inline(always)
+priv fn neural_store8(l:NeuralLinear,mut y:[f32],i:u64,v:simd<f32,8>) {
+    let out=if l.bias.is_empty() {v} else {v+std.simd.f32x8.load_slice(l.bias,i)}
+    std.simd.f32x8.store_slice(out,mut y,i)
+}
+
 @overflow(wrap)
 priv fn neural_linear(l:NeuralLinear,mut y:[f32],x:[f32]) {
-    for i in 0..l.outputs {y[i]=0.0}
     if l.floats.len()!=0 {
         if l.indices.len()==0 {
             let i=0u64
@@ -168,22 +184,22 @@ priv fn neural_linear(l:NeuralLinear,mut y:[f32],x:[f32]) {
                     c+=std.simd.f32x8.load_slice(l.floats,at+16)*v
                     d+=std.simd.f32x8.load_slice(l.floats,at+24)*v
                 }
-                std.simd.f32x8.store_slice(a,mut y,i)
-                std.simd.f32x8.store_slice(b,mut y,i+8)
-                std.simd.f32x8.store_slice(c,mut y,i+16)
-                std.simd.f32x8.store_slice(d,mut y,i+24)
+                neural_store8(l,mut y,i,a)
+                neural_store8(l,mut y,i+8,b)
+                neural_store8(l,mut y,i+16,c)
+                neural_store8(l,mut y,i+24,d)
                 i+=32
             }
             while i+8<=l.outputs {
                 let acc=std.simd.f32x8.splat(0.0)
                 for j in 0..l.inputs {acc+=std.simd.f32x8.load_slice(l.floats,j*l.outputs+i)*std.simd.f32x8.splat(x[j])}
-                std.simd.f32x8.store_slice(acc,mut y,i)
+                neural_store8(l,mut y,i,acc)
                 i+=8
             }
             while i<l.outputs {
                 let acc:f32=0.0
                 for j in 0..l.inputs {acc+=l.floats[j*l.outputs+i]*x[j]}
-                y[i]=acc
+                y[i]=if l.bias.is_empty() {acc} else {acc+l.bias[i]}
                 i+=1
             }
         } else {
@@ -199,8 +215,31 @@ priv fn neural_linear(l:NeuralLinear,mut y:[f32],x:[f32]) {
                     }
                     w+=32
                 }
-                std.simd.f32x8.store_slice(acc,mut y,group*8)
+                neural_store8(l,mut y,group*8,acc)
             }
+        }
+    } else if !l.pairs.is_empty() {
+        let q0=[std.simd.i16x16.splat(0);8]
+        let q1=[std.simd.i16x16.splat(0);8]
+        for j in 0..l.inputs/4 {
+            let a=(0.5f64+(127.0f32*x[4*j]).to_f64()).floor().to_i32().to_i8().to_i16()
+            let b=(0.5f64+(127.0f32*x[4*j+1]).to_f64()).floor().to_i32().to_i8().to_i16()
+            let c=(0.5f64+(127.0f32*x[4*j+2]).to_f64()).floor().to_i32().to_i8().to_i16()
+            let d=(0.5f64+(127.0f32*x[4*j+3]).to_f64()).floor().to_i32().to_i8().to_i16()
+            q0[j]=std.simd.i16x16.from_array([a,b,a,b,a,b,a,b,a,b,a,b,a,b,a,b])
+            q1[j]=std.simd.i16x16.from_array([c,d,c,d,c,d,c,d,c,d,c,d,c,d,c,d])
+        }
+        let n=l.inputs/4
+        let at=0u64
+        for group in 0..l.outputs/8 {
+            let sum=std.simd.i32x8.splat(0)
+            for j in 0..n {
+                sum+=std.simd.i16x16.madd(q0[j],std.simd.i16x16.load_slice(l.pairs,at))
+                sum+=std.simd.i16x16.madd(q1[j],std.simd.i16x16.load_slice(l.pairs,at+16))
+                at+=32
+            }
+            let acc=std.simd.i32x8.to_f32(sum)
+            neural_store8(l,mut y,group*8,acc*std.simd.f32x8.load_slice(l.scale,group*8))
         }
     } else if l.weights.len()!=0 {
         let q=[0i8;2048]
@@ -257,10 +296,11 @@ priv fn neural_linear(l:NeuralLinear,mut y:[f32],x:[f32]) {
                     w+=32
                 }
             }
-            std.simd.f32x8.store_slice(acc*std.simd.f32x8.load_slice(l.scale,group*8),mut y,group*8)
+            neural_store8(l,mut y,group*8,acc*std.simd.f32x8.load_slice(l.scale,group*8))
         }
+    } else {
+        for i in 0..l.outputs {y[i]=if l.bias.is_empty() {0.0} else {0.0+l.bias[i]}}
     }
-    if l.bias.len()!=0 {for i in 0..l.outputs {y[i]+=l.bias[i]}}
     if l.diag.len()!=0 {
         for j in 0..3u64 {for i in 0..l.inputs {y[j*l.inputs+i]+=l.diag[j*l.inputs+i]*x[i]}}
     }
@@ -290,11 +330,35 @@ priv fn neural_exp(x0:f32) -> f32 {
     std.f32.from_bits((v.to_bits()+(i.to_u32()<<23))&0x7fffffff)
 }
 
+@inline(always)
+priv fn neural_tanh8(x:simd<f32,8>)->simd<f32,8> {
+    let x2=x*x
+    let num=(std.simd.f32x8.splat(0.60863042)*x2+std.simd.f32x8.splat(96.39235687))*x2+std.simd.f32x8.splat(952.52801514)
+    let den=(std.simd.f32x8.splat(11.88600922)*x2+std.simd.f32x8.splat(413.36801147))*x2+std.simd.f32x8.splat(952.72399902)
+    std.simd.f32x8.max(std.simd.f32x8.min(num*x/den,std.simd.f32x8.splat(1.0)),std.simd.f32x8.splat(-1.0))
+}
+
 priv fn neural_activate(mut x:[f32],a:NeuralActivation) {
     match a {
         .Linear=>{}
-        .Sigmoid=>{for i in 0..x.len() {x[i]=neural_sigmoid(x[i])}}
-        .Tanh=>{for i in 0..x.len() {x[i]=neural_tanh(x[i])}}
+        .Sigmoid=>{
+            let i=0u64
+            let half=std.simd.f32x8.splat(0.5)
+            while i+8<=x.len() {
+                let v=half+half*neural_tanh8(half*std.simd.f32x8.load_slice(x,i))
+                std.simd.f32x8.store_slice(v,mut x,i)
+                i+=8
+            }
+            for j in i..x.len() {x[j]=neural_sigmoid(x[j])}
+        }
+        .Tanh=>{
+            let i=0u64
+            while i+8<=x.len() {
+                std.simd.f32x8.store_slice(neural_tanh8(std.simd.f32x8.load_slice(x,i)),mut x,i)
+                i+=8
+            }
+            for j in i..x.len() {x[j]=neural_tanh(x[j])}
+        }
         .Relu=>{for i in 0..x.len() {if x[i]<0.0 {x[i]=0.0}}}
         .Swish=>{for i in 0..x.len() {x[i]*=neural_sigmoid(x[i])}}
         .Exp=>{for i in 0..x.len() {x[i]=neural_exp(x[i])}}

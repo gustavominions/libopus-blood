@@ -8,3 +8,23 @@ test "packet loss rng matches the demo stream" {
     let w=match NeuralWeights.new([]) {.Some(v)=>v,_=>{assert false;return}}
     assert LossGen.new(w).is_none()
 }
+
+test "neural vector activations keep scalar bits" {
+    let seed=0x983719e4u32
+    let x=[0.0f32;37]
+    let y=[0.0f32;37]
+    for a in [NeuralActivation.Tanh,NeuralActivation.Sigmoid] {
+        for n in 0..1000u64 {
+            for i in 0..x.len() {
+                seed=celt_rand(seed)
+                x[i]=std.f32.from_bits(seed)
+                y[i]=x[i]
+            }
+            neural_activate(mut y,a)
+            for i in 0..x.len() {
+                let v=if a==.Tanh {neural_tanh(x[i])} else {neural_sigmoid(x[i])}
+                assert y[i].to_bits()==v.to_bits()
+            }
+        }
+    }
+}
