@@ -64,25 +64,70 @@ pub fn OpusFixedProjectionDecoder.conceal(mut d: OpusFixedProjectionDecoder, sam
     match d.decode_fec([], samples / unit * unit, mut pcm) { .Some(n) => n, .None => 0 }
 }
 
+priv fn fixed_project_flags(d:OpusFixedProjectionDecoder)->[bool;255] {
+    let flags=[false;255]
+    for col in 0..d.matrix.rows {
+        let stream=if col<2*d.decoder.coupled {col/2} else {col-d.decoder.coupled}
+        flags[col]=d.decoder.decoders[stream].res24
+    }
+    flags
+}
+
 @overflow(wrap)
 priv fn fixed_project_write(d:OpusFixedProjectionDecoder,n:u64,mut pcm:[i16]) {
-    let rows=d.matrix.rows
+    let flags=fixed_project_flags(d)
+    fixed_project_write_range(d.matrix.data,d.decoder.pcm,flags,d.decoder.pcm_stride,d.matrix.rows,0,mut pcm[..n*d.matrix.rows])
+}
+
+@overflow(wrap)
+priv fn fixed_project_write_range(coeff:[i16],signal:[i32],flags:[bool],stride:u64,rows:u64,first:u64,mut pcm:[i16]) {
+    let n=pcm.len()/rows
     let samples=[0i32;1020]
     let i=0u64
     if rows>=8 {
         while i+4<=n {
             for j in 0..4u64 {
-                for col in 0..rows {samples[j*rows+col]=opus_fixed_multi_sample(d.decoder,col,i+j).to_i32()}
+                for col in 0..rows {samples[j*rows+col]=opus_fixed_res16(signal[col*stride+first+i+j],flags[col]).to_i32()}
             }
-            project_mix16x4(d.matrix.data,samples[..4*rows],mut pcm[i*rows..(i+4)*rows])
+            project_mix16x4(coeff,samples[..4*rows],mut pcm[i*rows..(i+4)*rows])
             i+=4
         }
     }
     while i<n {
-        for col in 0..rows {samples[col]=opus_fixed_multi_sample(d.decoder,col,i).to_i32()}
-        project_mix16(d.matrix.data,samples[..rows],mut pcm[i*rows..(i+1)*rows])
+        for col in 0..rows {samples[col]=opus_fixed_res16(signal[col*stride+first+i],flags[col]).to_i32()}
+        project_mix16(coeff,samples[..rows],mut pcm[i*rows..(i+1)*rows])
         i+=1
     }
+}
+
+priv fn fixed_project_write_parallel(d:OpusFixedProjectionDecoder,n:u64,mut pcm:[i16]) needs {std.tasks.Tasks} {
+    let rows=d.matrix.rows
+    let width=std.tasks.Tasks.width()
+    if rows<64||width<=1||n<64 {
+        fixed_project_write(d,n,mut pcm)
+        return
+    }
+    let coeff:[i16]=d.matrix.data[..]
+    let signal:[i32]=d.decoder.pcm[..]
+    let stride=d.decoder.pcm_stride
+    let flags=fixed_project_flags(d)
+    let chunk=((n+width-1)/width+7)/8*8
+    std.tasks.par_for_chunks_mut(mut pcm[..n*rows],chunk*rows,|i,mut out| {
+        fixed_project_write_range(coeff,signal,flags,stride,rows,i*chunk,mut out)
+    })
+}
+
+pub fn OpusFixedProjectionDecoder.decode_parallel(mut d:OpusFixedProjectionDecoder,packet:[u8],mut pcm:[i16]) -> Option<u64> needs {std.tasks.Tasks} {
+    let n=opus_fixed_multi_run(mut d.decoder,packet,pcm.len()/d.matrix.rows,0)?
+    fixed_project_write_parallel(d,n,mut pcm)
+    .Some(n)
+}
+
+pub fn OpusFixedProjectionDecoder.decode_fec_parallel(mut d:OpusFixedProjectionDecoder,packet:[u8],samples:u64,mut pcm:[i16]) -> Option<u64> needs {std.tasks.Tasks} {
+    if samples==0||samples>pcm.len()/d.matrix.rows {return .None}
+    let n=opus_fixed_multi_run(mut d.decoder,packet,samples,samples)?
+    fixed_project_write_parallel(d,n,mut pcm)
+    .Some(n)
 }
 
 pub struct OpusFixedProjectionEncoder {

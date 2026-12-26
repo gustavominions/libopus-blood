@@ -305,3 +305,73 @@ test "parallel projection decode preserves packet and loss state" {
         assert a.decode24([],mut r)==.None&&b.decode24_parallel([],mut s)==.None
     }
 }
+
+test "fixed parallel projection preserves mixed pcm resolution" {
+    let d=match OpusFixedProjectionDecoder.new_extended_res24(48000,64) {.Some(v)=>v,_=>{assert false;return}}
+    fixed_multi_pcm_prepare(mut d.decoder,129)
+    let seed:u32=0xbad4a329
+    for i in 0..d.decoder.streams {d.decoder.decoders[i].res24=i%2==0}
+    for i in 0..d.decoder.pcm.len() {seed=celt_rand(seed);d.decoder.pcm[i]=seed.to_i32()>>4}
+    let a=Vec.filled(129*64,0i16)
+    let b=Vec.filled(129*64,0i16)
+    let c=Vec.filled(129*64,0i32)
+    let e=Vec.filled(129*64,0i32)
+    let f=Vec.filled(129*64,0f32)
+    let g=Vec.filled(129*64,0f32)
+    fixed_project_write(d,129,mut a)
+    fixed_project_write24(d,129,mut c)
+    fixed_project_write_float(d,129,mut f)
+    provide {std.tasks.PoolTasks} {
+        fixed_project_write_parallel(d,129,mut b)
+        fixed_project_write24_parallel(d,129,mut e)
+        fixed_project_write_float_parallel(d,129,mut g)
+    }
+    for i in 0..a.len() {assert a[i]==b[i]&&c[i]==e[i]&&f[i].to_bits()==g[i].to_bits()}
+    for i in 0..129u64 {
+        let v=[0i32;64]
+        let x=[0i16;64]
+        let y=[0i32;64]
+        let z=[0f32;64]
+        let fp=[0f32;64]
+        for ch in 0..64u64 {v[ch]=opus_fixed_multi_sample(d.decoder,ch,i).to_i32()}
+        project_mix16(d.matrix.data,v,mut x)
+        for ch in 0..64u64 {v[ch]=opus_fixed_multi_sample24(d.decoder,ch,i);fp[ch]=v[ch].to_f32()/8388608.0}
+        project_mix24(d.matrix.data,v,mut y)
+        project_mix_float(d.matrix.data,64,fp,mut z,1.0/32768.0,1.0)
+        for ch in 0..64u64 {assert a[i*64+ch]==x[ch]&&c[i*64+ch]==y[ch]&&f[i*64+ch].to_bits()==z[ch].to_bits()}
+    }
+}
+
+test "fixed parallel projection decode preserves packet and loss state" {
+    let rows=64u64
+    let e=match OpusFixedProjectionEncoder.new_extended(48000,rows,.LowDelay) {.Some(v)=>v,_=>{assert false;return}}
+    let a=match OpusFixedProjectionDecoder.new_extended_res24(48000,rows) {.Some(v)=>v,_=>{assert false;return}}
+    let b=match OpusFixedProjectionDecoder.new_extended_res24(48000,rows) {.Some(v)=>v,_=>{assert false;return}}
+    let pcm=Vec.filled(rows*120,0i16)
+    let seed:u32=0x79a31f27
+    for i in 0..pcm.len() {seed=celt_rand(seed);pcm[i]=seed.to_i16()>>4}
+    let packet=match e.encode(pcm) {.Some(v)=>v,_=>{assert false;return}}
+    let x=Vec.filled(pcm.len(),0i16)
+    let y=Vec.filled(pcm.len(),0i16)
+    let r=Vec.filled(pcm.len(),0i32)
+    let s=Vec.filled(pcm.len(),0i32)
+    let f=Vec.filled(pcm.len(),0f32)
+    let g=Vec.filled(pcm.len(),0f32)
+    provide {std.tasks.PoolTasks} {
+        for loss in [false,true] {
+            let n=if loss {a.decode_fec([],120,mut x)} else {a.decode(packet,mut x)}
+            let m=if loss {b.decode_fec_parallel([],120,mut y)} else {b.decode_parallel(packet,mut y)}
+            assert n==.Some(120)&&n==m&&a.final_range()==b.final_range()
+            for i in 0..x.len() {assert x[i]==y[i]}
+            let n24=if loss {a.decode_fec24([],120,mut r)} else {a.decode24(packet,mut r)}
+            let m24=if loss {b.decode_fec24_parallel([],120,mut s)} else {b.decode24_parallel(packet,mut s)}
+            assert n24==.Some(120)&&n24==m24&&a.final_range()==b.final_range()
+            for i in 0..r.len() {assert r[i]==s[i]}
+            let nf=if loss {a.decode_fec_float([],120,mut f)} else {a.decode_float(packet,mut f)}
+            let mf=if loss {b.decode_fec_float_parallel([],120,mut g)} else {b.decode_float_parallel(packet,mut g)}
+            assert nf==.Some(120)&&nf==mf&&a.final_range()==b.final_range()
+            for i in 0..f.len() {assert f[i].to_bits()==g[i].to_bits()}
+        }
+        assert a.decode24([],mut r)==.None&&b.decode24_parallel([],mut s)==.None
+    }
+}
