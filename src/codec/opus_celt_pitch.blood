@@ -89,6 +89,31 @@ priv fn pitch_fine8(x:[f32],y:[f32],half:u64,a:u64,b:u64,mut t:[f32]) {
 }
 
 /// The offset in `y`, below `most`, that matches `len` samples of `x` best; both are at half the sample rate, the result and the limits are at the full one.
+@inline(never)
+@overflow(wrap)
+priv fn pitch_coarse32(mut t:[f32],nx:u64,lags:u64,c:u64)->u64 {
+    let i=0u64
+    while i+32<=lags {
+        let s0=std.simd.f32x8.splat(0.0)
+        let s1=std.simd.f32x8.splat(0.0)
+        let s2=std.simd.f32x8.splat(0.0)
+        let s3=std.simd.f32x8.splat(0.0)
+        for j in 0..nx {
+            let v=std.simd.f32x8.splat(t[j])
+            s0+=v*std.simd.f32x8.load_slice(t,nx+i+j+0)
+            s1+=v*std.simd.f32x8.load_slice(t,nx+i+j+8)
+            s2+=v*std.simd.f32x8.load_slice(t,nx+i+j+16)
+            s3+=v*std.simd.f32x8.load_slice(t,nx+i+j+24)
+        }
+        std.simd.f32x8.store_slice(s0,mut t,c+i+0)
+        std.simd.f32x8.store_slice(s1,mut t,c+i+8)
+        std.simd.f32x8.store_slice(s2,mut t,c+i+16)
+        std.simd.f32x8.store_slice(s3,mut t,c+i+24)
+        i+=32
+    }
+    i
+}
+
 /// Coarse search at a quarter of the rate, then a fine one around the two best lags. `t` is scratch space.
 @overflow(wrap)
 priv fn pitch_search(x: [f32], y: [f32], len: u64, most: u64, mut t: [f32]) -> u64 {
@@ -98,7 +123,7 @@ priv fn pitch_search(x: [f32], y: [f32], len: u64, most: u64, mut t: [f32]) -> u
     let c = nx + ny
     for i in 0..nx { t[i] = x[2 * i] }
     for i in 0..ny { t[nx + i] = y[2 * i] }
-    let i=0u64
+    let i=if most>979&&len>=960 {pitch_coarse32(mut t,nx,lags,c)} else {0}
     while i+8<=lags {
         let sum=plc_xcorr8(t[..nx],t[nx..c],i)
         std.simd.f32x8.store_slice(sum,mut t,c+i)

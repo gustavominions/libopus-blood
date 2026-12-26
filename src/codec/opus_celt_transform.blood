@@ -243,6 +243,47 @@ priv fn celt_preemphasis_mode(mode: CeltMode, pcm: [f32], mut out: [f32], mem: f
 }
 
 @overflow(wrap)
+priv fn celt_preemphasis_stereo(mode:CeltMode,pcm:[f32],mut out:[f32],n:u64,stride:u64,offset:u64,mem:[f32;2])->Option<[f32;2]> {
+    let i=0u64
+    let limit=std.simd.f32x8.splat(65536.0)
+    while i+8<=2*n {
+        if (std.simd.f32x8.abs(std.simd.f32x8.load_slice(pcm,i))>limit).any() {return .None}
+        i+=8
+    }
+    while i<2*n {
+        if pcm[i].abs()>65536.0 {return .None}
+        i+=1
+    }
+    let c=mode.preemph
+    let c0=std.simd.f32x2.splat(c[0])
+    let scale=std.simd.f32x2.splat(32768.0)
+    let m=std.simd.f32x2.from_array(mem)
+    if c[1]!=0.0 {
+        let c1=std.simd.f32x2.splat(c[1])
+        let c2=std.simd.f32x2.splat(c[2])
+        for i in 0..n {
+            let x=scale*std.simd.f32x2.load_slice(pcm,2*i)
+            let t=c2*x
+            let y=t+m
+            m=c1*y-c0*t
+            let v=std.simd.f32x2.to_array(y)
+            out[offset+i]=v[0]
+            out[stride+offset+i]=v[1]
+        }
+    } else {
+        for i in 0..n {
+            let x=scale*std.simd.f32x2.load_slice(pcm,2*i)
+            let y=x-m
+            m=c0*x
+            let v=std.simd.f32x2.to_array(y)
+            out[offset+i]=v[0]
+            out[stride+offset+i]=v[1]
+        }
+    }
+    .Some(std.simd.f32x2.to_array(m))
+}
+
+@overflow(wrap)
 priv fn celt_deemphasis_mode(mode: CeltMode, x: [f32], mut pcm: [f32], mem: f32) -> f32 {
     let c=mode.preemph
     let m=mem
