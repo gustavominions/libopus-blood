@@ -168,6 +168,8 @@ elif bench == "surround_decode":
 elif bench == "surround":
     cases = [
         ("6/48000", "20/vbr", "16"),
+        ("8/48000", "2.5/vbr", "16"),
+        ("8/96000", "5/vbr", "16"),
         ("8/48000", "10/vbr", "16"),
         ("8/48000", "20/vbr", "16"),
         ("8/48000", "60/vbr", "16"),
@@ -229,7 +231,8 @@ for profile, action, fmt in cases:
     elif bench == "surround_decode":
         frames = 2048 if int(action.split("/")[0]) <= 20 else 512
     elif bench == "surround":
-        frames = 1024 if int(action.split("/")[0]) <= 20 else 160
+        duration = float(action.split("/")[0])
+        frames = 2048 if duration <= 5 else 1024 if duration <= 20 else 160
     elif bench == "bundled":
         frames = 512
     elif bench == "reset":

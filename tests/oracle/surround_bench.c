@@ -8,11 +8,12 @@
 int main(int argc,char **argv)
 {
     if(argc!=6)return 1;
-    int ch=atoi(argv[1]),rate=atoi(argv[2]),ms=atoi(argv[3]),vbr=!strcmp(argv[4],"vbr");
+    int ch=atoi(argv[1]),rate=atoi(argv[2]),vbr=!strcmp(argv[4],"vbr");
+    double ms=atof(argv[3]);
     int f32=!strcmp(argv[5],"float"),res24=!strcmp(argv[5],"24");
-    if((ch!=6&&ch!=8)||(rate!=48000&&rate!=96000)||(ms!=10&&ms!=20&&ms!=60&&ms!=120))return 1;
-    int n=rate*ms/1000,streams,coupled,err,sz=ch*n,cap=ch*22956;
-    int reps=ms<=20?1024:160;
+    if((ch!=6&&ch!=8)||(rate!=48000&&rate!=96000)||(ms!=2.5&&ms!=5&&ms!=10&&ms!=20&&ms!=60&&ms!=120))return 1;
+    int n=(int)(rate*ms/1000),streams,coupled,err,sz=ch*n,cap=ch*22956;
+    int reps=ms<=5?2048:ms<=20?1024:160;
     unsigned char mapping[8];
     OpusMSEncoder *e=opus_multistream_surround_encoder_create(rate,ch,1,&streams,&coupled,mapping,OPUS_APPLICATION_RESTRICTED_LOWDELAY,&err);
     if(!e||err)return 2;

@@ -5,11 +5,11 @@ pub fn main()->u8 needs {std.sys.Stdio,std.sys.Env} fails {std.sys.IoError} {
     if args.len()!=5 {return 1}
     let ch=std.num.parse_u64(args[0])??0
     let rate=std.num.parse_u64(args[1])??0
-    let ms=std.num.parse_u64(args[2])??0
+    let ms=std.num.parse_f64(args[2])??0.0
     let vbr=args[3]=="vbr"
     let fmt=args[4]
-    if (ch!=6&&ch!=8)||(rate!=48000&&rate!=96000)||(ms!=10&&ms!=20&&ms!=60&&ms!=120) {return 1}
-    let n=rate*ms/1000
+    if (ch!=6&&ch!=8)||(rate!=48000&&rate!=96000)||(ms!=2.5&&ms!=5.0&&ms!=10.0&&ms!=20.0&&ms!=60.0&&ms!=120.0) {return 1}
+    let n=(rate.to_f64()*ms/1000.0).to_u64()
     let sz=n*ch
     let enc=match OpusMultiEncoder.new_surround(rate,ch,1,.LowDelay) {.Some(v)=>v,_=>return 2}
     if !enc.configure_checked(OpusConfig {bitrate:(48000*ch).to_i32(),vbr,complexity:6,signal:.Music}) {return 3}
@@ -27,7 +27,7 @@ pub fn main()->u8 needs {std.sys.Stdio,std.sys.Env} fails {std.sys.IoError} {
     let p=Vec.new<u8>()
     let h=14695981039346656037u64
     let rh=h
-    for t in 0..if ms<=20 {1024u64} else {160u64} {
+    for t in 0..if ms<=5.0 {2048u64} else if ms<=20.0 {1024u64} else {160u64} {
         let at=t%32*sz
         let got=if fmt=="float" {enc.encode_float_into(fp[at..at+sz],mut p)} else if fmt=="24" {enc.encode24_into(pcm24[at..at+sz],mut p)} else {enc.encode_into(pcm[at..at+sz],mut p)}
         let len=match got {.Some(v)=>v,_=>return 4}

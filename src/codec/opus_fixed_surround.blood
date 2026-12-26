@@ -42,6 +42,11 @@ priv fn fixed_surround_input(mut s:FixedSurroundState,mode:CeltModeView,m:CeltFi
         for i in 0..overlap {x[i]=s.overlap[c*overlap+i]}
         s.preemph[c]=if res.is_empty() {celt_fixed_preemphasis_mode(mode.rate,m.qext,pcm[c..],mut x[overlap..n+overlap],channels,up,s.preemph[c])}
             else {celt_fixed_preemphasis24_mode(mode.rate,m.qext,res[c..],mut x[overlap..n+overlap],channels,up,s.preemph[c])}
+        if pos[c]==0 {
+            for i in 0..21u64 {s.mask[c*21+i]=0}
+            for i in 0..overlap {s.overlap[c*overlap+i]=x[n+i]}
+            continue
+        }
         let energy=[0i32;21]
         for frame in 0..n/size {
             let _=celt_fixed_mdct_forward(m,mut k,x[frame*size..frame*size+size+overlap],lm,mut freq[..size])
