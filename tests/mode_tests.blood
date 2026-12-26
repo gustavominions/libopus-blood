@@ -2232,3 +2232,40 @@ test "mixed qext and dred extensions match general packing" {
         }
     }
 }
+
+@overflow(wrap)
+priv fn fixed_fine_correlation_test()->bool {
+    let x=[0i16;1920]
+    let y=[0i16;3000]
+    let a=[0i32;1024]
+    let b=[0i32;1024]
+    let seed:u32=0x41c67d3a
+    for n in [60u64,120,240,480,664,960] {
+        for m in [310u64,489,979] {
+            for case in 0..24u64 {
+                for j in 0..n {seed=celt_rand(seed);x[j]=seed.to_i16()}
+                for j in 0..n+m {seed=celt_rand(seed);y[j]=seed.to_i16()}
+                let p=if case%6==0 {0u64} else if case%6==1 {m/2-1} else {seed.to_u64()%(m/2)}
+                seed=celt_rand(seed)
+                let q=if case%6==2 {p} else if case%6==3 {std.num.min(m/2-1,p+1)} else {seed.to_u64()%(m/2)}
+                let sh=(case%8).to_i32()
+                let best:i32=1
+                for i in 0..m {
+                    a[i]=0
+                    if (i.to_i32()-2*p.to_i32()).abs()>2&&(i.to_i32()-2*q.to_i32()).abs()>2 {continue}
+                    let sum:i32=0
+                    for j in 0..n {sum+=(x[j].to_i32()*y[i+j].to_i32())>>(2*sh)}
+                    a[i]=fix_max(-1,sum)
+                    best=fix_max(best,sum)
+                }
+                if celt_fixed_pitch_fine8(x,y,n,m,sh,p,q,mut b)!=best {return false}
+                for i in 0..m {if a[i]!=b[i] {return false}}
+            }
+        }
+    }
+    true
+}
+
+test "fixed pitch fine correlation vectors match scalar" {
+    assert fixed_fine_correlation_test()
+}
