@@ -240,7 +240,7 @@ priv fn celt_fixed_mdct_backward(m: CeltFixedMdct,mut k: CeltFixedMdctScratch,x:
         if wide&&lm==m.max_lm {QEXT_MDCT1920_FIRST[..]} else {QEXT_MDCT960[..]}
     } else {m.qtrig[..]}
     if wide&&lm!=m.max_lm {t-=1920}
-    let (peak,sum)=mdct_backward_stats(x[..n],wide)
+    let (peak,sum)=mdct_backward_stats(x[..n],wide||m.standard&&!m.qext&&n>=240)
     let pre=fix_max(0,29-celt_fix_logi(1+peak))
     let post=fix_min(pre,fix_max(0,19-celt_fix_logi(sum.abs())))
     let i=0u64
