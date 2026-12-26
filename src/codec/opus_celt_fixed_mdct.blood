@@ -193,6 +193,54 @@ priv fn celt_fixed_mdct_forward(m: CeltFixedMdct,mut k: CeltFixedMdctScratch,x: 
 }
 
 @inline(always)
+priv fn mdct_qtrig8(trig:[i32],at:u64)->simd<i32,8> {
+    std.simd.i32x8.from_array([trig[at],trig[at+2],trig[at+4],trig[at+6],trig[at+8],trig[at+10],trig[at+12],trig[at+14]])
+}
+
+@inline(always)
+@overflow(wrap)
+priv fn mdct_backward_qpre8(trig:[i32],mut k:CeltFixedMdctScratch,x:[i32],reverse:[u16],t:u64,n:u64,i:u64,pre:i32) {
+    let a=mdct_qtrig8(trig,t+2*i)
+    let b=mdct_qtrig8(trig,t+2*i+1)
+    let shift=std.simd.i32x8.splat(pre)
+    let p=2*i
+    let q=n-1-p
+    let x1=std.simd.i32x8.from_array([x[p],x[p+2],x[p+4],x[p+6],x[p+8],x[p+10],x[p+12],x[p+14]])<<shift
+    let x2=std.simd.i32x8.from_array([x[q],x[q-2],x[q-4],x[q-6],x[q-8],x[q-10],x[q-12],x[q-14]])<<shift
+    let yr=std.simd.i32x8.to_array(celt_q31x8_round(b,x2,true)+celt_q31x8_round(a,x1,true))
+    let yi=std.simd.i32x8.to_array(celt_q31x8_round(b,x1,true)-celt_q31x8_round(a,x2,true))
+    for j in 0..8u64 {k.fft[reverse[i+j].to_u64()]=CeltFixedComplex {r:yi[j],i:yr[j]}}
+}
+
+@inline(always)
+@overflow(wrap)
+priv fn mdct_backward_qpost8(trig:[i32],k:CeltFixedMdctScratch,t:u64,n:u64,ov:u64,i:u64,post:i32,mut out:[i32]) {
+    let a=mdct_qtrig8(trig,t+2*i)
+    let b=mdct_qtrig8(trig,t+2*i+1)
+    let vr=std.simd.i32x8.from_array([k.fft[i].r,k.fft[i+1].r,k.fft[i+2].r,k.fft[i+3].r,k.fft[i+4].r,k.fft[i+5].r,k.fft[i+6].r,k.fft[i+7].r])
+    let vi=std.simd.i32x8.from_array([k.fft[i].i,k.fft[i+1].i,k.fft[i+2].i,k.fft[i+3].i,k.fft[i+4].i,k.fft[i+5].i,k.fft[i+6].i,k.fft[i+7].i])
+    let round=std.simd.i32x8.splat((1i32<<post)>>1)
+    let shift=std.simd.i32x8.splat(post)
+    let yr=std.simd.i32x8.to_array((celt_q31x8_round(b,vi,true)+celt_q31x8_round(a,vr,true)+round)>>shift)
+    let yi=std.simd.i32x8.to_array((celt_q31x8_round(a,vi,true)-celt_q31x8_round(b,vr,true)+round)>>shift)
+    for j in 0..8u64 {out[ov/2+2*(i+j)]=yr[j];out[ov/2+n-1-2*(i+j)]=yi[j]}
+}
+
+@inline(always)
+@overflow(wrap)
+priv fn mdct_backward_qoverlap8(window:[i32],ov:u64,i:u64,mut out:[i32]) {
+    let j=ov-1-i
+    let a=std.simd.i32x8.load_slice(window,i)
+    let b=std.simd.i32x8.from_array([window[j],window[j-1],window[j-2],window[j-3],window[j-4],window[j-5],window[j-6],window[j-7]])
+    let p=std.simd.i32x8.from_array([out[j],out[j-1],out[j-2],out[j-3],out[j-4],out[j-5],out[j-6],out[j-7]])
+    let q=std.simd.i32x8.load_slice(out,i)
+    let left=celt_q31x8_round(b,q,true)-celt_q31x8_round(a,p,true)
+    let right=std.simd.i32x8.to_array(celt_q31x8_round(a,q,true)+celt_q31x8_round(b,p,true))
+    std.simd.i32x8.store_slice(left,mut out,i)
+    for k in 0..8u64 {out[j-k]=right[k]}
+}
+
+@inline(always)
 priv fn mdct_trig4(trig:[i16],at:u64)->simd<i32,4> {
     std.simd.i32x4.from_array([trig[at].to_i32(),trig[at+2].to_i32(),trig[at+4].to_i32(),trig[at+6].to_i32()])
 }
@@ -308,6 +356,7 @@ priv fn celt_fixed_mdct_backward(m: CeltFixedMdct,mut k: CeltFixedMdctScratch,x:
     let post=fix_min(pre,fix_max(0,19-celt_fix_logi(sum.abs())))
     let i=0u64
     if !m.qext {while i+4<=half {mdct_backward_pre4(trig,mut k,x,reverse,t,n,i,pre);i+=4}}
+    else if wide {while i+8<=half {mdct_backward_qpre8(qtrig,mut k,x,reverse,t,n,i,pre);i+=8}}
     for i in i..half {
         let a=celt_mdct_trig(m.qext,qtrig,trig,t+2*i)
         let b=celt_mdct_trig(m.qext,qtrig,trig,t+2*i+1)
@@ -320,6 +369,7 @@ priv fn celt_fixed_mdct_backward(m: CeltFixedMdct,mut k: CeltFixedMdctScratch,x:
     celt_fixed_fft_impl(f,if m.standard {f.twiddle[..]} else {m.fft[m.max_lm].twiddle[..]},mut k.fft[..half],pre-post)
     i=0
     if !m.qext {while i+4<=half {mdct_backward_post4(trig,k,t,n,ov,i,post,mut out);i+=4}}
+    else if wide {while i+8<=half {mdct_backward_qpost8(qtrig,k,t,n,ov,i,post,mut out);i+=8}}
     for i in i..half {
         let a=celt_mdct_trig(m.qext,qtrig,trig,t+2*i)
         let b=celt_mdct_trig(m.qext,qtrig,trig,t+2*i+1)
@@ -329,6 +379,7 @@ priv fn celt_fixed_mdct_backward(m: CeltFixedMdct,mut k: CeltFixedMdctScratch,x:
     }
     i=0
     if !m.qext {while i+4<=ov/2 {mdct_backward_overlap4(window,ov,i,mut out);i+=4}}
+    else if wide {while i+8<=ov/2 {mdct_backward_qoverlap8(qwindow,ov,i,mut out);i+=8}}
     for i in i..ov/2 {
         let j=ov-1-i
         let a=celt_mdct_window(m.qext,qwindow,window,i)

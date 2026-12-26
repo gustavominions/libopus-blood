@@ -115,3 +115,11 @@ for mode in projection multistream; do
     test "$(wc -l < "$tmp/actual")" = 2
     printf 'float qext %s: native/wasm checksums match\n' "$mode"
 done
+cp "$test_dir/qext96_fixed_mdct.blood.in" main.blood
+native_build
+blood build opus.main --release --target wasm32-wasip1 -o "$tmp/codec.wasm"
+native_run > "$tmp/expected"
+node --no-warnings "$tmp/run.mjs" "$tmp/codec.wasm" > "$tmp/actual"
+diff -u "$tmp/expected" "$tmp/actual"
+test "$(wc -l < "$tmp/actual")" = 64
+printf 'qext96 fixed mdct: native/wasm checksums match\n'
