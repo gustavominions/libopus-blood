@@ -1,0 +1,399 @@
+// Copyright (c) 2007-2008 CSIRO, 2007-2009 Xiph.Org Foundation
+// See LICENSE.
+namespace opus.tools.demo
+
+priv struct Options {
+    encode_only:bool=false
+    decode_only:bool=false
+    application:opus.OpusApplication=.Audio
+    rate:u64=48000
+    channels:u64=2
+    duration:u64=8
+    payload:u64=15000
+    bytes:u64=2
+    complexity:i32=0
+    qext:bool=false
+    ignore_extensions:bool=false
+    delayed:bool=false
+    encoder_loss:bool=false
+    lossfile:str=""
+    weights:str=""
+    dred:u64=0
+    osce_bwe:bool=false
+    sweep:i32=0
+    sweep_max:i32=0
+    random_fec:bool=false
+    config:opus.OpusConfig=opus.OpusConfig {complexity:10,constrained:false}
+}
+
+priv fn application(s:str)->Option<opus.OpusApplication> {
+    match s {
+        "voip"=>.Some(.Voip),"audio"=>.Some(.Audio),"restricted-lowdelay"=>.Some(.LowDelay),
+        "restricted-silk"=>.Some(.SilkOnly),"restricted-celt"=>.Some(.CeltOnly),_=>.None
+    }
+}
+
+priv fn bandwidth(s:str)->Option<opus.OpusBandwidth> {
+    match s {"NB"=>.Some(.Narrow),"MB"=>.Some(.Medium),"WB"=>.Some(.Wide),
+        "SWB"=>.Some(.SuperWide),"FB"=>.Some(.Full),_=>.None}
+}
+
+priv fn duration(s:str)->u64 {
+    match s {"2.5"=>1,"5"=>2,"10"=>4,"20"=>8,"40"=>16,"60"=>24,"80"=>32,"100"=>40,"120"=>48,_=>0}
+}
+
+priv fn number(s:str)->Option<i32> {
+    let v=try {std.num.parse_i64(s)?} catch {_=>return .None}
+    if v<-2147483648||v>2147483647 {return .None}
+    .Some(v.to_i32())
+}
+
+priv fn options(args:[str])->Option<Options> {
+    let o=Options {}
+    if args.len()<4 {return .None}
+    let i=0u64
+    if args[0]=="-e" {o.encode_only=true;i+=1}
+    else if args[0]=="-d" {o.decode_only=true;i+=1}
+    let end=args.len()-2
+    if !o.decode_only {
+        if i>=end {return .None}
+        o.application=application(args[i])?
+        i+=1
+    }
+    if i+2>end {return .None}
+    o.rate=std.num.parse_u64(args[i]) ?? 0
+    o.channels=std.num.parse_u64(args[i+1]) ?? 0
+    if !(o.rate==8000||o.rate==12000||o.rate==16000||o.rate==24000||o.rate==48000||o.rate==96000)||o.channels<1||o.channels>2 {return .None}
+    i+=2
+    if !o.decode_only {
+        if i>=end {return .None}
+        let bitrate=number(args[i])?
+        o.config.bitrate=if bitrate==-1000 {0} else {bitrate}
+        i+=1
+    }
+    while i<end {
+        let flag=args[i]
+        i+=1
+        if flag=="-16" {o.bytes=2}
+        else if flag=="-24" {o.bytes=3}
+        else if flag=="-f32" {o.bytes=4}
+        else if flag=="-inbandfec" {o.config.fec=true}
+        else if flag=="-qext" {o.qext=true}
+        else if flag=="-loss"&&i<end {o.config.loss=number(args[i])?;i+=1}
+        else if flag=="-lossfile"&&i<end {o.lossfile=args[i].clone();i+=1}
+        else if flag=="-enc_loss"&&!o.decode_only {o.encoder_loss=true}
+        else if flag=="-weights"&&i<end {o.weights=args[i].clone();i+=1}
+        else if flag=="-dred"&&i<end {o.dred=std.num.parse_u64(args[i]) ?? 105;i+=1}
+        else if flag=="-enable_osce_bwe"&&!o.encode_only {o.osce_bwe=true}
+        else if flag=="-ignore_extensions"&&!o.encode_only {o.ignore_extensions=true}
+        else if flag=="-dec_complexity"&&!o.encode_only&&i<end {
+            o.complexity=number(args[i])?
+            i+=1
+        } else if !o.decode_only {
+            if flag=="-cbr" {o.config.vbr=false}
+            else if flag=="-cvbr" {o.config.constrained=true}
+            else if flag=="-forcemono" {o.config.channels=1}
+            else if flag=="-dtx" {o.config.dtx=true}
+            else if flag=="-delayed-decision" {o.delayed=true}
+            else if flag=="-random_fec" {o.random_fec=true}
+            else if flag=="-sweep"&&i<end {o.sweep=number(args[i])?;i+=1}
+            else if flag=="-sweep_max"&&i<end {o.sweep_max=number(args[i])?;i+=1}
+            else if flag=="-bandwidth"&&i<end {o.config.bandwidth=bandwidth(args[i])?;i+=1}
+            else if flag=="-framesize"&&i<end {o.duration=duration(args[i]);i+=1}
+            else if flag=="-complexity"&&i<end {o.config.complexity=number(args[i])?;i+=1}
+            else if flag=="-max_payload"&&i<end {o.payload=std.num.parse_u64(args[i]) ?? 0;i+=1}
+            else {return .None}
+        } else {return .None}
+    }
+    if o.duration==0||o.payload==0||o.payload>15000||o.complexity<0||o.complexity>10||o.config.loss<0||o.config.loss>100||o.dred>104||o.osce_bwe&&o.rate!=48000||o.sweep!=0&&o.config.bitrate<=0||o.sweep== -2147483648 {return .None}
+    .Some(o)
+}
+
+priv struct Loss {
+    state:[u32;31]=[0;31]
+    at:u64=0
+    values:Vec<str>
+    index:u64=0
+    file:bool=false
+    percent:i32=0
+}
+
+@overflow(wrap)
+priv fn Loss.random(mut l:Loss)->u32 {
+    let a=l.at
+    let b=(a+28)%31
+    let x=l.state[a]+l.state[b]
+    l.state[a]=x
+    l.at=(a+1)%31
+    x>>1
+}
+
+@overflow(wrap)
+priv fn Loss.new(o:Options)->Loss needs {std.sys.Fs} fails {std.sys.IoError} {
+    let l=Loss {values:Vec.new<str>(),file:o.lossfile!="",percent:o.config.loss}
+    if l.file {
+        let bytes=std.bytes.Bytes.from_vec(std.sys.Fs.read(o.lossfile)?)
+        let text=bytes.to_str() catch {_=>""}
+        l.values=std.text.split_whitespace(text)
+    }
+    l.state[0]=1
+    for i in 1..31u64 {l.state[i]=(16807u64*l.state[i-1].to_u64()%2147483647).to_u32()}
+    l.at=3
+    for i in 0..310u64 {let discard=l.random()}
+    l
+}
+
+priv fn Loss.next(mut l:Loss)->bool {
+    if l.file {
+        if l.index>=l.values.len() {return false}
+        let v=match number(l.values[l.index]) {.Some(v)=>v,_=>{l.index=l.values.len();return false}}
+        l.index+=1
+        return v!=0
+    }
+    l.percent>0&&(l.random()%100).to_i32()<l.percent
+}
+
+@overflow(wrap)
+priv fn field(b:[u8])->u32 {
+    (b[0].to_u32()<<24)|(b[1].to_u32()<<16)|(b[2].to_u32()<<8)|b[3].to_u32()
+}
+
+@overflow(wrap)
+priv fn field_bytes(x:u32)->[u8;4] {
+    [(x>>24).to_u8(),(x>>16).to_u8(),(x>>8).to_u8(),x.to_u8()]
+}
+
+priv fn read_chunk(fd:std.os.Fd,mut b:std.bytes.Bytes,n:u64)->bool needs {std.sys.Fs} fails {std.sys.IoError} {
+    b.clear()
+    while b.len()<n {
+        if std.sys.Fs.read_some_max(fd,mut b,n-b.len())?==0 {return false}
+    }
+    true
+}
+
+@overflow(wrap)
+priv fn read_pcm(src:[u8],bytes:u64,mut dst:[i32])->bool {
+    let count=src.len()/bytes
+    if count>dst.len()||src.len()%bytes!=0 {return false}
+    for i in 0..count {
+        let at=i*bytes
+        let v=src[at].to_u32()|(src[at+1].to_u32()<<8)
+        if bytes==2 {dst[i]=v.to_u16().to_i16().to_i32()<<8}
+        else if bytes==3 {dst[i]=((v|(src[at+2].to_u32()<<16))<<8).to_i32()>>8}
+        else {
+            let f=std.f32.from_bits(v|(src[at+2].to_u32()<<16)|(src[at+3].to_u32()<<24))
+            if !f.is_finite() {return false}
+            let x=(0.5+(f*8388608.0).to_f64()).floor()
+            if x< -2147483648.0||x>2147483647.0 {return false}
+            dst[i]=x.to_i32()
+        }
+    }
+    for i in count..dst.len() {dst[i]=0}
+    true
+}
+
+@overflow(wrap)
+priv fn write_pcm(fd:std.os.Fd,pcm:[i32],bytes:u64,mut b:std.bytes.Bytes) needs {std.sys.Fs} fails {std.sys.IoError} {
+    b.clear()
+    for v in pcm {
+        let x=if bytes==2 {
+            let s=std.num.max(-0x7fff00i32,std.num.min(0x7fff00i32,v))
+            ((s+128)>>8).to_u32()
+        } else if bytes==3 {
+            std.num.max(-0x7fffffi32,std.num.min(0x7fffffi32,v)).to_u32()
+        } else {
+            (v.to_f32()*(1.0/8388608.0)).to_bits()
+        }
+        for j in 0..bytes {b.push_byte((x>>(8*j).to_u32()).to_u8())}
+    }
+    std.sys.Fs.write_all(fd,b.view_of())?
+}
+
+priv fn load_weights(o:Options)->Option<opus.NeuralWeights> needs {std.sys.Fs} fails {std.sys.IoError} {
+    if o.weights==""&&o.dred==0&&!o.osce_bwe {return .None}
+    let data=std.sys.Fs.read(if o.weights=="" {"weights_blob.bin"} else {o.weights})?
+    opus.NeuralWeights.new(data)
+}
+
+priv fn setup_decoder(mut dec:opus.OpusDecoder,o:Options,w:Option<opus.NeuralWeights>,mut dred:Vec<opus.DredNeuralDecoder>)->bool {
+    if !dec.set_complexity(if o.osce_bwe {std.num.max(4,o.complexity)} else {o.complexity}) {return false}
+    dec.set_ignore_extensions(o.ignore_extensions)
+    if w is .Some(v) {
+        let plc=dec.load_plc_model(v)
+        let osce=dec.load_osce_model(v)
+        if o.osce_bwe&&(!osce||opus.BweModel.new(v).is_none()) {return false}
+        if plc {
+            if opus.DredNeuralDecoder.new(v) is .Some(model) {dred.push(model)}
+        }
+    } else if o.osce_bwe {return false}
+    dec.set_osce_bwe(o.osce_bwe)
+    true
+}
+
+priv fn dred_features(models:Vec<opus.DredNeuralDecoder>,packet:[u8],lost:u64,rate:u64,duration:u64)->Option<opus.DredFeatures> {
+    if models.is_empty()||lost==0||duration==0 {return .None}
+    let samples=std.num.min(rate,lost*duration)
+    let f=models[0].parse(packet,samples,rate)?
+    if f.start(rate)==0 {return .None}
+    .Some(f)
+}
+
+priv fn recover(mut dec:opus.OpusDecoder,mut scratch:opus.OpusScratch,packet:[u8],f:Option<opus.DredFeatures>,lost:u64,i:u64,mut pcm:[i32])->u64 {
+    let duration=dec.last_packet_duration()
+    if i+1==lost&&opus.opus_packet_has_lbrr(packet)==.Some(true) {
+        return dec.decode_fec24(mut scratch,packet,duration,mut pcm) ?? 0
+    }
+    if f is .Some(v) {
+        let n=dec.decode_dred24(mut scratch,v,((lost-i)*duration).to_i32(),duration,mut pcm) ?? 0
+        if n>0 {return n}
+    }
+    dec.conceal24(mut scratch,duration,mut pcm)
+}
+
+priv fn decode_run(o:Options,input:std.os.Fd,output:std.os.Fd)->u8 needs {std.sys.Fs} fails {std.sys.IoError} {
+    let dec=match opus.OpusDecoder.new_rate(o.rate,o.channels) {.Some(v)=>v,_=>return 1}
+    let w=load_weights(o)?
+    if (o.weights!=""||o.osce_bwe)&&w.is_none() {return 1}
+    let dred=Vec.new<opus.DredNeuralDecoder>()
+    if !setup_decoder(mut dec,o,w,mut dred) {return 1}
+    let scratch=opus.OpusScratch.new()
+    let pcm=Vec.filled(o.rate*120/1000*o.channels,0i32)
+    let b=std.bytes.Bytes.with_capacity(o.payload)
+    let out=std.bytes.Bytes.with_capacity(pcm.len()*o.bytes)
+    let lost=0u64
+    let loss=Loss.new(o)?
+    let check=false
+    loop {
+        if !read_chunk(input,mut b,4)? {return if b.is_empty() {0} else {1}}
+        let len=field(b.view_of()).to_u64()
+        if len>o.payload||!read_chunk(input,mut b,4)? {return 1}
+        let rng=field(b.view_of())
+        if !read_chunk(input,mut b,len)? {return 1}
+        let simulated=loss.next()
+        if len==0||simulated {lost+=1;check=false;continue}
+        if lost>0 {
+            let duration=dec.last_packet_duration()
+            if duration==0||duration*o.channels>pcm.len() {return 1}
+            let f=dred_features(dred,b.view_of(),lost,o.rate,duration)
+            for i in 0..lost {
+                let n=recover(mut dec,mut scratch,b.view_of(),f,lost,i,mut pcm)
+                if n==0 {return 1}
+                write_pcm(output,pcm[..n*o.channels],o.bytes,mut out)?
+            }
+        }
+        let n=match dec.decode24(mut scratch,b.view_of(),mut pcm) {.Some(v)=>v,_=>return 1}
+        if check&&rng!=0&&dec.final_range()!=rng {return 1}
+        write_pcm(output,pcm[..n*o.channels],o.bytes,mut out)?
+        lost=0
+        check=true
+    }
+    0
+}
+
+priv fn encode_run(o:Options,input:std.os.Fd,output:std.os.Fd)->u8 needs {std.sys.Fs} fails {std.sys.IoError} {
+    let enc=match opus.OpusEncoder.new(o.rate,o.channels,o.application) {.Some(v)=>v,_=>return 1}
+    if !enc.configure_checked(o.config)||!enc.set_lsb_depth(if o.bytes==2 {16} else {24}) {return 1}
+    enc.set_qext(o.qext)
+    let w=load_weights(o)?
+    if (o.weights!=""||o.dred>0||o.osce_bwe)&&w.is_none() {return 1}
+    if o.dred>0 {
+        if w is .Some(v) {
+            if !enc.load_dred_model(v)||!enc.set_dred_duration(o.dred) {return 1}
+        } else {return 1}
+    }
+    let dec=match opus.OpusDecoder.new_rate(o.rate,o.channels) {.Some(v)=>v,_=>return 1}
+    let dred=Vec.new<opus.DredNeuralDecoder>()
+    if !o.encode_only&&!setup_decoder(mut dec,o,w,mut dred) {return 1}
+    let k=opus.OpusEncScratch.new()
+    let dk=opus.OpusScratch.new()
+    let n=o.rate*o.duration/400
+    let frame_size=if o.delayed {2*o.rate} else {n}
+    if o.delayed&&!enc.set_frame_duration(o.duration) {return 1}
+    let pcm=Vec.filled(frame_size*o.channels,0i32)
+    let decoded=Vec.filled(o.rate*120/1000*o.channels,0i32)
+    let packet=Vec.filled(o.payload,0u8)
+    let b=std.bytes.Bytes.with_capacity(frame_size*o.channels*o.bytes)
+    let out=std.bytes.Bytes.with_capacity(decoded.len()*o.bytes)
+    let skip=if o.encode_only {0u64} else {enc.lookahead()}
+    let total_in=0u64
+    let total_out=0u64
+    let remaining=0u64
+    let first=true
+    let bitrate=o.config.bitrate
+    let sweep=o.sweep
+    let lost=0u64
+    let loss=Loss.new(o)?
+    if !o.encode_only&&o.config.loss==100&&o.lossfile=="" {return 1}
+    loop {
+        if o.random_fec&&loss.random()%30==0 {
+            let discard=loss.random()
+            if !enc.set_inband_fec(if loss.random()%4==0 {1} else {0}) {return 1}
+        }
+        let full=read_chunk(input,mut b,(frame_size-remaining)*o.channels*o.bytes)?
+        total_in+=b.len()/(o.channels*o.bytes)
+        if b.len()%(o.channels*o.bytes)!=0||!read_pcm(b.view_of(),o.bytes,mut pcm[remaining*o.channels..]) {return 1}
+        let len=match enc.encode24(mut k,pcm,mut packet) {.Some(v)=>v,_=>return 1}
+        let rng=enc.final_range()
+        if sweep!=0 {
+            let next=bitrate.to_i64()+sweep.to_i64()
+            if next>2147483647||next< -2147483648 {return 1}
+            bitrate=next.to_i32()
+            if o.sweep_max!=0&&(bitrate>o.sweep_max||bitrate<o.config.bitrate) {sweep= -sweep}
+            bitrate=std.num.max(1000,bitrate)
+            if !enc.set_bitrate(bitrate) {return 1}
+        }
+        remaining=frame_size-n
+        if remaining>0 {for i in 0..remaining*o.channels {pcm[i]=pcm[n*o.channels+i]}}
+        let simulated=(!o.encode_only||o.encoder_loss)&&loss.next()
+        if o.encode_only {
+            std.sys.Fs.write_all(output,field_bytes(if simulated {0} else {len.to_u32()}))?
+            std.sys.Fs.write_all(output,field_bytes(if simulated {0} else {rng}))?
+            if !simulated {std.sys.Fs.write_all(output,packet[..len])?}
+            if !full {break}
+        } else {
+            if simulated {lost+=1;first=true;continue}
+            let stop=false
+            let f=dred_features(dred,packet[..len],lost,o.rate,dec.last_packet_duration())
+            for i in 0..lost+1 {
+                let used=0u64
+                if i<lost {
+                    let duration=dec.last_packet_duration()
+                    if duration==0||duration*o.channels>decoded.len() {return 1}
+                    used=recover(mut dec,mut dk,packet[..len],f,lost,i,mut decoded)
+                } else {
+                    used=match dec.decode24(mut dk,packet[..len],mut decoded) {.Some(v)=>v,_=>return 1}
+                }
+                if used==0 {return 1}
+                let m=std.num.min(used,total_in-total_out)
+                if m>skip {
+                    write_pcm(output,decoded[skip*o.channels..m*o.channels],o.bytes,mut out)?
+                    total_out+=m-skip
+                }
+                skip=if m<skip {skip-m} else {0}
+                if m<used {stop=true}
+            }
+            if !first&&rng!=0&&dec.final_range()!=rng {return 1}
+            first=false
+            lost=0
+            if stop {break}
+        }
+    }
+    0
+}
+
+priv fn usage()->u8 needs {std.sys.Stdio} fails {std.sys.IoError} {
+    std.sys.Stdio.write_err_bytes(std.bytes.of_str("usage: opus_demo [-e] application rate channels bitrate [options] input output\n       opus_demo -d rate channels [options] input output\noptions: -16 -24 -f32 -cbr -cvbr -framesize -bandwidth -complexity -dec_complexity -max_payload -forcemono -dtx -inbandfec -qext -ignore_extensions -loss -lossfile -enc_loss -delayed-decision -dred -weights -enable_osce_bwe -sweep -sweep_max -random_fec\n"))?
+    1
+}
+
+pub fn main()->u8 needs {std.sys.Stdio,std.sys.Env,std.sys.Fs} fails {std.sys.IoError} {
+    let args=std.os.args()
+    let o=match options(args) {.Some(v)=>v,_=>return usage()?}
+    let end=args.len()-2
+    if args[end]==args[end+1] {return usage()?}
+    let input=std.sys.Fs.open(args[end],.Read)?
+    defer {std.sys.Fs.close_quiet(move input)}
+    let output=std.sys.Fs.open(args[end+1],.Truncate)?
+    defer {std.sys.Fs.close_quiet(move output)}
+    if o.decode_only {decode_run(o,input,output)?} else {encode_run(o,input,output)?}
+}
