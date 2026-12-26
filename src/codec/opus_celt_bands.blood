@@ -209,7 +209,38 @@ priv fn celt_rotate_pass(mut x: [f32], stride: u64, c: f32, s: f32) {
         return
     }
     if stride>=n {return}
-    for lane in 0..stride {
+    let lane=0u64
+    let cv=std.simd.f32x4.splat(c)
+    let sv=std.simd.f32x4.splat(s)
+    while lane+4<=stride {
+        // All four lanes must have the same number of rotations.
+        if (n-1-lane)/stride!=(n-4-lane)/stride {break}
+        let carry=std.simd.f32x4.load_slice(x,lane)
+        let i=lane+stride
+        while i+4<=n {
+            let b=std.simd.f32x4.load_slice(x,i)
+            let next=cv*b+sv*carry
+            std.simd.f32x4.store_slice(cv*carry-sv*b,mut x,i-stride)
+            carry=next
+            i+=stride
+        }
+        std.simd.f32x4.store_slice(carry,mut x,i-stride)
+        if n>=2*stride+4+lane {
+            i=lane+((n-2*stride-1-lane)/stride)*stride
+            carry=std.simd.f32x4.load_slice(x,i+stride)
+            loop {
+                let a=std.simd.f32x4.load_slice(x,i)
+                let next=cv*a-sv*carry
+                std.simd.f32x4.store_slice(cv*carry+sv*a,mut x,i+stride)
+                carry=next
+                if i==lane {break}
+                i-=stride
+            }
+            std.simd.f32x4.store_slice(carry,mut x,lane)
+        }
+        lane+=4
+    }
+    for lane in lane..stride {
         let carry=x[lane]
         let i=lane+stride
         while i<n {

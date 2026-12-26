@@ -301,10 +301,10 @@ test "rotation carries preserve scalar steps" {
     let x=[0.0f32;208]
     let y=[0.0f32;208]
     for n in 2..209u64 {
-        for stride in 1..std.num.min(n,9) {
+        for stride in 1..std.num.min(n,33) {
             for i in 0..n {
                 seed=celt_rand(seed)
-                x[i]=((seed>>16).to_i32()-32768).to_f32()/32768.0
+                x[i]=match seed%19 {0=>0.0,1=>std.f32.from_bits(0x80000000),_=>((seed>>16).to_i32()-32768).to_f32()/32768.0}
                 y[i]=x[i]
             }
             let c:f32=0.982142
@@ -327,6 +327,69 @@ test "rotation carries preserve scalar steps" {
                 }
             }
             for i in 0..n {assert x[i].to_bits()==y[i].to_bits()}
+        }
+    }
+}
+
+@overflow(wrap)
+priv fn fixed_rotate_reference_pass(mut x:[i32],stride:u64,c:i32,s:i32) {
+    let n=x.len()
+    for i in 0..n {x[i]=celt_fix_pshr(x[i],CELT_NORM_SHIFT-14)}
+    for i in 0..n-stride {celt_fixed_rotate_pair(mut x,i,stride,c,s)}
+    if n>2*stride {
+        let i=n-2*stride
+        while i>0 {i-=1;celt_fixed_rotate_pair(mut x,i,stride,c,s)}
+    }
+    for i in 0..n {x[i]<<=CELT_NORM_SHIFT-14}
+}
+
+@overflow(wrap)
+priv fn fixed_rotate_reference(mut x:[i32],blocks:u64,pulses:u64,spread:i32,undo:bool) {
+    let n=x.len()
+    if 2*pulses>=n||spread==0 {return}
+    let factor=match spread {1=>15,2=>10,_=>5}
+    let gain=celt_fix_q31(32767*n.to_i32(),celt_fix_rcp(n.to_i32()+factor*pulses.to_i32())).to_i16().to_i32()
+    let theta=celt_fix_q15(gain,gain)>>1
+    let c=celt_fix_cos(theta)
+    let s=celt_fix_cos(32767-theta)
+    let stride=0u64
+    if n>=8*blocks {
+        stride=1
+        while (stride*stride+stride)*blocks+(blocks>>2)<n {stride+=1}
+    }
+    let len=n/blocks
+    for i in 0..blocks {
+        let at=i*len
+        if undo {
+            if stride!=0 {fixed_rotate_reference_pass(mut x[at..at+len],stride,s,c)}
+            fixed_rotate_reference_pass(mut x[at..at+len],1,c,s)
+        } else {
+            fixed_rotate_reference_pass(mut x[at..at+len],1,c,-s)
+            if stride!=0 {fixed_rotate_reference_pass(mut x[at..at+len],stride,s,-c)}
+        }
+    }
+}
+
+test "fixed rotations preserve scalar rounding" {
+    let seed:u32=0x6d17f9ab
+    let x=[0i32;208]
+    let y=[0i32;208]
+    for blocks in [1u64,2,4,8] {
+        for len in 2..209/blocks {
+            let n=len*blocks
+            for spread in 1..4i32 {
+                for undo in [false,true] {
+                    for i in 0..n {
+                        seed=celt_rand(seed)
+                        x[i]=seed.to_i32()
+                        y[i]=x[i]
+                    }
+                    let pulses=seed.to_u64()%(n/2)
+                    celt_fixed_rotate(mut x[..n],blocks,pulses,spread,undo)
+                    fixed_rotate_reference(mut y[..n],blocks,pulses,spread,undo)
+                    for i in 0..n {assert x[i]==y[i]}
+                }
+            }
         }
     }
 }

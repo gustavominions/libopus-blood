@@ -43,7 +43,31 @@ priv fn fixed_rotate_pair4(mut x:[i32],at:u64,stride:u64,c:i32,s:i32) {
 @overflow(wrap)
 priv fn celt_fixed_rotate_pass(mut x: [i32],stride: u64,c: i32,s: i32) {
     let n=x.len()
-    for i in 0..n { x[i]=celt_fix_pshr(x[i],CELT_NORM_SHIFT-14) }
+    if stride==1 && n>=2 {
+        let c=c.to_i16().to_i32()
+        let s=s.to_i16().to_i32()
+        let carry=x[0].to_i16().to_i32()
+        for i in 1..n {
+            let b=x[i].to_i16().to_i32()
+            let next=celt_fix_pshr(c*b+s*carry,15).to_i16().to_i32()
+            x[i-1]=celt_fix_pshr(c*carry-s*b,15).to_i16().to_i32()
+            carry=next
+        }
+        x[n-1]=carry
+        if n>=3 {
+            carry=x[n-2]
+            let i=n-2
+            while i>0 {
+                i-=1
+                let a=x[i]
+                let next=celt_fix_pshr(c*a-s*carry,15).to_i16().to_i32()
+                x[i+1]=celt_fix_pshr(c*carry+s*a,15).to_i16().to_i32()
+                carry=next
+            }
+            x[0]=carry
+        }
+        return
+    }
     let i=0u64
     if stride>=4 {
         while i+4<=n-stride {fixed_rotate_pair4(mut x,i,stride,c,s);i+=4}
@@ -56,7 +80,6 @@ priv fn celt_fixed_rotate_pass(mut x: [i32],stride: u64,c: i32,s: i32) {
         }
         while i>0 {i-=1;celt_fixed_rotate_pair(mut x,i,stride,c,s)}
     }
-    for i in 0..n { x[i]<<=CELT_NORM_SHIFT-14 }
 }
 
 @overflow(wrap)
@@ -74,6 +97,15 @@ priv fn celt_fixed_rotate(mut x: [i32],blocks: u64,pulses: u64,spread: i32,undo:
         while (stride*stride+stride)*blocks+(blocks>>2)<n { stride+=1 }
     }
     let len=n/blocks
+    let shift=std.simd.i32x8.splat(CELT_NORM_SHIFT-14)
+    let round=std.simd.i32x8.splat(1i32<<(CELT_NORM_SHIFT-15))
+    let end=len*blocks
+    let i=0u64
+    while i+8<=end {
+        std.simd.i32x8.store_slice((std.simd.i32x8.load_slice(x,i)+round)>>shift,mut x,i)
+        i+=8
+    }
+    while i<end {x[i]=celt_fix_pshr(x[i],CELT_NORM_SHIFT-14);i+=1}
     for i in 0..blocks {
         let at=i*len
         if undo {
@@ -84,6 +116,12 @@ priv fn celt_fixed_rotate(mut x: [i32],blocks: u64,pulses: u64,spread: i32,undo:
             if stride!=0 { celt_fixed_rotate_pass(mut x[at..at+len],stride,s,-c) }
         }
     }
+    i=0
+    while i+8<=end {
+        std.simd.i32x8.store_slice(std.simd.i32x8.load_slice(x,i)<<shift,mut x,i)
+        i+=8
+    }
+    while i<end {x[i]<<=CELT_NORM_SHIFT-14;i+=1}
 }
 
 @overflow(wrap)
