@@ -507,8 +507,8 @@ test "fixed multistream templates retain independent state" {
         d.decoders[1].state.celt.mem[0]=1024
         assert d.decoders[0].gain()==0&&d.decoders[0].state.celt.mem.is_empty()
         e.encoders[3].state.config.bitrate=12345
-        e.encoders[3].state.s.delay[0]=1024
-        assert e.encoders[2].state.config.bitrate!=12345&&e.encoders[2].state.s.delay[0]==0
+        e.encoders[3].state.delay[0]=1024
+        assert e.encoders[2].state.config.bitrate!=12345&&e.encoders[2].state.delay[0]==0
     }
 }
 

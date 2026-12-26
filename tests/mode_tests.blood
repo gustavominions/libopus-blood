@@ -3138,3 +3138,41 @@ test "standard qext post rotation table is exact" {
         }
     }
 }
+
+test "restricted encoder delay history is not rewritten needlessly" {
+    let pcm=[0i16;960]
+    let other=[0i16;960]
+    let p=[0u8;1276]
+    let q=[0u8;1276]
+    let seed=0x9b31471du32
+    for i in 0..960u64 {seed=celt_rand(seed);pcm[i]=seed.to_i16()>>2;other[i]= -pcm[i]}
+    for app in [OpusApplication.LowDelay,OpusApplication.CeltOnly,OpusApplication.SilkOnly] {
+        let a=match OpusEncoder.new(48000,1,app) {.Some(v)=>v,_=>{assert false;return}}
+        let b=match OpusFixedEncoder.new_res24(48000,1,app) {.Some(v)=>v,_=>{assert false;return}}
+        let ka=OpusEncScratch.new()
+        let kb=OpusFixedEncScratch.new()
+        assert a.encode(mut ka,pcm,mut p).is_some()
+        assert b.encode(mut kb,pcm,mut q).is_some()
+        let x=a.delay.clone()
+        let y=b.state.delay.clone()
+        assert a.encode(mut ka,other,mut p).is_some()
+        assert b.encode(mut kb,other,mut q).is_some()
+        for i in 0..1920u64 {assert a.delay[i].to_bits()==x[i].to_bits()&&b.state.delay[i]==y[i]}
+        a.reset()
+        b.reset()
+        for i in 0..1920u64 {assert a.delay[i]==0.0&&b.state.delay[i]==0}
+        if app==.LowDelay {
+            assert a.set_application(.Audio)&&b.set_application(.Audio)
+            let fa=match OpusEncoder.new(48000,1,.Audio) {.Some(v)=>v,_=>{assert false;return}}
+            let fb=match OpusFixedEncoder.new_res24(48000,1,.Audio) {.Some(v)=>v,_=>{assert false;return}}
+            let n=a.encode(mut ka,pcm,mut p)
+            let m=fa.encode(mut ka,pcm,mut q)
+            assert n==m
+            if n is .Some(len) {for i in 0..len {assert p[i]==q[i]}}
+            let n=b.encode(mut kb,pcm,mut p)
+            let m=fb.encode(mut kb,pcm,mut q)
+            assert n==m
+            if n is .Some(len) {for i in 0..len {assert p[i]==q[i]}}
+        }
+    }
+}

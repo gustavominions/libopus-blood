@@ -26,6 +26,7 @@ priv struct OpusFixedEncoderState {
     control: SilkEncControl = SilkEncControl {}
     silk:Vec<SilkEncoder>=Vec.new<SilkEncoder>()
     celt: CeltFixedEncoder
+    delay:[i32;1920]=[0;1920]
     s: OpusFixedEncState
 }
 
@@ -48,6 +49,7 @@ priv fn fixed_enc_copy_plain(mut dst:OpusFixedEncoderState,src:OpusFixedEncoderS
 
 priv fn fixed_enc_snapshot(mut dst:OpusFixedEncoderState,src:OpusFixedEncoderState) {
     fixed_enc_copy_plain(mut dst,src)
+    if fixed_enc_delay_needed(src) {let n=src.rate/100*src.channels;fixed_multi_copy(mut dst.delay[..n],src.delay[..n])}
     celt_fixed_encoder_snapshot(mut dst.celt,src.celt)
     if src.analysis.is_empty() {dst.analysis.clear()}
     else if dst.analysis.is_empty() {
@@ -63,6 +65,7 @@ priv fn fixed_enc_snapshot(mut dst:OpusFixedEncoderState,src:OpusFixedEncoderSta
 
 priv fn fixed_enc_commit(mut dst:OpusFixedEncoderState,mut tx:OpusFixedEncoderState) {
     fixed_enc_copy_plain(mut dst,tx)
+    if fixed_enc_delay_needed(tx) {let n=tx.rate/100*tx.channels;fixed_multi_copy(mut dst.delay[..n],tx.delay[..n])}
     celt_fixed_encoder_commit(mut dst.celt,mut tx.celt)
     let analysis=std.mem.take(mut tx.analysis)
     let silk=std.mem.take(mut tx.silk)
@@ -84,7 +87,6 @@ priv struct OpusFixedEncState {
     bandwidth_switch: bool = false
     first: bool = true
     width: OpusFixedWidth = OpusFixedWidth {}
-    delay:[i32;1920]=[0;1920]
     more: bool = false
     idle: i32 = 0
     voice:i32=-1
@@ -284,6 +286,7 @@ priv fn fixed_enc_state_analysis_active(e:OpusFixedEncoderState) -> bool {
 pub fn OpusFixedEncoder.reset(mut e: OpusFixedEncoder) {
     e.state.analysis.clear()
     e.state.s = OpusFixedEncState { stream_channels: e.state.channels }
+    e.state.delay=[0i32;1920]
     e.state.silk.clear()
     e.state.control = SilkEncControl {}
     fixed_enc_reset_celt(mut e.state.celt)
@@ -666,17 +669,23 @@ priv fn fixed_enc_choose_bandwidth(mut e: OpusFixedEncoderState, voice: i32, equ
 }
 
 
+@inline(always)
+priv fn fixed_enc_delay_needed(e:OpusFixedEncoderState)->bool {
+    e.application!=.SilkOnly&&e.application!=.CeltOnly&&(e.application!=.LowDelay||e.s.first)
+}
+
 @overflow(wrap)
 priv fn fixed_enc_delay(mut e: OpusFixedEncoderState, pcm:[i32], n: u64, ahead: u64) {
+    if !fixed_enc_delay_needed(e) {return}
     let chans = e.channels
     let kept = e.rate / 100 * chans
     let filled = (n + ahead) * chans
     if kept > filled {
         let keep = kept - filled
-        for i in 0..keep { e.s.delay[i] = e.s.delay[i + n * chans] }
-        fixed_enc_copy(mut e.s.delay[keep..kept], pcm[..filled])
+        for i in 0..keep { e.delay[i] = e.delay[i + n * chans] }
+        fixed_enc_copy(mut e.delay[keep..kept], pcm[..filled])
     } else {
-        fixed_enc_copy(mut e.s.delay[..kept], pcm[filled - kept..filled])
+        fixed_enc_copy(mut e.delay[..kept], pcm[filled - kept..filled])
     }
 }
 
@@ -739,7 +748,7 @@ priv fn fixed_enc_frame(
         let needed=std.num.max(n,kept)*chans
         if k.tmp16.len()<needed {k.tmp16=Vec.filled(needed,0i16)}
     }
-    fixed_enc_copy(mut k.pcm[..ahead * chans], e.s.delay[(kept - ahead) * chans..kept * chans])
+    fixed_enc_copy(mut k.pcm[..ahead * chans], e.delay[(kept - ahead) * chans..kept * chans])
     if e.s.mode!=.Celt&&e.silk.is_empty() {
         if e.silk.cap()==0 {e.silk=Vec.with_capacity<SilkEncoder>(1)}
         e.silk.push(SilkEncoder {fixed:true})
@@ -769,9 +778,9 @@ priv fn fixed_enc_frame(
         if prefill != 0&&e.application!=.SilkOnly {
             // SILK starts from the last 10 ms, faded in.
             let lead = (kept - rate / 250 - quarter) * chans
-            fixed_enc_gain_fade_res(mut e.s.delay[lead..lead+quarter*chans],0,32767,chans,rate,e.res24)
-            for i in 0..lead {e.s.delay[i]=0}
-            for i in 0..kept*chans {k.tmp16[i]=opus_fixed_res16(e.s.delay[i],e.res24)}
+            fixed_enc_gain_fade_res(mut e.delay[lead..lead+quarter*chans],0,32767,chans,rate,e.res24)
+            for i in 0..lead {e.delay[i]=0}
+            for i in 0..kept*chans {k.tmp16[i]=opus_fixed_res16(e.delay[i],e.res24)}
             e.silk[0].encode(mut e.control,mut k.silk[0],k.tmp16[..kept*chans],mut k.redundant,prefill,active)
             e.control.can_switch = false
         }
@@ -808,7 +817,7 @@ priv fn fixed_enc_frame(
     let changed = e.s.mode != .Silk && e.s.mode != e.s.prev_mode && e.s.prev_mode != .None
     if changed {
         let first = (kept - ahead - quarter) * chans
-        fixed_enc_copy(mut k.warm[..quarter * chans], e.s.delay[first..first + quarter * chans])
+        fixed_enc_copy(mut k.warm[..quarter * chans], e.delay[first..first + quarter * chans])
     }
     fixed_enc_delay(mut e, k.pcm, n, ahead)
     if e.s.hb_gain < 32767 || gain < 32767 { fixed_enc_gain_fade_res(mut k.pcm[..n*chans],e.s.hb_gain,gain,chans,rate,e.res24) }

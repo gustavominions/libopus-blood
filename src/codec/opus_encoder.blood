@@ -99,6 +99,7 @@ pub struct OpusEncoder {
     dred_model:Vec<DredStreamModel>=Vec.new<DredStreamModel>()
     dred_state:Vec<DredStreamState>=Vec.new<DredStreamState>()
     dred_duration:u64=0
+    delay:[f32;1920]=[0.0;1920]
     s: OpusEncState
 }
 
@@ -137,6 +138,7 @@ priv fn enc_copy_plain(mut dst:OpusEncoder,src:OpusEncoder) {
 // immutable model weights are already cached for this stream slot.
 priv fn enc_snapshot(mut dst:OpusEncoder,src:OpusEncoder) {
     enc_copy_plain(mut dst,src)
+    if enc_delay_needed(src) {let n=src.rate/100*src.channels;opus_copy(mut dst.delay[..n],src.delay[..n])}
     if dst.celt.past.len()!=src.celt.past.len() {dst.celt.past=src.celt.past.clone()}
     else {for i in 0..src.celt.past.len() {dst.celt.past[i]=src.celt.past[i]}}
     if src.analysis.is_empty() {dst.analysis.clear()}
@@ -167,6 +169,7 @@ priv fn enc_snapshot(mut dst:OpusEncoder,src:OpusEncoder) {
 
 priv fn enc_commit(mut dst:OpusEncoder,mut tx:OpusEncoder) {
     enc_copy_plain(mut dst,tx)
+    if enc_delay_needed(tx) {let n=tx.rate/100*tx.channels;opus_copy(mut dst.delay[..n],tx.delay[..n])}
     let celt_past=std.mem.take(mut tx.celt.past)
     tx.celt.past=std.mem.replace(mut dst.celt.past,move celt_past)
     let silk=std.mem.take(mut tx.silk)
@@ -198,8 +201,6 @@ priv struct OpusEncState {
     bandwidth_switch: bool = false
     first: bool = true
     width: OpusWidth = OpusWidth {}
-    /// The last 10 ms of input after the high-pass filter.
-    delay: [f32; 1920] = [0.0; 1920]
     /// More frames of the same packet follow.
     more: bool = false
     /// Without activity, in half milliseconds.
@@ -416,6 +417,7 @@ pub fn OpusEncoder.dred_duration(e:OpusEncoder) -> u64 {e.dred_duration}
 pub fn OpusEncoder.reset(mut e: OpusEncoder) {
     if !e.dred_state.is_empty() {e.dred_state[0].reset()}
     e.s = OpusEncState { stream_channels: e.channels }
+    e.delay=[0f32;1920]
     e.silk.clear()
     e.control = SilkEncControl {}
     e.celt.reset()
@@ -1313,17 +1315,23 @@ priv fn enc_choose_bandwidth(mut e: OpusEncoder, voice: i32, equiv: i32, most: i
     e.s.bandwidth = b
 }
 
+@inline(always)
+priv fn enc_delay_needed(e:OpusEncoder)->bool {
+    e.application!=.SilkOnly&&e.application!=.CeltOnly&&(e.application!=.LowDelay||e.s.first)
+}
+
 @overflow(wrap)
 priv fn enc_delay(mut e: OpusEncoder, pcm: [f32], n: u64, ahead: u64) {
+    if !enc_delay_needed(e) {return}
     let chans = e.channels
     let kept = e.rate / 100 * chans
     let filled = (n + ahead) * chans
     if kept > filled {
         let keep = kept - filled
-        for i in 0..keep { e.s.delay[i] = e.s.delay[i + n * chans] }
-        opus_copy(mut e.s.delay[keep..kept], pcm[..filled])
+        for i in 0..keep { e.delay[i] = e.delay[i + n * chans] }
+        opus_copy(mut e.delay[keep..kept], pcm[..filled])
     } else {
-        opus_copy(mut e.s.delay[..kept], pcm[filled - kept..filled])
+        opus_copy(mut e.delay[..kept], pcm[filled - kept..filled])
     }
 }
 
@@ -1395,7 +1403,7 @@ priv fn enc_frame(
     k.range.start(room.to_u64())
 
     if k.pcm.len()<(n+ahead)*chans {k.pcm=Vec.filled((n+ahead)*chans,0.0f32)}
-    opus_copy(mut k.pcm[..ahead * chans], e.s.delay[(kept - ahead) * chans..kept * chans])
+    opus_copy(mut k.pcm[..ahead * chans], e.delay[(kept - ahead) * chans..kept * chans])
     if e.s.mode!=.Celt&&e.silk.is_empty() {
         if e.silk.cap()==0 {e.silk=Vec.with_capacity<SilkEncoder>(1)}
         e.silk.push(SilkEncoder.new())
@@ -1438,9 +1446,9 @@ priv fn enc_frame(
         if prefill != 0&&e.application!=.SilkOnly {
             // SILK starts from the last 10 ms, faded in.
             let lead = (kept - rate / 250 - quarter) * chans
-            enc_gain_fade(mut e.s.delay[lead..lead + quarter * chans], 0.0, 1.0, chans, rate)
-            opus_zero(mut e.s.delay[..lead])
-            for i in 0..kept * chans { k.pcm16[i] = opus_to_i16(e.s.delay[i]).to_i16() }
+            enc_gain_fade(mut e.delay[lead..lead + quarter * chans], 0.0, 1.0, chans, rate)
+            opus_zero(mut e.delay[..lead])
+            for i in 0..kept * chans { k.pcm16[i] = opus_to_i16(e.delay[i]).to_i16() }
             e.silk[0].encode(mut e.control, mut k.silk[0], k.pcm16[..kept * chans], mut k.redundant, prefill, active)
             e.control.can_switch = false
         }
@@ -1481,7 +1489,7 @@ priv fn enc_frame(
     let changed = e.s.mode != .Silk && e.s.mode != e.s.prev_mode && e.s.prev_mode != .None
     if changed {
         let first = (kept - ahead - quarter) * chans
-        opus_copy(mut k.warm[..quarter * chans], e.s.delay[first..first + quarter * chans])
+        opus_copy(mut k.warm[..quarter * chans], e.delay[first..first + quarter * chans])
     }
     enc_delay(mut e, k.pcm, n, ahead)
     if e.s.hb_gain < 1.0 || gain < 1.0 { enc_gain_fade(mut k.pcm[..n * chans], e.s.hb_gain, gain, chans, rate) }
