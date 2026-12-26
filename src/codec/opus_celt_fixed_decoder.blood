@@ -32,6 +32,47 @@ priv struct CeltFixedDecoder {
     floor:[i32;50]=[0;50]
 }
 
+priv fn celt_fixed_decoder_copy_plain(mut dst:CeltFixedDecoder,src:CeltFixedDecoder) {
+    dst.chans=src.chans
+    dst.coded=src.coded
+    dst.no_inversion=src.no_inversion
+    dst.signalling=src.signalling
+    dst.start=src.start
+    dst.end=src.end
+    dst.downsample=src.downsample
+    dst.error=src.error
+    dst.rng=src.rng
+    dst.lost=src.lost
+    dst.plc=src.plc
+    dst.skip_plc=src.skip_plc
+    dst.noise=src.noise
+    dst.normal=src.normal
+    dst.fold=src.fold
+    dst.pitch=src.pitch
+    dst.decay=src.decay.clone()
+    dst.lpc=src.lpc.clone()
+    dst.comb=src.comb.clone()
+    dst.comb_old=src.comb_old.clone()
+    dst.preemph=src.preemph.clone()
+    dst.energy=src.energy.clone()
+    dst.qext_energy=src.qext_energy.clone()
+    dst.log1=src.log1.clone()
+    dst.log2=src.log2.clone()
+    dst.floor=src.floor.clone()
+}
+
+priv fn celt_fixed_decoder_snapshot(mut dst:CeltFixedDecoder,src:CeltFixedDecoder) {
+    celt_fixed_decoder_copy_plain(mut dst,src)
+    if dst.mem.len()!=src.mem.len() {dst.mem=src.mem.clone()}
+    else {fixed_multi_copy(mut dst.mem[..],src.mem[..])}
+}
+
+priv fn celt_fixed_decoder_commit(mut dst:CeltFixedDecoder,mut tx:CeltFixedDecoder) {
+    celt_fixed_decoder_copy_plain(mut dst,tx)
+    let mem=std.mem.take(mut tx.mem)
+    tx.mem=std.mem.replace(mut dst.mem,move mem)
+}
+
 priv struct CeltFixedDecoderScratch {
     w:[i32;8608]=[0;8608]
     synthesis:CeltFixedSynthesisScratch=CeltFixedSynthesisScratch {}
@@ -43,8 +84,23 @@ priv fn celt_fixed_decoder_new(mode:CeltMode,chans:u64) -> CeltFixedDecoder {
     CeltFixedDecoder {chans,coded:chans,no_inversion:chans==1,end:mode.effective,mem:Vec.filled(chans*(celt_mode_history(mode)+mode.overlap),0i32)}
 }
 
+priv fn celt_fixed_decoder_lazy(mode:CeltMode,chans:u64)->CeltFixedDecoder {
+    CeltFixedDecoder {chans,coded:chans,no_inversion:chans==1,end:mode.effective,mem:Vec.new<i32>()}
+}
+
+priv fn celt_fixed_decoder_prepare(mut s:CeltFixedDecoder,mode:CeltMode) {
+    if s.mem.is_empty() {s.mem=Vec.filled(s.chans*(celt_mode_history(mode)+mode.overlap),0i32)}
+}
+
 priv fn celt_fixed_decoder_reset(mut s:CeltFixedDecoder,mode:CeltMode) {
-    let c=celt_fixed_decoder_new(mode,s.chans)
+    let c=celt_fixed_decoder_lazy(mode,s.chans)
+    let history=move s.mem
+    let size=s.chans*(celt_mode_history(mode)+mode.overlap)
+    if !history.is_empty() {
+        if history.len()!=size {history=Vec.filled(size,0i32)}
+        else {history.items.fill(0)}
+    }
+    c.mem=history
     c.signalling=s.signalling
     c.coded=s.coded
     c.start=s.start
@@ -205,6 +261,7 @@ priv fn celt_fixed_decode_output_ext(
     let stride=mode.bands.len()-1
     if lm>mode.max_lm || bytes>1275 || chans==0 || chans>2 || start>=end || end>stride { return false }
     if pcm.len()<n/s.downsample*s.chans&&res.len()<n/s.downsample*s.chans {return false}
+    celt_fixed_decoder_prepare(mut s,mode)
     if bytes<=1 {
         if s.plc>=40 || start!=0 || s.skip_plc {
             if !celt_fixed_noise_plc(mut s,mode,m,mut k,n,lm,start,end) { return false }

@@ -518,3 +518,30 @@ test "pcm24 writer preserves channel order and tails" {
         }
     }
 }
+
+test "silk decoder history is allocated only when used" {
+    let a=match OpusEncoder.new(48000,1,.LowDelay) {.Some(v)=>v,_=>{assert false;return}}
+    let b=match OpusEncoder.new(48000,1,.Voip) {.Some(v)=>v,_=>{assert false;return}}
+    a.configure(OpusConfig {bitrate:64000})
+    b.configure(OpusConfig {bitrate:16000,signal:.Voice,bandwidth:.Wide})
+    let k=OpusEncScratch.new()
+    let x=OpusDecoder.new(1)
+    let y=match OpusFixedDecoder.new_res24(48000,1) {.Some(v)=>v,_=>{assert false;return}}
+    let s=OpusScratch.new()
+    let t=OpusFixedScratch.new()
+    let pcm=[0i16;960]
+    let out=[0i16;960]
+    let p=[0u8;1276]
+    assert x.silk.ch.is_empty()&&y.state.silk.ch.is_empty()
+    let n=match a.encode(mut k,pcm,mut p) {.Some(v)=>v,_=>{assert false;return}}
+    assert x.decode(mut s,p[..n],mut out)==.Some(960)
+    assert y.decode(mut t,p[..n],mut out)==.Some(960)
+    assert x.silk.ch.is_empty()&&y.state.silk.ch.is_empty()
+    let n=match b.encode(mut k,pcm,mut p) {.Some(v)=>v,_=>{assert false;return}}
+    assert x.decode(mut s,p[..n],mut out)==.Some(960)
+    assert y.decode(mut t,p[..n],mut out)==.Some(960)
+    assert x.silk.ch.len()==1&&y.state.silk.ch.len()==1
+    x.reset()
+    y.reset()
+    assert x.silk.ch.is_empty()&&y.state.silk.ch.is_empty()
+}

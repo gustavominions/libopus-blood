@@ -295,8 +295,8 @@ test "parallel stream commit stops at first decoder error" {
     let d=match OpusMultiDecoder.new(4,4,0,[0u8,1,2,3]) {.Some(v)=>v,_=>{assert false;return}}
     multi_pcm_prepare(mut d,120)
     let groups=Vec.with_capacity<ParallelDecodeGroup>(2)
-    let first=ParallelDecodeGroup {start:0,end:2,pcm:Vec.filled(240,0.25f32),successful:1,failed:true}
-    let second=ParallelDecodeGroup {start:2,end:4,pcm:Vec.filled(240,0.75f32),successful:2}
+    let first=ParallelDecodeGroup {start:0,end:2,done:2,pcm:Vec.filled(240,0.25f32),successful:1,failed:true}
+    let second=ParallelDecodeGroup {start:2,end:4,done:2,pcm:Vec.filled(240,0.75f32),successful:2}
     for i in 0..4u64 {
         let dec=d.decoders[i].clone()
         dec.last_duration=120*(i+1)
@@ -356,7 +356,7 @@ test "parallel multistream decoding preserves output and recovery state" {
                 for i in 0..n*ch {assert f[i].to_bits()==g[i].to_bits()}
                 if std.tasks.Tasks.width()>1 {
                     assert !b.parallel.is_empty()
-                    for group in b.parallel {assert group.decoders.is_empty()&&group.pcm.len()>0}
+                    for group in b.parallel {assert group.decoders.len()>=group.done&&group.done==group.end-group.start&&group.pcm.len()>0}
                 }
             }
         }
@@ -367,8 +367,8 @@ test "fixed parallel stream commit stops at first decoder error" {
     let d=match OpusFixedMultiDecoder.new(4,4,0,[0u8,1,2,3]) {.Some(v)=>v,_=>{assert false;return}}
     fixed_multi_pcm_prepare(mut d,120)
     let groups=Vec.with_capacity<FixedParallelDecodeGroup>(2)
-    let first=FixedParallelDecodeGroup {start:0,end:2,pcm:Vec.filled(240,25i32),successful:1,failed:true}
-    let second=FixedParallelDecodeGroup {start:2,end:4,pcm:Vec.filled(240,75i32),successful:2}
+    let first=FixedParallelDecodeGroup {start:0,end:2,done:2,pcm:Vec.filled(240,25i32),successful:1,failed:true}
+    let second=FixedParallelDecodeGroup {start:2,end:4,done:2,pcm:Vec.filled(240,75i32),successful:2}
     for i in 0..4u64 {
         let dec=FixedDecodeTransaction {state:d.decoders[i].state.clone()}
         dec.state.last_duration=120*(i+1)
@@ -437,7 +437,7 @@ test "fixed parallel multistream decoding preserves output and recovery state" {
                 for i in 0..n*ch {assert f[i].to_bits()==g[i].to_bits()}
                 if std.tasks.Tasks.width()>1 {
                     assert !b.parallel.is_empty()
-                    for group in b.parallel {assert group.decoders.is_empty()&&group.pcm.len()>0}
+                    for group in b.parallel {assert group.decoders.len()>=group.done&&group.done==group.end-group.start&&group.pcm.len()>0}
                 }
             }
         }
@@ -490,8 +490,10 @@ test "fixed multistream templates retain independent state" {
             assert e.encoders[i].mdct.fft[3].n==d.decoders[i].mdct.fft[3].n
         }
         assert d.decoders[1].set_gain(128)
+        assert d.decoders[0].state.celt.mem.is_empty()&&d.decoders[1].state.celt.mem.is_empty()
+        celt_fixed_decoder_prepare(mut d.decoders[1].state.celt,d.decoders[1].mode)
         d.decoders[1].state.celt.mem[0]=1024
-        assert d.decoders[0].gain()==0&&d.decoders[0].state.celt.mem[0]==0
+        assert d.decoders[0].gain()==0&&d.decoders[0].state.celt.mem.is_empty()
         e.encoders[3].state.config.bitrate=12345
         e.encoders[3].state.s.delay[0]=1024
         assert e.encoders[2].state.config.bitrate!=12345&&e.encoders[2].state.s.delay[0]==0
@@ -650,4 +652,68 @@ test "parallel 96k encoders retain their mode" {
             }
         }
     }
+}
+
+test "parallel decoder snapshots keep changing stream state" {
+    let ch=36u64
+    for rate in [48000u64,96000] {
+        let n=rate/50
+        let pcm=Vec.filled(ch*n,0i32)
+        let f=Vec.filled(ch*n,0i32)
+        let g=Vec.filled(ch*n,0i32)
+        let a=match OpusMultiEncoder.new_surround(rate,ch,255,.Voip) {.Some(v)=>v,_=>{assert false;return}}
+        let b=match OpusMultiDecoder.new_surround(rate,ch,255) {.Some(v)=>v,_=>{assert false;return}}
+        let c=match OpusMultiDecoder.new_surround(rate,ch,255) {.Some(v)=>v,_=>{assert false;return}}
+        let d=match OpusFixedMultiEncoder.new_surround_res24(rate,ch,255,.Voip) {.Some(v)=>v,_=>{assert false;return}}
+        let e=match OpusFixedMultiDecoder.new_surround_res24(rate,ch,255) {.Some(v)=>v,_=>{assert false;return}}
+        let h=match OpusFixedMultiDecoder.new_surround_res24(rate,ch,255) {.Some(v)=>v,_=>{assert false;return}}
+        let seed:u32=0x321bcadf
+        provide {std.tasks.PoolTasks} {
+            for phase in 0..4u64 {
+                let cfg=if phase%2==0 {OpusConfig {bitrate:(ch*16000).to_i32(),complexity:6,signal:.Voice,bandwidth:.Wide,vbr:true}} else {OpusConfig {bitrate:(ch*128000).to_i32(),complexity:6,signal:.Music,bandwidth:.Full,vbr:false}}
+                assert a.configure_checked(cfg)&&d.configure_checked(cfg)
+                a.set_qext(phase==3)
+                assert d.set_qext(phase==3)
+                let gain=phase.to_i32()*73
+                assert b.set_gain(gain)&&c.set_gain(gain)&&e.set_gain(gain)&&h.set_gain(gain)
+                if phase==2 {b.reset();c.reset();e.reset();h.reset()}
+                for _ in 0..3u64 {
+                    for i in 0..pcm.len() {seed=celt_rand(seed);pcm[i]=seed.to_i32()>>12}
+                    let p=match a.encode24(pcm) {.Some(v)=>v,_=>{assert false;return}}
+                    let q=match d.encode24(pcm) {.Some(v)=>v,_=>{assert false;return}}
+                    assert b.decode24(p,mut f)==.Some(n)&&c.decode24_parallel(p,mut g)==.Some(n)
+                    assert b.final_range()==c.final_range()
+                    for i in 0..f.len() {assert f[i]==g[i]}
+                    assert e.decode24(q,mut f)==.Some(n)&&h.decode24_parallel(q,mut g)==.Some(n)
+                    assert e.final_range()==h.final_range()
+                    for i in 0..f.len() {assert f[i]==g[i]}
+                }
+            }
+        }
+    }
+}
+
+test "stream callbacks invalidate dormant snapshot slots" {
+    let e=match OpusMultiEncoder.new_surround(48000,4,255,.LowDelay) {.Some(v)=>v,_=>{assert false;return}}
+    let d=match OpusMultiDecoder.new_surround(48000,4,255) {.Some(v)=>v,_=>{assert false;return}}
+    let f=match OpusFixedMultiDecoder.new_surround(48000,4,255) {.Some(v)=>v,_=>{assert false;return}}
+    let a=ParallelEncodeGroup {start:0,end:1}
+    let b=ParallelDecodeGroup {start:0,end:1}
+    let c=FixedParallelDecodeGroup {start:0,end:1}
+    for i in 0..4u64 {
+        a.encoders.push(e.encoders[i].clone())
+        b.decoders.push(d.decoders[i].clone())
+        c.decoders.push(FixedDecodeTransaction {state:f.decoders[i].state.clone()})
+        a.valid[i]=true
+        b.valid[i]=true
+        c.valid[i]=true
+    }
+    e.parallel.push(a)
+    d.parallel.push(b)
+    f.parallel.push(c)
+    assert e.with_stream(3,{(mut s:OpusEncoder)->u32=>s.final_range()}).is_some()
+    assert d.with_stream(3,{(mut s:OpusDecoder)->u32=>s.final_range()}).is_some()
+    assert f.with_stream(3,{(mut s:OpusFixedDecoder)->u32=>s.final_range()}).is_some()
+    assert !e.parallel[0].valid[3]&&!d.parallel[0].valid[3]&&!f.parallel[0].valid[3]
+    assert e.parallel[0].valid[0]&&d.parallel[0].valid[0]&&f.parallel[0].valid[0]
 }

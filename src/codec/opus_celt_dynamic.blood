@@ -28,6 +28,37 @@ priv struct CeltDynamicDecoder {
     floor: [f32;50] = [0.0;50]
 }
 
+priv fn celt_dynamic_copy_plain(mut dst:CeltDynamicDecoder,src:CeltDynamicDecoder) {
+    dst.chans=src.chans
+    dst.no_inversion=src.no_inversion
+    dst.signalling=src.signalling
+    dst.coded=src.coded
+    dst.start=src.start
+    dst.end=src.end
+    dst.error=src.error
+    dst.rng=src.rng
+    dst.lost=src.lost
+    dst.plc_noise=src.plc_noise
+    dst.plc_pitch=src.plc_pitch
+    dst.plc_decay=src.plc_decay.clone()
+    dst.fold=src.fold
+    dst.lpc=src.lpc.clone()
+    dst.comb=src.comb.clone()
+    dst.comb_old=src.comb_old.clone()
+    dst.preemph=src.preemph.clone()
+    dst.energy=src.energy.clone()
+    dst.qext_energy=src.qext_energy.clone()
+    dst.log1=src.log1.clone()
+    dst.log2=src.log2.clone()
+    dst.floor=src.floor.clone()
+}
+
+priv fn celt_dynamic_snapshot(mut dst:CeltDynamicDecoder,src:CeltDynamicDecoder) {
+    celt_dynamic_copy_plain(mut dst,src)
+    if dst.mem.len()!=src.mem.len() {dst.mem=src.mem.clone()}
+    else {opus_copy(mut dst.mem[..],src.mem[..])}
+}
+
 priv struct CeltDynamicScratch {
     w: [f32;8608] = [0.0;8608]
     pitch: [f32;1024] = [0.0;1024]
@@ -38,6 +69,10 @@ priv struct CeltDynamicScratch {
 
 priv fn celt_dynamic_decoder_new(mode: CeltMode,chans: u64) -> CeltDynamicDecoder {
     CeltDynamicDecoder { chans, no_inversion:chans==1, coded:chans, end:mode.effective, mem:Vec.filled(chans*(celt_mode_history(mode)+mode.overlap),0.0f32) }
+}
+
+priv fn celt_dynamic_decoder_lazy(mode:CeltMode,chans:u64)->CeltDynamicDecoder {
+    CeltDynamicDecoder {chans,no_inversion:chans==1,coded:chans,end:mode.effective,mem:Vec.new<f32>()}
 }
 
 priv fn celt_dynamic_reset(mut s: CeltDynamicDecoder) {
@@ -194,6 +229,7 @@ priv fn celt_dynamic_decode_ext(mut s:CeltDynamicDecoder,mode:CeltMode,mut k:Cel
     let stride=mode.bands.len()-1
     if lm>mode.max_lm || bytes>1275 || chans==0 || chans>2 || start>=end || end>stride { return false }
     if out0.len()<n || (s.chans==2 && out1.len()<n) { return false }
+    if s.mem.is_empty() {s.mem=Vec.filled(s.chans*(celt_mode_history(mode)+mode.overlap),0.0f32)}
     if bytes<=1 {
         if !celt_dynamic_conceal(mut s,mode,mut k,n,lm,start,end) { return false }
         celt_dynamic_output(mut s,mode,mut out0,mut out1,n)

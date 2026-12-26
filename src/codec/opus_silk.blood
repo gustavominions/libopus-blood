@@ -31,7 +31,55 @@ struct SilkDecoder {
     side: [i16; 2] = [0; 2]
 }
 
+priv fn silk_decoder_copy_plain(mut dst:SilkDecoder,src:SilkDecoder) {
+    dst.api_channels=src.api_channels
+    dst.api_khz=src.api_khz
+    dst.complexity=src.complexity
+    dst.bwe_enabled=src.bwe_enabled
+    dst.bwe_silk=src.bwe_silk
+    dst.bwe_prev=src.bwe_prev
+    dst.channels=src.channels
+    dst.prev_mid_only=src.prev_mid_only
+    dst.pred_prev_q13=src.pred_prev_q13.clone()
+    dst.mid=src.mid.clone()
+    dst.side=src.side.clone()
+}
+
+// immutable model weights are already cached for this stream slot.
+priv fn silk_decoder_snapshot(mut dst:SilkDecoder,src:SilkDecoder) {
+    silk_decoder_copy_plain(mut dst,src)
+    if dst.ch.len()>src.ch.len() {dst.ch.truncate(src.ch.len())}
+    for i in 0..src.ch.len() {
+        if i<dst.ch.len() {silk_channel_snapshot(mut dst.ch[i],src.ch[i])}
+        else {dst.ch.push(src.ch[i].clone())}
+    }
+}
+
+priv fn silk_decoder_commit(mut dst:SilkDecoder,mut tx:SilkDecoder) {
+    silk_decoder_copy_plain(mut dst,tx)
+    let ch=std.mem.take(mut tx.ch)
+    tx.ch=std.mem.replace(mut dst.ch,move ch)
+    let lace=std.mem.take(mut tx.lace)
+    tx.lace=std.mem.replace(mut dst.lace,move lace)
+    let nolace=std.mem.take(mut tx.nolace)
+    tx.nolace=std.mem.replace(mut dst.nolace,move nolace)
+    let bwe=std.mem.take(mut tx.bwe)
+    tx.bwe=std.mem.replace(mut dst.bwe,move bwe)
+}
+
 pub fn SilkDecoder.new(api_channels: u64, api_khz: u64) -> SilkDecoder { SilkDecoder { ch: [SilkChannel {}], api_channels, api_khz } }
+
+priv fn silk_decoder_lazy(api_channels:u64,api_khz:u64)->SilkDecoder {
+    SilkDecoder {ch:Vec.new<SilkChannel>(),api_channels,api_khz}
+}
+
+priv fn silk_decoder_prepare(mut s:SilkDecoder) {
+    if s.ch.is_empty() {
+        if s.ch.cap()==0 {s.ch=Vec.with_capacity<SilkChannel>(1)}
+        s.ch.push(SilkChannel {})
+    }
+}
+
 
 /// Like `silk_InitDecoder`: channels start from scratch, but the previous packet's channel count is kept.
 pub fn SilkDecoder.reset(mut s: SilkDecoder) {
@@ -72,6 +120,7 @@ pub fn SilkDecoder.frame(
     fs_khz: i32,
     packet_ms: u64,
 ) -> u64 {
+    silk_decoder_prepare(mut s)
     let lost = source == .Lost
     let fec = source == .FecFirst || source == .FecNext
     if source != .Next && source != .FecNext { for n in 0..s.ch.len() { if n < channels { s.ch[n].frames_decoded = 0 } } }

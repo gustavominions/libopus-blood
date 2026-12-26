@@ -90,6 +90,67 @@ struct SilkChannel {
     rs: SencResampler = SencResampler {}
 }
 
+priv fn silk_channel_snapshot(mut dst:SilkChannel,src:SilkChannel) {
+    if src.osce.is_empty()&&src.bwe.is_empty() {
+        dst=src.clone()
+        return
+    }
+    dst.fs_khz=src.fs_khz
+    dst.order=src.order
+    dst.subframes=src.subframes
+    dst.subfr_len=src.subfr_len
+    dst.frame_len=src.frame_len
+    dst.ltp_mem=src.ltp_mem
+    dst.frames_decoded=src.frames_decoded
+    dst.frames_per_packet=src.frames_per_packet
+    dst.vad=src.vad.clone()
+    dst.lbrr=src.lbrr.clone()
+    dst.first_after_reset=src.first_after_reset
+    dst.prev_gain_q16=src.prev_gain_q16
+    dst.exc_q14=src.exc_q14.clone()
+    dst.lpc_q14=src.lpc_q14.clone()
+    dst.out=src.out.clone()
+    dst.lag_prev=src.lag_prev
+    dst.last_gain=src.last_gain
+    dst.prev_nlsf=src.prev_nlsf.clone()
+    dst.ec_prev_signal=src.ec_prev_signal
+    dst.ec_prev_lag=src.ec_prev_lag
+    dst.prev_signal=src.prev_signal
+    dst.lost=src.lost
+    dst.ix=src.ix.clone()
+    dst.plc_fs_khz=src.plc_fs_khz
+    dst.plc_pitch_q8=src.plc_pitch_q8
+    dst.plc_ltp_q14=src.plc_ltp_q14.clone()
+    dst.plc_lpc_q12=src.plc_lpc_q12.clone()
+    dst.plc_last_lost=src.plc_last_lost
+    dst.plc_seed=src.plc_seed
+    dst.plc_rand_scale_q14=src.plc_rand_scale_q14
+    dst.plc_energy=src.plc_energy
+    dst.plc_energy_shift=src.plc_energy_shift
+    dst.plc_ltp_scale_q14=src.plc_ltp_scale_q14
+    dst.plc_gain_q16=src.plc_gain_q16.clone()
+    dst.plc_subframes=src.plc_subframes
+    dst.plc_subfr_len=src.plc_subfr_len
+    dst.cng_fs_khz=src.cng_fs_khz
+    dst.cng_exc_q14=src.cng_exc_q14.clone()
+    dst.cng_nlsf=src.cng_nlsf.clone()
+    dst.cng_synth=src.cng_synth.clone()
+    dst.cng_gain_q16=src.cng_gain_q16
+    dst.cng_seed=src.cng_seed
+    dst.rs=src.rs.clone()
+    if src.osce.is_empty() {dst.osce.clear()}
+    else if dst.osce.is_empty() {
+        if dst.osce.cap()==0 {dst.osce=Vec.with_capacity<OsceDecodeState>(1)}
+        dst.osce.push(src.osce[0].clone())
+    } else {osce_snapshot(mut dst.osce[0],src.osce[0])}
+    if src.bwe.is_empty() {dst.bwe.clear()}
+    else if dst.bwe.is_empty() {
+        if dst.bwe.cap()==0 {dst.bwe=Vec.with_capacity<BweState>(1)}
+        dst.bwe.push(src.bwe[0].clone())
+    } else {dst.bwe[0]=src.bwe[0].clone()}
+}
+
+
 /// Sets the channel up for the sample rate and subframe count of a new packet.
 @overflow(wrap)
 pub fn SilkChannel.set_rate(mut c: SilkChannel, fs_khz: i32, subframes: u64, api_khz: u64) {

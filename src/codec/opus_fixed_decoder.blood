@@ -32,6 +32,39 @@ priv struct OpusFixedDecoderState {
     res24:bool=false
 }
 
+priv fn fixed_dec_copy_plain(mut dst:OpusFixedDecoderState,src:OpusFixedDecoderState) {
+    dst.channels=src.channels
+    dst.rate=src.rate
+    dst.downsample=src.downsample
+    dst.scale=src.scale
+    dst.decode_gain=src.decode_gain
+    dst.complexity=src.complexity
+    dst.ignore_extensions=src.ignore_extensions
+    dst.silk_pitch=src.silk_pitch
+    dst.last_duration=src.last_duration
+    dst.bandwidth=src.bandwidth
+    dst.frame_size=src.frame_size
+    dst.packet_mode=src.packet_mode
+    dst.prev_mode=src.prev_mode
+    dst.prev_redundancy=src.prev_redundancy
+    dst.stream_channels=src.stream_channels
+    dst.end_band=src.end_band
+    dst.range=src.range
+    dst.res24=src.res24
+}
+
+priv fn fixed_dec_snapshot(mut dst:OpusFixedDecoderState,src:OpusFixedDecoderState) {
+    fixed_dec_copy_plain(mut dst,src)
+    silk_decoder_snapshot(mut dst.silk,src.silk)
+    celt_fixed_decoder_snapshot(mut dst.celt,src.celt)
+}
+
+priv fn fixed_dec_commit(mut dst:OpusFixedDecoderState,mut tx:OpusFixedDecoderState) {
+    fixed_dec_copy_plain(mut dst,tx)
+    silk_decoder_commit(mut dst.silk,mut tx.silk)
+    celt_fixed_decoder_commit(mut dst.celt,mut tx.celt)
+}
+
 // The transform plan is immutable; a qext packet can upgrade it.
 priv struct FixedDecodeTransaction {
     state:OpusFixedDecoderState
@@ -64,10 +97,10 @@ pub fn OpusFixedDecoder.new_rate(rate:u64,channels:u64) -> Option<OpusFixedDecod
     let scale=if rate==96000 {2u64} else {1u64}
     let mode=if scale==2 {celt_mode_new_qext(96000,1920)?} else {celt_mode_new(48000,960)?}
     let mdct=celt_fixed_mdct_new_mode(mode,scale==2)?
-    let celt=celt_fixed_decoder_new(mode,channels)
+    let celt=celt_fixed_decoder_lazy(mode,channels)
     celt.downsample=48000*scale/rate
     celt.signalling=false
-    .Some(OpusFixedDecoder {mode,mdct,state:OpusFixedDecoderState {channels,rate,downsample:48000*scale/rate,scale,celt,silk:SilkDecoder.new(channels,rate/1000),stream_channels:channels}})
+    .Some(OpusFixedDecoder {mode,mdct,state:OpusFixedDecoderState {channels,rate,downsample:48000*scale/rate,scale,celt,silk:silk_decoder_lazy(channels,rate/1000),stream_channels:channels}})
 }
 
 pub fn OpusFixedDecoder.new_res24(rate:u64,channels:u64) -> Option<OpusFixedDecoder> {
@@ -88,7 +121,7 @@ pub fn OpusFixedDecoder.new(channels:u64) -> Option<OpusFixedDecoder> {OpusFixed
 pub fn OpusFixedScratch.new() -> OpusFixedScratch {OpusFixedScratch {}}
 pub fn OpusFixedDecoder.reset(mut d:OpusFixedDecoder) {
     celt_fixed_decoder_reset(mut d.state.celt,d.mode)
-    d.state.silk=SilkDecoder.new(d.state.channels,d.state.rate/1000)
+    d.state.silk=silk_decoder_lazy(d.state.channels,d.state.rate/1000)
     d.state.last_duration=0
     d.state.bandwidth=.Auto
     d.state.frame_size=120
@@ -414,6 +447,7 @@ priv fn opus_fixed_conceal_step(mut d:OpusFixedDecoderState,plan:CeltMode,base:C
         if d.prev_mode==.Celt {d.silk.reset()}
         let r=OpusRange.new([])
         let ms:u64=if n>480 {20} else {10}
+        silk_decoder_prepare(mut d.silk)
         let chans=d.silk.channels
         let fs=d.silk.ch[0].fs_khz
         opus_fixed_silk_prepare(mut w,d.rate/50)

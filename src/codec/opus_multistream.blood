@@ -479,6 +479,7 @@ priv fn multi_encode_parallel(mut e:OpusMultiEncoder,pcm16:[i16],pcmf:[f32],pcm2
 
 priv struct ParallelEncodeGroup {
     done:u64=0
+    valid:[bool;256]=[false;256]
     start:u64
     end:u64
     encoders:Vec<OpusEncoder>=Vec.new<OpusEncoder>()
@@ -604,7 +605,11 @@ priv fn multi_encode_streams_prefix(mut e:OpusMultiEncoder,pcm16:[i16],pcmf:[f32
     let groups=std.mem.take(mut e.parallel)
     if groups.cap()<count {groups=Vec.with_capacity<ParallelEncodeGroup>(count)}
     while groups.len()<count {groups.push(ParallelEncodeGroup {start:0,end:0})}
-    for g in 0..count {groups[g].start=g*chunk;groups[g].end=std.num.min((g+1)*chunk,prefix)}
+    for g in 0..count {
+        if groups[g].start!=g*chunk {groups[g].valid.fill(false)}
+        groups[g].start=g*chunk
+        groups[g].end=std.num.min((g+1)*chunk,prefix)
+    }
     let encoders:[OpusEncoder]=e.encoders[..]
     let mixed=if projected {e.mixed[..samples*e.channels]} else {e.mixed[..0]}
     let sources=e.sources[..]
@@ -630,8 +635,11 @@ priv fn multi_encode_streams_prefix(mut e:OpusMultiEncoder,pcm16:[i16],pcmf:[f32
             let padded=[0u8;22956]
             for stream in start..end {
                 let slot=stream-start
-                if slot<items[g].encoders.len() {enc_snapshot(mut items[g].encoders[slot],encoders[stream])}
-                else {items[g].encoders.push(encoders[stream].clone())}
+                if slot<items[g].encoders.len() {
+                    if items[g].valid[slot] {enc_snapshot(mut items[g].encoders[slot],encoders[stream])}
+                    else {items[g].encoders[slot]=encoders[stream].clone()}
+                } else {items[g].encoders.push(encoders[stream].clone())}
+                items[g].valid[slot]=true
                 let last=stream+1==streams
                 let capacity=if capacities[stream]!=0 {capacities[stream]} else if last {cap} else {cap-2}
                 let coded=if stream<coupled {2u64} else {1u64}
@@ -950,18 +958,20 @@ priv fn opus_multi_run(mut d: OpusMultiDecoder, packet: [u8], capacity: u64, fec
 }
 
 priv struct ParallelDecodeGroup {
+    valid:[bool;256]=[false;256]
     start:u64
     end:u64
     decoders:Vec<OpusDecoder>=Vec.new<OpusDecoder>()
     pcm:Vec<f32>=Vec.new<f32>()
+    done:u64=0
     successful:u64=0
     failed:bool=false
-    scratch:OpusScratch=OpusScratch.new()
+    scratch:Vec<OpusScratch>=Vec.new<OpusScratch>()
 }
 
-priv fn parallel_group_store(mut group:ParallelDecodeGroup,ch:u64,samples:u64,coupled:bool) {
-    opus_copy(mut group.pcm[ch*samples..(ch+1)*samples],group.scratch.pcm0[..samples])
-    if coupled {opus_copy(mut group.pcm[(ch+1)*samples..(ch+2)*samples],group.scratch.pcm1[..samples])}
+priv fn parallel_group_store(mut group:ParallelDecodeGroup,scratch:OpusScratch,ch:u64,samples:u64,coupled:bool) {
+    opus_copy(mut group.pcm[ch*samples..(ch+1)*samples],scratch.pcm0[..samples])
+    if coupled {opus_copy(mut group.pcm[(ch+1)*samples..(ch+2)*samples],scratch.pcm1[..samples])}
 }
 
 @inline(always)
@@ -995,6 +1005,7 @@ priv fn opus_multi_run_parallel(mut d:OpusMultiDecoder,packet:[u8],capacity:u64,
     if groups.cap()<count {groups=Vec.with_capacity<ParallelDecodeGroup>(count)}
     while groups.len()<count {groups.push(ParallelDecodeGroup {start:0,end:0})}
     for g in 0..count {
+        if groups[g].start!=g*chunk {groups[g].valid.fill(false)}
         groups[g].start=g*chunk
         groups[g].end=std.num.min((g+1)*chunk,d.streams)
     }
@@ -1009,18 +1020,26 @@ priv fn opus_multi_run_parallel(mut d:OpusMultiDecoder,packet:[u8],capacity:u64,
             let count=multi_channel(end,coupled)-first
             items[g].successful=0
             items[g].failed=false
-            items[g].decoders.clear()
+            items[g].done=0
+            let scratch=std.mem.take(mut items[g].scratch)
+            if scratch.is_empty() {scratch=Vec.with_capacity<OpusScratch>(1);scratch.push(OpusScratch.new())}
             if items[g].decoders.cap()<end-start {items[g].decoders=Vec.with_capacity<OpusDecoder>(end-start)}
             if items[g].pcm.len()<count*samples {items[g].pcm=Vec.filled(count*samples,0f32)}
             for stream in start..end {
-                let dec=decoders[stream].clone()
-                let ok=opus_run_packet(mut dec,mut items[g].scratch,packet[offsets[stream]..offsets[stream+1]],parsed[stream],clip)
-                items[g].decoders.push(move dec)
+                let slot=stream-start
+                if slot<items[g].decoders.len() {
+                    if items[g].valid[slot] {dec_snapshot(mut items[g].decoders[slot],decoders[stream])}
+                    else {items[g].decoders[slot]=decoders[stream].clone()}
+                } else {items[g].decoders.push(decoders[stream].clone())}
+                items[g].valid[slot]=true
+                let ok=opus_run_packet(mut items[g].decoders[slot],mut scratch[0],packet[offsets[stream]..offsets[stream+1]],parsed[stream],clip)
+                items[g].done+=1
                 if !ok {items[g].failed=true;break}
                 let ch=multi_channel(stream,coupled)-first
-                parallel_group_store(mut items[g],ch,samples,stream<coupled)
+                parallel_group_store(mut items[g],scratch[0],ch,samples,stream<coupled)
                 items[g].successful=multi_channel(stream+1,coupled)-first
             }
+            items[g].scratch=scratch
         }
     })
     let good=multi_commit_groups(mut d,mut groups[..count],samples)
@@ -1038,15 +1057,14 @@ priv fn multi_commit_groups(mut d:OpusMultiDecoder,mut groups:[ParallelDecodeGro
             let start=groups[g].start
             let first=multi_channel(start,coupled)*samples
             let count=groups[g].successful*samples
-            let stream=start+groups[g].decoders.len()
+            let stream=start+groups[g].done
             while stream>start {
                 stream-=1
-                let dec=try {groups[g].decoders.pop()?} catch { _ => return false }
-                d.decoders[stream]=dec
+                dec_commit(mut d.decoders[stream],mut groups[g].decoders[stream-start])
             }
             opus_copy(mut d.pcm[first..first+count],groups[g].pcm[..count])
             good=!groups[g].failed
-        } else {groups[g].decoders.clear()}
+        }
     }
     good
 }
@@ -1222,11 +1240,21 @@ fn write_self_delimited_size(mut out: Vec<u8>, size: u64) {
 
 pub fn OpusMultiEncoder.with_stream<R>(mut e:OpusMultiEncoder,stream:u64,f:(mut OpusEncoder)->R) -> Option<R> {
     if stream>=e.streams {return .None}
+    for g in 0..e.parallel.len() {
+        if stream>=e.parallel[g].start&&stream<e.parallel[g].start+e.parallel[g].encoders.len() {
+            e.parallel[g].valid[stream-e.parallel[g].start]=false
+        }
+    }
     .Some(f(mut e.encoders[stream]))
 }
 
 pub fn OpusMultiDecoder.with_stream<R>(mut d:OpusMultiDecoder,stream:u64,f:(mut OpusDecoder)->R) -> Option<R> {
     if stream>=d.streams {return .None}
+    for g in 0..d.parallel.len() {
+        if stream>=d.parallel[g].start&&stream<d.parallel[g].start+d.parallel[g].decoders.len() {
+            d.parallel[g].valid[stream-d.parallel[g].start]=false
+        }
+    }
     .Some(f(mut d.decoders[stream]))
 }
 

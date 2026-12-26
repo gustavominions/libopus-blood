@@ -12,6 +12,24 @@ priv struct OsceDecodeState {
     enhanced:bool=false
 }
 
+priv fn osce_snapshot(mut dst:OsceDecodeState,src:OsceDecodeState) {
+    dst.method=src.method
+    dst.fade=src.fade
+    dst.features=src.features.clone()
+    dst.tail=src.tail
+    dst.enhanced=src.enhanced
+    if src.lace.is_empty() {dst.lace.clear()}
+    else if dst.lace.is_empty() {
+        if dst.lace.cap()==0 {dst.lace=Vec.with_capacity<LaceState>(1)}
+        dst.lace.push(src.lace[0].clone())
+    } else {dst.lace[0]=src.lace[0].clone()}
+    if src.nolace.is_empty() {dst.nolace.clear()}
+    else if dst.nolace.is_empty() {
+        if dst.nolace.cap()==0 {dst.nolace=Vec.with_capacity<NoLaceState>(1)}
+        dst.nolace.push(src.nolace[0].clone())
+    } else {dst.nolace[0]=src.nolace[0].clone()}
+}
+
 priv fn osce_reset(mut s:OsceDecodeState,method:u64) {
     let tail=s.tail
     let enhanced=s.enhanced

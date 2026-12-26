@@ -1,0 +1,75 @@
+namespace opus
+
+@overflow(wrap)
+priv fn decode_models()->Option<u64> needs {std.tasks.Tasks,std.sys.Fs} fails {std.sys.IoError} {
+    let w=NeuralWeights.new(std.sys.Fs.read("lace.bin")?)?
+    let v=NeuralWeights.new(std.sys.Fs.read("nolace.bin")?)?
+    let rows=36u64
+    let n=960u64
+    let e=OpusMultiEncoder.new_surround(48000,rows,255,.Voip)?
+    let a=OpusMultiDecoder.new_surround(48000,rows,255)?
+    let b=OpusMultiDecoder.new_surround(48000,rows,255)?
+    if !e.configure_checked(OpusConfig {bitrate:(rows*16000).to_i32(),complexity:9,signal:.Voice,bandwidth:.Wide,vbr:true}) {return .None}
+    let input=Vec.filled(rows*n,0i16)
+    let x=Vec.filled(rows*n,0i32)
+    let y=Vec.filled(rows*n,0i32)
+    let seed:u32=0x59210b
+    let h:u64=0
+    for phase in 0..3u64 {
+        let stream=if phase==2 {17u64} else {0u64}
+        let weights=if phase==1 {v} else {w}
+        if a.with_stream(stream,{(mut d:OpusDecoder)->bool=>d.load_osce_model(weights)})!=.Some(true)||
+            b.with_stream(stream,{(mut d:OpusDecoder)->bool=>d.load_osce_model(weights)})!=.Some(true) {return .None}
+        let complexity=if phase==1 {7} else {6}
+        if !a.set_complexity(complexity)||!b.set_complexity(complexity) {return .None}
+        for _ in 0..5u64 {
+            for j in 0..input.len() {seed=celt_rand(seed);input[j]=(seed>>16).to_i16()>>3}
+            let packet=e.encode(input)?
+            let got=a.decode24(packet,mut x)?
+            let other=b.decode24_parallel(packet,mut y)?
+            if got!=other||a.final_range()!=b.final_range() {return .None}
+            for j in 0..x.len() {if x[j]!=y[j] {return .None};h=h*31+x[j].to_u32().to_u64()}
+        }
+    }
+    .Some(h)
+}
+
+@overflow(wrap)
+priv fn encode_models()->Option<u64> needs {std.tasks.Tasks,std.sys.Fs} fails {std.sys.IoError} {
+    let w=NeuralWeights.new(std.sys.Fs.read("dred.bin")?)?
+    let rows=36u64
+    let a=OpusMultiEncoder.new_surround(48000,rows,255,.Voip)?
+    let b=OpusMultiEncoder.new_surround(48000,rows,255,.Voip)?
+    let pcm=Vec.filled(rows*960,0i16)
+    let seed:u32=0x59210b
+    let h:u64=0
+    for phase in 0..3u64 {
+        let cfg=OpusConfig {bitrate:(rows*64000).to_i32(),complexity:9,signal:.Voice,bandwidth:.Full,vbr:phase!=1,loss:20}
+        if !a.configure_checked(cfg)||!b.configure_checked(cfg) {return .None}
+        let stream=if phase==2 {17u64} else {0u64}
+        if a.with_stream(stream,{(mut e:OpusEncoder)->bool=>e.load_dred_model(w)&&e.set_dred_duration(100)})!=.Some(true)||
+            b.with_stream(stream,{(mut e:OpusEncoder)->bool=>e.load_dred_model(w)&&e.set_dred_duration(100)})!=.Some(true) {return .None}
+        for _ in 0..5u64 {
+            for j in 0..pcm.len() {seed=celt_rand(seed);pcm[j]=(seed>>16).to_i16()>>2}
+            let x=a.encode(pcm)?
+            let y=b.encode_parallel(pcm)?
+            if x!=y||a.final_range()!=b.final_range() {return .None}
+            for j in 0..x.len() {h=h*31+x[j].to_u64()}
+        }
+    }
+    .Some(h)
+}
+
+pub fn main()->u8 needs {std.sys.Stdio,std.sys.Fs} fails {std.sys.IoError} {
+    provide {std.tasks.PoolTasks} {
+        let a=decode_models()?
+        let b=encode_models()?
+        if a is .Some(x) {
+            if b is .Some(y) {
+                std.sys.Stdio.write_out(std.bytes.of_str("15 osce decoder and 15 dred encoder packets match $x $y\n"))?
+                return 0
+            }
+        }
+    }
+    1
+}

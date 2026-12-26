@@ -32,6 +32,52 @@ pub struct OpusDecoder {
     range: u32 = 0
 }
 
+priv fn dec_copy_plain(mut dst:OpusDecoder,src:OpusDecoder) {
+    dst.channels=src.channels
+    dst.rate=src.rate
+    dst.downsample=src.downsample
+    dst.scale=src.scale
+    dst.decode_gain=src.decode_gain
+    dst.gain_scale=src.gain_scale
+    dst.complexity=src.complexity
+    dst.ignore_extensions=src.ignore_extensions
+    dst.silk_pitch=src.silk_pitch
+    dst.last_duration=src.last_duration
+    dst.bandwidth=src.bandwidth
+    dst.frame_size=src.frame_size
+    dst.packet_mode=src.packet_mode
+    dst.prev_mode=src.prev_mode
+    dst.prev_redundancy=src.prev_redundancy
+    dst.stream_channels=src.stream_channels
+    dst.end_band=src.end_band
+    dst.clip=src.clip.clone()
+    dst.range=src.range
+}
+
+priv fn dec_snapshot(mut dst:OpusDecoder,src:OpusDecoder) {
+    dec_copy_plain(mut dst,src)
+    silk_decoder_snapshot(mut dst.silk,src.silk)
+    celt_decoder_snapshot(mut dst.celt,src.celt)
+    if dst.celt96.len()!=src.celt96.len() {dst.celt96=src.celt96.clone()}
+    else if !src.celt96.is_empty() {
+        let a=dst.celt96[0].mode
+        let b=src.celt96[0].mode
+        if a.rate!=b.rate||a.short!=b.short||a.max_lm!=b.max_lm||a.qext!=b.qext {
+            dst.celt96=src.celt96.clone()
+        } else {
+            celt_dynamic_snapshot(mut dst.celt96[0].core,src.celt96[0].core)
+        }
+    }
+}
+
+priv fn dec_commit(mut dst:OpusDecoder,mut tx:OpusDecoder) {
+    dec_copy_plain(mut dst,tx)
+    silk_decoder_commit(mut dst.silk,mut tx.silk)
+    celt_decoder_commit(mut dst.celt,mut tx.celt)
+    let celt96=std.mem.take(mut tx.celt96)
+    tx.celt96=std.mem.replace(mut dst.celt96,move celt96)
+}
+
 priv struct OpusCelt96 {
     mode:CeltMode
     core:CeltDynamicDecoder
@@ -73,20 +119,20 @@ pub fn OpusDecoder.new_rate(rate: u64, channels: u64) -> Option<OpusDecoder> {
 }
 
 priv fn opus_decoder_new(rate: u64, channels: u64) -> OpusDecoder {
-    let celt = CeltDecoder.new(channels)
+    let celt = celt_decoder_lazy(channels)
     let scale=if rate==96000 {2u64} else {1u64}
     let downsample=48000*scale/rate
     celt.downsample=downsample
     let celt96=Vec.new<OpusCelt96>()
     if rate==96000 {
         if celt_mode_new_qext(96000,1920) is .Some(mode) {
-            let core=celt_dynamic_decoder_new(mode,channels)
+            let core=celt_dynamic_decoder_lazy(mode,channels)
             celt.no_inversion=core.no_inversion
             celt96=Vec.with_capacity<OpusCelt96>(1)
             celt96.push(OpusCelt96 {mode,core})
         }
     }
-    OpusDecoder {channels,rate,downsample,scale,silk:SilkDecoder.new(channels,rate/1000),celt,celt96,stream_channels:channels}
+    OpusDecoder {channels,rate,downsample,scale,silk:silk_decoder_lazy(channels,rate/1000),celt,celt96,stream_channels:channels}
 }
 
 pub fn OpusDecoder.reset(mut d: OpusDecoder) {
@@ -548,6 +594,7 @@ priv fn opus_conceal(mut d: OpusDecoder, mut w: OpusWork, mut out0: [f32], mut o
 }
 
 priv fn opus_conceal_step(mut d: OpusDecoder, mut w: OpusWork, mode: OpusMode, mut out0: [f32], mut out1: [f32], n: u64) {
+    if mode!=.Celt {silk_decoder_prepare(mut d.silk)}
     let bwe=mode!=.Celt&&d.silk.bwe_enabled&&!d.silk.bwe.is_empty()&&d.complexity>=4&&d.rate==48000&&d.silk.ch[0].fs_khz==16
     if mode == .Silk||bwe {
         out0.fill(0.0)
@@ -735,6 +782,7 @@ priv fn opus_decoder_bandwidth(toc: u8) -> OpusBandwidth {
 }
 
 priv fn opus_silk_pitch(s: SilkDecoder) -> i32 {
+    if s.ch.is_empty() {return 0}
     let c = s.ch[0]
     if c.prev_signal == SILK_VOICED && c.fs_khz != 0 { c.lag_prev * (48 / c.fs_khz) } else { 0 }
 }

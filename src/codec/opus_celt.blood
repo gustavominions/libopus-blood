@@ -35,6 +35,52 @@ struct CeltDecoder {
     plc_duration:i32=0
 }
 
+priv fn celt_decoder_copy_plain(mut dst:CeltDecoder,src:CeltDecoder) {
+    dst.chans=src.chans
+    dst.downsample=src.downsample
+    dst.no_inversion=src.no_inversion
+    dst.rng=src.rng
+    dst.lost=src.lost
+    dst.plc_noise=src.plc_noise
+    dst.plc_pitch=src.plc_pitch
+    dst.plc_decay=src.plc_decay.clone()
+    dst.fold=src.fold
+    dst.same_tail=src.same_tail
+    dst.comb=src.comb.clone()
+    dst.comb_old=src.comb_old.clone()
+    dst.preemph=src.preemph.clone()
+    dst.lpc=src.lpc.clone()
+    dst.energy=src.energy.clone()
+    dst.qext_energy=src.qext_energy.clone()
+    dst.log1=src.log1.clone()
+    dst.log2=src.log2.clone()
+    dst.floor=src.floor.clone()
+    dst.neural_complexity=src.neural_complexity
+    dst.plc_duration=src.plc_duration
+}
+
+// immutable model weights are already cached for this stream slot.
+priv fn celt_decoder_snapshot(mut dst:CeltDecoder,src:CeltDecoder) {
+    celt_decoder_copy_plain(mut dst,src)
+    if dst.mem.len()!=src.mem.len() {dst.mem=src.mem.clone()}
+    else {opus_copy(mut dst.mem[..],src.mem[..])}
+    if src.neural.is_empty() {dst.neural.clear()}
+    else if dst.neural.is_empty() {
+        if dst.neural.cap()==0 {dst.neural=Vec.with_capacity<CeltNeuralPlc>(1)}
+        dst.neural.push(src.neural[0].clone())
+    } else {dst.neural[0]=src.neural[0].clone()}
+}
+
+priv fn celt_decoder_commit(mut dst:CeltDecoder,mut tx:CeltDecoder) {
+    celt_decoder_copy_plain(mut dst,tx)
+    let mem=std.mem.take(mut tx.mem)
+    tx.mem=std.mem.replace(mut dst.mem,move mem)
+    let neural=std.mem.take(mut tx.neural)
+    tx.neural=std.mem.replace(mut dst.neural,move neural)
+    let neural_model=std.mem.take(mut tx.neural_model)
+    tx.neural_model=std.mem.replace(mut dst.neural_model,move neural_model)
+}
+
 /// Large scratch arrays; their contents are not needed between calls.
 priv struct CeltScratch {
     w: [f32; 4512] = [0.0; 4512]
@@ -45,6 +91,11 @@ priv struct CeltScratch {
 }
 
 pub fn CeltDecoder.new(chans: u64) -> CeltDecoder { CeltDecoder { chans, no_inversion: chans == 1, mem: Vec.filled(chans * CELT_MEM, 0.0f32) } }
+
+priv fn celt_decoder_lazy(chans:u64)->CeltDecoder {
+    CeltDecoder {chans,no_inversion:chans==1,mem:Vec.new<f32>()}
+}
+
 
 pub fn CeltDecoder.reset(mut s: CeltDecoder) {
     s.mem.items.fill(0.0)
@@ -89,6 +140,7 @@ pub fn CeltDecoder.frame(
 @overflow(wrap)
 pub fn CeltDecoder.frame_ext(mut s:CeltDecoder,mut k:CeltScratch,mut r:OpusRange,bytes:u64,
     mut out0:[f32],mut out1:[f32],n:u64,chans:u64,start:u64,end:u64,payload:[u8]) -> bool {
+    if s.mem.is_empty() {s.mem=Vec.filled(s.chans*CELT_MEM,0.0f32)}
     let lm: u64 = match n { 120 => 0, 240 => 1, 480 => 2, _ => 3 }
     if bytes <= 1 {
         celt_conceal(mut s, mut k, n, lm, start, end)

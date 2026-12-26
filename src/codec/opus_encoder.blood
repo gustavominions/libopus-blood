@@ -125,6 +125,7 @@ priv fn enc_copy_plain(mut dst:OpusEncoder,src:OpusEncoder) {
     dst.celt.s=src.celt.s.clone()
 }
 
+// immutable model weights are already cached for this stream slot.
 priv fn enc_snapshot(mut dst:OpusEncoder,src:OpusEncoder) {
     enc_copy_plain(mut dst,src)
     if dst.celt.past.len()!=src.celt.past.len() {dst.celt.past=src.celt.past.clone()}
@@ -148,8 +149,11 @@ priv fn enc_snapshot(mut dst:OpusEncoder,src:OpusEncoder) {
             dst.celt96=src.celt96.clone()
         }
     }
-    dst.dred_model=src.dred_model.clone()
-    dst.dred_state=src.dred_state.clone()
+    if src.dred_state.is_empty() {dst.dred_state.clear()}
+    else if dst.dred_state.is_empty() {
+        if dst.dred_state.cap()==0 {dst.dred_state=Vec.with_capacity<DredStreamState>(1)}
+        dst.dred_state.push(src.dred_state[0].clone())
+    } else {dst.dred_state[0]=src.dred_state[0].clone()}
 }
 
 priv fn enc_commit(mut dst:OpusEncoder,mut tx:OpusEncoder) {
