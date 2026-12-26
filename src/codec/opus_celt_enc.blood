@@ -187,6 +187,15 @@ priv fn enc_prefilter_mode(mut s: CeltEncoder,mut x: [f32],mut pre: [f32],mut t:
         new.gain = 0.09375 * (q + 1).to_f32()
         code = q.to_u32() + 1
     }
+    if old.gain==0.0 && new.gain==0.0 {
+        for c in 0..s.chans {
+            let at=c*stride
+            opus_copy(mut x[at..at+overlap],s.s.overlap[c*overlap..c*overlap+overlap])
+            opus_copy(mut s.s.overlap[c*overlap..c*overlap+overlap],x[at+n..at+n+overlap])
+            opus_copy(mut s.past[c*history..(c+1)*history],pre[c*span+n..(c+1)*span])
+        }
+        return (new,code)
+    }
     let before=[0.0f32;2]
     let after=[0.0f32;2]
     for c in 0..s.chans {
@@ -228,17 +237,68 @@ priv fn enc_comb_mode(mut y: [f32],x: [f32],a0: CeltComb,b0: CeltComb,window: [f
     let a=CeltComb { period:a0.period,gain:-a0.gain,tapset:a0.tapset }
     let b=CeltComb { period:b0.period,gain:-b0.gain,tapset:b0.tapset }
     if a.gain==0.0 && b.gain==0.0 { opus_copy(mut y,x[history..history+y.len()]); return }
-    for i in 0..offset {
-        let p=history+i
-        y[i]=if cancel { x[p] } else { celt_comb_add(x,p,x[p],a,1.0,scale) }
+    let ta=scale*std.num.max(a.period,15)
+    let tb=scale*std.num.max(b.period,15)
+    let h0=std.simd.f32x8.splat(a.gain*CELT_COMB_GAINS[3*a.tapset])
+    let h1=std.simd.f32x8.splat(a.gain*CELT_COMB_GAINS[3*a.tapset+1])
+    let h2=std.simd.f32x8.splat(a.gain*CELT_COMB_GAINS[3*a.tapset+2])
+    let g0=std.simd.f32x8.splat(b.gain*CELT_COMB_GAINS[3*b.tapset])
+    let g1=std.simd.f32x8.splat(b.gain*CELT_COMB_GAINS[3*b.tapset+1])
+    let g2=std.simd.f32x8.splat(b.gain*CELT_COMB_GAINS[3*b.tapset+2])
+    let i=0u64
+    if cancel {
+        opus_copy(mut y[..offset],x[history..history+offset])
+        i=offset
+    } else {
+        while i+8<=offset {
+            let p=history+i
+            let v=enc_add_taps_scaled(x,p-ta,std.simd.f32x8.load_slice(x,p),h0,h1,h2,scale)
+            std.simd.f32x8.store_slice(v,mut y,i)
+            i+=8
+        }
+        while i<offset {
+            let p=history+i
+            y[i]=celt_comb_add(x,p,x[p],a,1.0,scale)
+            i+=1
+        }
     }
     let fade=if a.gain==b.gain && a.period==b.period && a.tapset==b.tapset { 0 } else { window.len() }
-    for i in 0..fade {
-        let p=history+offset+i
-        let w=window[i]*window[i]
-        y[offset+i]=celt_comb_add(x,p,celt_comb_add(x,p,x[p],a,1.0-w,scale),b,w,scale)
+    let one=std.simd.f32x8.splat(1.0)
+    while i+8<=offset+fade {
+        let p=history+i
+        let w=std.simd.f32x8.load_slice(window,i-offset)
+        let f=w*w
+        let v=enc_add_taps_scaled(x,p-ta,std.simd.f32x8.load_slice(x,p),(one-f)*h0,(one-f)*h1,(one-f)*h2,scale)
+        let v=enc_add_taps_scaled(x,p-tb,v,f*g0,f*g1,f*g2,scale)
+        std.simd.f32x8.store_slice(v,mut y,i)
+        i+=8
     }
-    for i in offset+fade..y.len() { let p=history+i; y[i]=celt_comb_add(x,p,x[p],b,1.0,scale) }
+    while i<offset+fade {
+        let p=history+i
+        let w=window[i-offset]*window[i-offset]
+        y[i]=celt_comb_add(x,p,celt_comb_add(x,p,x[p],a,1.0-w,scale),b,w,scale)
+        i+=1
+    }
+    while i+8<=y.len() {
+        let p=history+i
+        let v=enc_add_taps_scaled(x,p-tb,std.simd.f32x8.load_slice(x,p),g0,g1,g2,scale)
+        std.simd.f32x8.store_slice(v,mut y,i)
+        i+=8
+    }
+    while i<y.len() {
+        let p=history+i
+        y[i]=celt_comb_add(x,p,x[p],b,1.0,scale)
+        i+=1
+    }
+
+}
+
+@inline(always)
+@overflow(wrap)
+priv fn enc_add_taps_scaled(x:[f32],at:u64,base:simd<f32,8>,g0:simd<f32,8>,g1:simd<f32,8>,g2:simd<f32,8>,scale:u64) -> simd<f32,8> {
+    let near=std.simd.f32x8.load_slice(x,at-scale)+std.simd.f32x8.load_slice(x,at+scale)
+    let far=std.simd.f32x8.load_slice(x,at-2*scale)+std.simd.f32x8.load_slice(x,at+2*scale)
+    base+g0*std.simd.f32x8.load_slice(x,at)+g1*near+g2*far
 }
 
 /// The comb filter with the sign turned: `x` starts [[opus.ENC_PAST]] samples before `y`, the first 120 samples fade from `a` to `b`.

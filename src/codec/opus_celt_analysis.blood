@@ -118,22 +118,23 @@ priv fn enc_transient_mode(x: [f32],len: u64,stride: u64,chans: u64,allow_weak: 
     for c in 0..chans {
         let m0: f32 = 0.0
         let m1: f32 = 0.0
-        for i in 0..len {
-            let v = x[c * stride + i]
-            let y = m0 + v
-            let before = m0
-            m0 = m0 - v + 0.5 * m1
-            m1 = v - before
-            t[i] = y
-        }
-        for i in 0..12u64 { t[i] = 0.0 }
         let mean: f32 = 0.0
-        m0 = 0.0
+        let smooth: f32 = 0.0
         for i in 0..half {
-            let e = t[2 * i] * t[2 * i] + t[2 * i + 1] * t[2 * i + 1]
-            mean += e
-            m0 = e + (1.0 - decay) * m0
-            t[i] = decay * m0
+            let v0=x[c*stride+2*i]
+            let y0=m0+v0
+            let prev0=m0
+            m0=m0-v0+0.5*m1
+            m1=v0-prev0
+            let v1=x[c*stride+2*i+1]
+            let y1=m0+v1
+            let prev1=m0
+            m0=m0-v1+0.5*m1
+            m1=v1-prev1
+            let e=if i<6 {0.0} else {y0*y0+y1*y1}
+            mean+=e
+            smooth=e+(1.0-decay)*smooth
+            t[i]=decay*smooth
         }
         m0 = 0.0
         let top: f32 = 0.0
