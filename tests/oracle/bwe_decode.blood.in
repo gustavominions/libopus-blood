@@ -30,6 +30,7 @@ pub fn main() -> u8 needs {std.sys.Stdio,std.sys.Fs} fails {std.sys.IoError} {
             last=id
         }
         d.set_osce_bwe(enabled)
+        if count%48==16||count%48==36 {if !d.load_osce_model(w) {return 3}}
         if count%48==32 {d.reset()}
         if len==0 {
             if d.conceal(mut k,n,mut pcm)!=n {return 4}

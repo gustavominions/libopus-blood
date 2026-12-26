@@ -220,10 +220,15 @@ pub fn OpusDecoder.load_osce_model(mut d:OpusDecoder,w:NeuralWeights) -> bool {
     if NoLaceModel.new(w) is .Some(m) {nolace=Vec.with_capacity<NoLaceModel>(1);nolace.push(m)}
     if BweModel.new(w) is .Some(m) {bwe=Vec.with_capacity<BweModel>(1);bwe.push(m)}
     if lace.is_empty()&&nolace.is_empty()&&bwe.is_empty() {return false}
+    let changed=lace.is_empty()!=d.silk.lace.is_empty()||nolace.is_empty()!=d.silk.nolace.is_empty()
+    let bwe_changed=bwe.is_empty()!=d.silk.bwe.is_empty()
     d.silk.lace=lace
     d.silk.nolace=nolace
     d.silk.bwe=bwe
-    for c in mut d.silk.ch {c.osce=Vec.new<OsceDecodeState>();c.bwe=Vec.new<BweState>()}
+    for c in mut d.silk.ch {
+        if changed {c.osce=Vec.new<OsceDecodeState>()}
+        if bwe_changed {c.bwe=Vec.new<BweState>()}
+    }
     true
 }
 

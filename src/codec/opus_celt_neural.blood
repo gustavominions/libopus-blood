@@ -100,9 +100,10 @@ pub fn OpusDecoder.load_plc_model(mut d:OpusDecoder,w:NeuralWeights) -> bool {
         d.celt.neural_model.clear()
         if d.celt.neural_model.cap()==0 {d.celt.neural_model=Vec.with_capacity<LpcnetPlcModel>(1)}
         d.celt.neural_model.push(m)
-        d.celt.neural.clear()
-        if d.celt.neural.cap()==0 {d.celt.neural=Vec.with_capacity<CeltNeuralPlc>(1)}
-        d.celt.neural.push(CeltNeuralPlc {})
+        if d.celt.neural.is_empty() {
+            if d.celt.neural.cap()==0 {d.celt.neural=Vec.with_capacity<CeltNeuralPlc>(1)}
+            d.celt.neural.push(CeltNeuralPlc {})
+        }
         d.celt.neural_complexity=d.complexity
         return true
     }

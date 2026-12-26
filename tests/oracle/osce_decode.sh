@@ -31,3 +31,19 @@ cp "$test_dir/$kind.blood.in" "$tmp/blood/main.blood"
 cd "$tmp/blood"
 "$tmp/oracle" weights.bin > records.bin
 blood run --release opus.main
+if [ "${WASM:-0}" = 1 ]; then
+    weights=$(wc -c < weights.bin)
+    cat weights.bin records.bin > "$tmp/input.bin"
+    cap=$(($(wc -c < "$tmp/input.bin")+1))
+    sed -i "s/std.sys.Stdio,std.sys.Fs/std.sys.Stdio/;s@let w=match NeuralWeights.new(std.sys.Fs.read(\"weights.bin\")?)@let input=std.sys.Stdio.read_all_bytes($cap)?\\n    let w=match NeuralWeights.new(input.view_of()[..$weights])@;s@let records=std.sys.Fs.read(\"records.bin\")?@let records=input.view_of()[$weights..]@" main.blood
+    cat > "$tmp/run.mjs" <<'JS'
+import fs from "node:fs";
+import { WASI } from "node:wasi";
+const wasi = new WASI({version:"preview1",args:["opus"],returnOnExit:true});
+const module = await WebAssembly.compile(fs.readFileSync(process.argv[2]));
+const instance = await WebAssembly.instantiate(module,wasi.getImportObject());
+process.exitCode = wasi.start(instance);
+JS
+    blood build opus.main --release --target wasm32-wasip1 -o "$tmp/codec.wasm"
+    node --no-warnings "$tmp/run.mjs" "$tmp/codec.wasm" < "$tmp/input.bin"
+fi

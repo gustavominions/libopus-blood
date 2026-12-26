@@ -39,6 +39,7 @@ int main(int argc,char **argv)
             opus_encoder_ctl(e,OPUS_SET_FORCE_MODE(MODE_SILK_ONLY+mode));
             opus_encoder_ctl(e,OPUS_SET_BANDWIDTH(t>=44?OPUS_BANDWIDTH_NARROWBAND:mode?OPUS_BANDWIDTH_FULLBAND:OPUS_BANDWIDTH_WIDEBAND));
             opus_encoder_ctl(e,OPUS_SET_BITRATE(ch*(mode==2?128000:mode?48000:24000)));
+            if(t==16||t==36){if(opus_decoder_ctl(d,OPUS_SET_DNN_BLOB(weights,size)))return 7;}
             if(t==32)opus_decoder_ctl(d,OPUS_RESET_STATE);
             opus_int16 pcm[1920],out[1920];
             unsigned char packet[1276];
