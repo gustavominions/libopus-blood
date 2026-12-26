@@ -2269,3 +2269,35 @@ priv fn fixed_fine_correlation_test()->bool {
 test "fixed pitch fine correlation vectors match scalar" {
     assert fixed_fine_correlation_test()
 }
+
+@overflow(wrap)
+priv fn float_fine_correlation_test()->bool {
+    let x=[0f32;960]
+    let y=[0f32;2048]
+    let a=[0f32;1024]
+    let b=[0f32;1024]
+    let seed:u32=0x2bac751f
+    for n in [60u64,120,240,480,664,960] {
+        for m in [310u64,489,979] {
+            for case in 0..24u64 {
+                for j in 0..n {seed=celt_rand(seed);x[j]=seed.to_i16().to_f32()/32768.0}
+                for j in 0..n+m {seed=celt_rand(seed);y[j]=seed.to_i16().to_f32()/32768.0}
+                let p=if case%6==0 {0u64} else if case%6==1 {m/2-1} else {seed.to_u64()%(m/2)}
+                seed=celt_rand(seed)
+                let q=if case%6==2 {p} else if case%6==3 {std.num.min(m/2-1,p+1)} else {seed.to_u64()%(m/2)}
+                for i in 0..m {
+                    a[i]=0.0
+                    if (i.to_i32()-2*p.to_i32()).abs()>2&&(i.to_i32()-2*q.to_i32()).abs()>2 {continue}
+                    a[i]=std.f32.max(-1.0,plc_dot(x[..n],y[i..i+n]))
+                }
+                pitch_fine8(x[..n],y,m,p,q,mut b)
+                for i in 0..m {if a[i].to_bits()!=b[i].to_bits() {return false}}
+            }
+        }
+    }
+    true
+}
+
+test "float pitch fine correlation vectors match scalar" {
+    assert float_fine_correlation_test()
+}

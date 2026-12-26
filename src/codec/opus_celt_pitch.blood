@@ -72,6 +72,22 @@ priv fn pitch_best(xcorr: [f32], y: [f32], len: u64) -> (u64, u64) {
     (best, second)
 }
 
+@overflow(wrap)
+priv fn pitch_fine8(x:[f32],y:[f32],half:u64,a:u64,b:u64,mut t:[f32]) {
+    let first=2*std.num.min(a,b)
+    let second=2*std.num.max(a,b)
+    let end=std.num.min(half,first+3)
+    let lo=[if first<2 {0} else {first-2},std.num.max(end,if second<2 {0} else {second-2})]
+    let hi=[end,std.num.min(half,second+3)]
+    for i in 0..half {t[i]=0.0}
+    for j in 0..2u64 {
+        if lo[j]>=hi[j] {continue}
+        let base=std.num.min(lo[j],half-8)
+        let sums=std.simd.f32x8.to_array(plc_xcorr8(x,y,base))
+        for i in lo[j]..hi[j] {t[i]=std.f32.max(-1.0,sums[i-base])}
+    }
+}
+
 /// The offset in `y`, below `most`, that matches `len` samples of `x` best; both are at half the sample rate, the result and the limits are at the full one.
 /// Coarse search at a quarter of the rate, then a fine one around the two best lags. `t` is scratch space.
 @overflow(wrap)
@@ -94,11 +110,7 @@ priv fn pitch_search(x: [f32], y: [f32], len: u64, most: u64, mut t: [f32]) -> u
     }
     let (a, b) = pitch_best(t[c..c + lags], t[nx..c], nx)
     let half = most >> 1
-    for i in 0..half {
-        t[i] = 0.0
-        if (i > 2 * a + 2 || i + 2 < 2 * a) && (i > 2 * b + 2 || i + 2 < 2 * b) { continue }
-        t[i] = std.f32.max(-1.0, plc_dot(x[..len >> 1], y[i..i + (len >> 1)]))
-    }
+    pitch_fine8(x[..len>>1],y,half,a,b,mut t)
     let (best, _) = pitch_best(t[..half], y, len >> 1)
     let lag = 2 * best
     if best > 0 && best < half - 1 {
