@@ -90,11 +90,10 @@ pub fn OpusCustomEncoder.new_qext(rate:u64,frame_size:u64,channels:u64) -> Optio
     let m=celt_mode_new_qext(rate,frame_size)?
     if !(rate==48000&&(m.short==90||m.short==120)||celt_mode_qscale(m)==2) {return .None}
     let mode=OpusCustomMode {frame_size,channels,rate,short:m.short,max_lm:m.max_lm,overlap:m.overlap,bands:m.effective,standard:false}
-    let codec=CeltEncoder.new(channels)
+    let codec=celt_encoder_new_scaled(channels,celt_mode_qscale(m))
     codec.complexity=5
     codec.lsb=24
     codec.qext=true
-    codec.past=Vec.filled(channels*ENC_PAST*celt_mode_qscale(m),0.0f32)
     let dynamic=Vec.with_capacity<CustomDynamicEncoder>(1)
     dynamic.push(CustomDynamicEncoder {mode:m})
     .Some(OpusCustomEncoder {mode,codec,scratch:Vec.new<CeltEncScratch>(),dynamic,coded:channels,end:mode.bands})

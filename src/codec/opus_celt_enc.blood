@@ -72,7 +72,11 @@ pub struct CeltEncScratch {
     fft: CeltFft = CeltFft {}
 }
 
-pub fn CeltEncoder.new(chans: u64) -> CeltEncoder { CeltEncoder { chans, past: Vec.filled(chans * ENC_PAST, 0.0f32) } }
+priv fn celt_encoder_new_scaled(chans:u64,scale:u64)->CeltEncoder {
+    CeltEncoder {chans,past:Vec.filled(chans*ENC_PAST*scale,0.0f32)}
+}
+
+pub fn CeltEncoder.new(chans:u64)->CeltEncoder {celt_encoder_new_scaled(chans,1)}
 
 pub fn CeltEncScratch.new() -> CeltEncScratch { CeltEncScratch {} }
 

@@ -276,12 +276,11 @@ pub fn OpusEncoder.new(rate: u64, channels: u64, application: OpusApplication) -
         application
         rate
         channels
-        celt: CeltEncoder.new(channels)
+        celt: celt_encoder_new_scaled(channels,if rate==96000 {2} else {1})
         celt96
         s: OpusEncState { stream_channels: channels }
     }
     e.celt.upsample = if rate==96000 {1} else {48000/rate}
-    if rate==96000 {e.celt.past=Vec.filled(2*channels*ENC_PAST,0.0f32)}
     .Some(e)
 }
 
