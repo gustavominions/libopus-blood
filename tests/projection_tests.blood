@@ -602,3 +602,73 @@ test "parallel 96 khz projection recovery preserves state" {
         }
     }
 }
+
+test "parallel medium projection decode preserves packet and loss state" {
+    let rows=36u64
+    let e=match OpusProjectionEncoder.new_extended(48000,rows,.LowDelay) {.Some(v)=>v,_=>{assert false;return}}
+    let a=match OpusProjectionDecoder.new_extended(48000,rows) {.Some(v)=>v,_=>{assert false;return}}
+    let b=match OpusProjectionDecoder.new_extended(48000,rows) {.Some(v)=>v,_=>{assert false;return}}
+    let pcm=Vec.filled(rows*960,0i16)
+    let seed:u32=0x79a31f27
+    for i in 0..pcm.len() {seed=celt_rand(seed);pcm[i]=seed.to_i16()>>4}
+    let packet=match e.encode(pcm) {.Some(v)=>v,_=>{assert false;return}}
+    let x=Vec.filled(pcm.len(),0i16)
+    let y=Vec.filled(pcm.len(),0i16)
+    let r=Vec.filled(pcm.len(),0i32)
+    let s=Vec.filled(pcm.len(),0i32)
+    let f=Vec.filled(pcm.len(),0f32)
+    let g=Vec.filled(pcm.len(),0f32)
+    provide {std.tasks.PoolTasks} {
+        for loss in [false,true] {
+            let n=if loss {a.decode_fec([],960,mut x)} else {a.decode(packet,mut x)}
+            let m=if loss {b.decode_fec_parallel([],960,mut y)} else {b.decode_parallel(packet,mut y)}
+            assert n==.Some(960)&&n==m&&a.final_range()==b.final_range()
+            for i in 0..x.len() {assert x[i]==y[i]}
+            let n24=if loss {a.decode_fec24([],960,mut r)} else {a.decode24(packet,mut r)}
+            let m24=if loss {b.decode_fec24_parallel([],960,mut s)} else {b.decode24_parallel(packet,mut s)}
+            assert n24==.Some(960)&&n24==m24&&a.final_range()==b.final_range()
+            for i in 0..r.len() {assert r[i]==s[i]}
+            let nf=if loss {a.decode_fec_float([],960,mut f)} else {a.decode_float(packet,mut f)}
+            let mf=if loss {b.decode_fec_float_parallel([],960,mut g)} else {b.decode_float_parallel(packet,mut g)}
+            assert nf==.Some(960)&&nf==mf&&a.final_range()==b.final_range()
+            for i in 0..f.len() {assert f[i].to_bits()==g[i].to_bits()}
+        }
+        if std.tasks.Tasks.width()>1 {assert !b.decoder.parallel.is_empty()}
+        assert a.decode24([],mut r)==.None&&b.decode24_parallel([],mut s)==.None
+    }
+}
+
+test "fixed parallel medium projection decode preserves packet and loss state" {
+    let rows=36u64
+    let e=match OpusFixedProjectionEncoder.new_extended(48000,rows,.LowDelay) {.Some(v)=>v,_=>{assert false;return}}
+    let a=match OpusFixedProjectionDecoder.new_extended_res24(48000,rows) {.Some(v)=>v,_=>{assert false;return}}
+    let b=match OpusFixedProjectionDecoder.new_extended_res24(48000,rows) {.Some(v)=>v,_=>{assert false;return}}
+    let pcm=Vec.filled(rows*960,0i16)
+    let seed:u32=0x79a31f27
+    for i in 0..pcm.len() {seed=celt_rand(seed);pcm[i]=seed.to_i16()>>4}
+    let packet=match e.encode(pcm) {.Some(v)=>v,_=>{assert false;return}}
+    let x=Vec.filled(pcm.len(),0i16)
+    let y=Vec.filled(pcm.len(),0i16)
+    let r=Vec.filled(pcm.len(),0i32)
+    let s=Vec.filled(pcm.len(),0i32)
+    let f=Vec.filled(pcm.len(),0f32)
+    let g=Vec.filled(pcm.len(),0f32)
+    provide {std.tasks.PoolTasks} {
+        for loss in [false,true] {
+            let n=if loss {a.decode_fec([],960,mut x)} else {a.decode(packet,mut x)}
+            let m=if loss {b.decode_fec_parallel([],960,mut y)} else {b.decode_parallel(packet,mut y)}
+            assert n==.Some(960)&&n==m&&a.final_range()==b.final_range()
+            for i in 0..x.len() {assert x[i]==y[i]}
+            let n24=if loss {a.decode_fec24([],960,mut r)} else {a.decode24(packet,mut r)}
+            let m24=if loss {b.decode_fec24_parallel([],960,mut s)} else {b.decode24_parallel(packet,mut s)}
+            assert n24==.Some(960)&&n24==m24&&a.final_range()==b.final_range()
+            for i in 0..r.len() {assert r[i]==s[i]}
+            let nf=if loss {a.decode_fec_float([],960,mut f)} else {a.decode_float(packet,mut f)}
+            let mf=if loss {b.decode_fec_float_parallel([],960,mut g)} else {b.decode_float_parallel(packet,mut g)}
+            assert nf==.Some(960)&&nf==mf&&a.final_range()==b.final_range()
+            for i in 0..f.len() {assert f[i].to_bits()==g[i].to_bits()}
+        }
+        if std.tasks.Tasks.width()>1 {assert !b.decoder.parallel.is_empty()}
+        assert a.decode24([],mut r)==.None&&b.decode24_parallel([],mut s)==.None
+    }
+}

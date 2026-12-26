@@ -1045,7 +1045,8 @@ priv fn opus_multi_run_parallel(mut d:OpusMultiDecoder,packet:[u8],capacity:u64,
 @overflow(wrap)
 priv fn opus_multi_run_parallel_mode(mut d:OpusMultiDecoder,packet:[u8],capacity:u64,fec:u64,clip:bool)->Option<u64> needs {std.tasks.Tasks} {
     let width=std.tasks.Tasks.width()
-    if d.streams<32||width<=1 {return opus_multi_run(mut d,packet,capacity,fec,clip)}
+    let minimum=if fec>=480*d.scale/d.downsample {16u64} else {32u64}
+    if d.streams<minimum||width<=1 {return opus_multi_run(mut d,packet,capacity,fec,clip)}
     if fec!=0&&(fec>OPUS_MAX_SAMPLES*d.scale/d.downsample||fec%(120*d.scale/d.downsample)!=0) {return .None}
     let at=0u64
     let samples=0u64
