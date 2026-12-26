@@ -91,29 +91,28 @@ priv struct OpusFixedWork {
     old:[i32;960]=[0;960]
 }
 
-pub fn OpusFixedDecoder.new_rate(rate:u64,channels:u64) -> Option<OpusFixedDecoder> {
+priv fn opus_fixed_decoder_new(rate:u64,channels:u64,res24:bool,qext:bool)->Option<OpusFixedDecoder> {
     if channels<1||channels>2 {return .None}
     match rate {8000|12000|16000|24000|48000|96000=>{}, _=>return .None}
     let scale=if rate==96000 {2u64} else {1u64}
     let mode=if scale==2 {celt_mode_new_qext(96000,1920)?} else {celt_mode_new(48000,960)?}
-    let mdct=celt_fixed_mdct_new_mode(mode,scale==2)?
+    let mdct=celt_fixed_mdct_new_mode(mode,qext||scale==2)?
     let celt=celt_fixed_decoder_lazy(mode,channels)
     celt.downsample=48000*scale/rate
     celt.signalling=false
-    .Some(OpusFixedDecoder {mode,mdct,state:OpusFixedDecoderState {channels,rate,downsample:48000*scale/rate,scale,celt,silk:silk_decoder_lazy(channels,rate/1000),stream_channels:channels}})
+    .Some(OpusFixedDecoder {mode,mdct,state:OpusFixedDecoderState {channels,rate,res24,downsample:48000*scale/rate,scale,celt,silk:silk_decoder_lazy(channels,rate/1000),stream_channels:channels}})
 }
 
-pub fn OpusFixedDecoder.new_res24(rate:u64,channels:u64) -> Option<OpusFixedDecoder> {
-    let d=OpusFixedDecoder.new_rate(rate,channels)?
-    d.state.res24=true
-    .Some(d)
+pub fn OpusFixedDecoder.new_rate(rate:u64,channels:u64)->Option<OpusFixedDecoder> {
+    opus_fixed_decoder_new(rate,channels,false,false)
 }
 
-pub fn OpusFixedDecoder.new_qext(rate:u64,channels:u64,res24:bool) -> Option<OpusFixedDecoder> {
-    let d=OpusFixedDecoder.new_rate(rate,channels)?
-    d.mdct=celt_fixed_mdct_new_mode(d.mode,true)?
-    d.state.res24=res24
-    .Some(d)
+pub fn OpusFixedDecoder.new_res24(rate:u64,channels:u64)->Option<OpusFixedDecoder> {
+    opus_fixed_decoder_new(rate,channels,true,false)
+}
+
+pub fn OpusFixedDecoder.new_qext(rate:u64,channels:u64,res24:bool)->Option<OpusFixedDecoder> {
+    opus_fixed_decoder_new(rate,channels,res24,true)
 }
 
 pub fn OpusFixedDecoder.new(channels:u64) -> Option<OpusFixedDecoder> {OpusFixedDecoder.new_rate(48000,channels)}

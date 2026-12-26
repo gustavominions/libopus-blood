@@ -1,0 +1,24 @@
+namespace opus
+
+@overflow(wrap)
+pub fn main()->u8 needs {std.sys.Stdio,std.sys.Env} fails {std.sys.IoError} {
+    let args=std.os.args()
+    if args.len()!=2 {return 1}
+    let rate=if args[0]=="96" {96000u64} else {48000}
+    let enc=args[1]=="enc"
+    let h:u64=0
+    let before=std.perf.heap_allocs()
+    for i in 0..65536u64 {
+        let channels=1+i%2
+        if enc {
+            let e=match OpusFixedEncoder.new_qext(rate,channels,.LowDelay,true) {.Some(v)=>v,_=>return 2}
+            h=h*31+e.sample_rate()+e.lookahead()+channels
+        } else {
+            let d=match OpusFixedDecoder.new_qext(rate,channels,true) {.Some(v)=>v,_=>return 3}
+            h=h*31+d.sample_rate()+channels
+        }
+    }
+    let allocs=std.perf.heap_allocs()-before
+    std.sys.Stdio.write_out(std.bytes.of_str("$h $allocs\n"))?
+    0
+}

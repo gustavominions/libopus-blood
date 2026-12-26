@@ -704,3 +704,22 @@ test "fixed haar vector paths preserve scalar rounding" {
         }
     }
 }
+
+test "rounded q31 fft products match scalar" {
+    let seed:u32=0x8adc5231
+    let a=[0i32;4]
+    let b=[0i32;4]
+    let edge=[-2147483648i32,-2147483647,-65536,-1,0,1,65535,2147483647]
+    for x in edge {
+        for i in 0..2u64 {
+            for j in 0..4u64 {a[j]=x;b[j]=edge[4*i+j]}
+            let v=std.simd.i32x4.to_array(celt_ff_mult4(std.simd.i32x4.from_array(a),std.simd.i32x4.from_array(b),true))
+            for j in 0..4u64 {assert v[j]==celt_qext_p31(a[j],b[j])}
+        }
+    }
+    for _ in 0..32768u64 {
+        for j in 0..4u64 {seed=celt_rand(seed);a[j]=seed.to_i32();seed=celt_rand(seed);b[j]=seed.to_i32()}
+        let v=std.simd.i32x4.to_array(celt_ff_mult4(std.simd.i32x4.from_array(a),std.simd.i32x4.from_array(b),true))
+        for j in 0..4u64 {assert v[j]==celt_qext_p31(a[j],b[j])}
+    }
+}

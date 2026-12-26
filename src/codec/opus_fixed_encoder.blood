@@ -127,15 +127,15 @@ pub struct OpusFixedEncScratch {
 
 pub fn OpusFixedEncScratch.new() -> OpusFixedEncScratch { OpusFixedEncScratch {} }
 
-pub fn OpusFixedEncoder.new(rate: u64, channels: u64, application: OpusApplication) -> Option<OpusFixedEncoder> {
+priv fn opus_fixed_encoder_new(rate:u64,channels:u64,application:OpusApplication,res24:bool,qext:bool)->Option<OpusFixedEncoder> {
     if channels != 1 && channels != 2 { return .None }
     match rate {
         8000 | 12000 | 16000 | 24000 | 48000 | 96000 => {}
         _ => return .None
     }
     let mode=if rate==96000 {celt_mode_new_qext(96000,1920)?} else {celt_mode_new(48000,960)?}
-    let mdct=celt_fixed_mdct_new_mode(mode,rate==96000)?
-    let state=OpusFixedEncoderState {application,rate,channels,
+    let mdct=celt_fixed_mdct_new_mode(mode,qext||rate==96000)?
+    let state=OpusFixedEncoderState {application,rate,channels,res24,qext,
         celt:celt_fixed_encoder_new(mode,channels),s:OpusFixedEncState {stream_channels:channels}}
     let e=OpusFixedEncoder {mode,mdct,state}
     e.state.celt.upsample = if rate==96000 {1} else {48000/rate}
@@ -143,18 +143,16 @@ pub fn OpusFixedEncoder.new(rate: u64, channels: u64, application: OpusApplicati
     .Some(e)
 }
 
-pub fn OpusFixedEncoder.new_res24(rate:u64,channels:u64,application:OpusApplication) -> Option<OpusFixedEncoder> {
-    let e=OpusFixedEncoder.new(rate,channels,application)?
-    e.state.res24=true
-    .Some(e)
+pub fn OpusFixedEncoder.new(rate:u64,channels:u64,application:OpusApplication)->Option<OpusFixedEncoder> {
+    opus_fixed_encoder_new(rate,channels,application,false,false)
 }
 
-pub fn OpusFixedEncoder.new_qext(rate:u64,channels:u64,application:OpusApplication,res24:bool) -> Option<OpusFixedEncoder> {
-    let e=OpusFixedEncoder.new(rate,channels,application)?
-    e.mdct=celt_fixed_mdct_new_mode(e.mode,true)?
-    e.state.res24=res24
-    e.state.qext=true
-    .Some(e)
+pub fn OpusFixedEncoder.new_res24(rate:u64,channels:u64,application:OpusApplication)->Option<OpusFixedEncoder> {
+    opus_fixed_encoder_new(rate,channels,application,true,false)
+}
+
+pub fn OpusFixedEncoder.new_qext(rate:u64,channels:u64,application:OpusApplication,res24:bool)->Option<OpusFixedEncoder> {
+    opus_fixed_encoder_new(rate,channels,application,res24,true)
 }
 
 pub fn OpusFixedEncoder.set_qext(mut e:OpusFixedEncoder,enabled:bool) -> bool {
