@@ -7,6 +7,7 @@ priv struct Options {
     decode_only:bool=false
     fixed:bool=false
     res24:bool=false
+    analysis:bool=false
     application:opus.OpusApplication=.Audio
     rate:u64=48000
     channels:u64=2
@@ -15,6 +16,7 @@ priv struct Options {
     bytes:u64=2
     complexity:i32=0
     qext:bool=false
+    qext_build:bool=false
     ignore_extensions:bool=false
     delayed:bool=false
     encoder_loss:bool=false
@@ -87,9 +89,11 @@ priv fn options(args:[str])->Option<Options> {
         else if flag=="-24" {o.bytes=3}
         else if flag=="-f32" {o.bytes=4}
         else if flag=="-inbandfec" {o.config.fec=true}
-        else if flag=="-fixed"&&o.decode_only {o.fixed=true}
-        else if flag=="-res24"&&o.decode_only {o.res24=true}
+        else if flag=="-fixed" {o.fixed=true}
+        else if flag=="-res24" {o.res24=true}
+        else if flag=="-analysis"&&!o.decode_only {o.analysis=true}
         else if flag=="-qext" {o.qext=true}
+        else if flag=="-qext_build" {o.qext_build=true}
         else if flag=="-loss"&&i<end {o.config.loss=number(args[i])?;i+=1}
         else if flag=="-sim_loss"&&i<end {let v=try {std.num.parse_f64(args[i])?} catch {_=>return .None};if !v.is_finite()||v<0.0||v>100.0 {return .None};o.sim_loss=v.to_f32()*0.01;i+=1}
         else if flag=="-lossfile"&&i<end {o.lossfile=args[i].clone();i+=1}
@@ -130,7 +134,7 @@ priv fn options(args:[str])->Option<Options> {
         } else {return .None}
     }
     if o.duration==0||o.payload==0||o.payload>15000||o.complexity<0||o.complexity>10||o.config.loss<0||o.config.loss>100||o.dred>104||o.osce_bwe&&o.rate!=48000||o.sweep!=0&&o.config.bitrate<=0||o.sweep== -2147483648 {return .None}
-    if o.res24&&!o.fixed||o.fixed&&(o.weights!=""||o.dred!=0||o.osce_bwe||o.sim_loss>=0.0) {return .None}
+    if (o.res24||o.analysis||o.qext_build)&&!o.fixed||o.fixed&&(o.weights!=""||o.dred!=0||o.osce_bwe||o.sim_loss>=0.0) {return .None}
     .Some(o)
 }
 
@@ -175,11 +179,6 @@ priv fn Loss.next(mut l:Loss)->bool {
 @overflow(wrap)
 priv fn field(b:[u8])->u32 {
     (b[0].to_u32()<<24)|(b[1].to_u32()<<16)|(b[2].to_u32()<<8)|b[3].to_u32()
-}
-
-@overflow(wrap)
-priv fn field_bytes(x:u32)->[u8;4] {
-    [(x>>24).to_u8(),(x>>16).to_u8(),(x>>8).to_u8(),x.to_u8()]
 }
 
 priv fn read_chunk(fd:std.os.Fd,mut b:std.bytes.Bytes,n:u64)->bool needs {std.sys.Fs} fails {std.sys.IoError} {
@@ -286,13 +285,63 @@ priv fn recover(mut dec:opus.OpusDecoder,mut scratch:opus.OpusScratch,packet:[u8
     dec.conceal24(mut scratch,duration,mut pcm)
 }
 
+priv struct DemoDecoder {
+    float:Vec<opus.OpusDecoder>=Vec.new<opus.OpusDecoder>()
+    fixed:Vec<opus.OpusFixedDecoder>=Vec.new<opus.OpusFixedDecoder>()
+    scratch:Vec<opus.OpusScratch>=Vec.new<opus.OpusScratch>()
+    fixed_scratch:Vec<opus.OpusFixedScratch>=Vec.new<opus.OpusFixedScratch>()
+    dred:Vec<opus.DredNeuralDecoder>=Vec.new<opus.DredNeuralDecoder>()
+}
+
+priv fn DemoDecoder.new(o:Options,w:Option<opus.NeuralWeights>)->Option<DemoDecoder> {
+    let d=DemoDecoder {}
+    if o.fixed {
+        let v=if o.qext||o.qext_build {opus.OpusFixedDecoder.new_qext(o.rate,o.channels,o.res24)?}
+            else if o.res24 {opus.OpusFixedDecoder.new_res24(o.rate,o.channels)?}
+            else {opus.OpusFixedDecoder.new_rate(o.rate,o.channels)?}
+        if !v.set_complexity(o.complexity) {return .None}
+        v.set_ignore_extensions(o.ignore_extensions)
+        d.fixed.push(v)
+        d.fixed_scratch.push(opus.OpusFixedScratch.new())
+    } else {
+        let v=opus.OpusDecoder.new_rate(o.rate,o.channels)?
+        if !setup_decoder(mut v,o,w,mut d.dred) {return .None}
+        d.float.push(v)
+        d.scratch.push(opus.OpusScratch.new())
+    }
+    .Some(d)
+}
+
+priv fn DemoDecoder.last_packet_duration(d:DemoDecoder)->u64 {
+    if d.fixed.is_empty() {d.float[0].last_packet_duration()} else {d.fixed[0].last_packet_duration()}
+}
+
+priv fn DemoDecoder.final_range(d:DemoDecoder)->u32 {
+    if d.fixed.is_empty() {d.float[0].final_range()} else {d.fixed[0].final_range()}
+}
+
+priv fn DemoDecoder.decode(mut d:DemoDecoder,packet:[u8],mut pcm:[i32])->Option<u64> {
+    if d.fixed.is_empty() {d.float[0].decode24(mut d.scratch[0],packet,mut pcm)}
+    else {d.fixed[0].decode24(mut d.fixed_scratch[0],packet,mut pcm)}
+}
+
+priv fn DemoDecoder.features(d:DemoDecoder,packet:[u8],lost:u64,rate:u64)->Option<opus.DredFeatures> {
+    dred_features(d.dred,packet,lost,rate,d.last_packet_duration())
+}
+
+priv fn DemoDecoder.recover(mut d:DemoDecoder,packet:[u8],f:Option<opus.DredFeatures>,lost:u64,i:u64,mut pcm:[i32])->u64 {
+    if d.fixed.is_empty() {return recover(mut d.float[0],mut d.scratch[0],packet,f,lost,i,mut pcm)}
+    let duration=d.fixed[0].last_packet_duration()
+    if i+1==lost&&opus.opus_packet_has_lbrr(packet)==.Some(true) {
+        return d.fixed[0].decode_fec24(mut d.fixed_scratch[0],packet,duration,mut pcm) ?? 0
+    }
+    d.fixed[0].conceal24(mut d.fixed_scratch[0],duration,mut pcm)
+}
+
 priv fn decode_run(o:Options,input:std.os.Fd,output:std.os.Fd)->u8 needs {std.sys.Fs} fails {std.sys.IoError} {
-    let dec=match opus.OpusDecoder.new_rate(o.rate,o.channels) {.Some(v)=>v,_=>return 1}
     let w=load_weights(o)?
     if (o.weights!=""||o.osce_bwe)&&w.is_none() {return 1}
-    let dred=Vec.new<opus.DredNeuralDecoder>()
-    if !setup_decoder(mut dec,o,w,mut dred) {return 1}
-    let scratch=opus.OpusScratch.new()
+    let dec=match DemoDecoder.new(o,w) {.Some(v)=>v,_=>return 1}
     let pcm=Vec.filled(o.rate*120/1000*o.channels,0i32)
     let b=std.bytes.Bytes.with_capacity(o.payload)
     let out=std.bytes.Bytes.with_capacity(pcm.len()*o.bytes)
@@ -300,10 +349,10 @@ priv fn decode_run(o:Options,input:std.os.Fd,output:std.os.Fd)->u8 needs {std.sy
     let loss=match Loss.new(o,w)? {.Some(v)=>v,_=>return 1}
     let check=false
     loop {
-        if !read_chunk(input,mut b,4)? {return if b.is_empty() {0} else {1}}
-        let len=field(b.view_of()).to_u64()
-        if len>o.payload||!read_chunk(input,mut b,4)? {return 1}
-        let rng=field(b.view_of())
+        if !read_chunk(input,mut b,8)? {return if b.is_empty() {0} else {1}}
+        let len=field(b.view_of()[..4]).to_u64()
+        if len>o.payload {return 1}
+        let rng=field(b.view_of()[4..])
         if !read_chunk(input,mut b,len)? {return 1}
         let simulated=loss.next()
         if len==0||simulated {lost+=1;check=false;continue}
@@ -311,15 +360,15 @@ priv fn decode_run(o:Options,input:std.os.Fd,output:std.os.Fd)->u8 needs {std.sy
             let duration=dec.last_packet_duration()
             if duration*o.channels>pcm.len() {return 1}
             if duration>0 {
-                let f=dred_features(dred,b.view_of(),lost,o.rate,duration)
+                let f=dec.features(b.view_of(),lost,o.rate)
                 for i in 0..lost {
-                    let n=recover(mut dec,mut scratch,b.view_of(),f,lost,i,mut pcm)
+                    let n=dec.recover(b.view_of(),f,lost,i,mut pcm)
                     if n==0 {return 1}
                     write_pcm(output,pcm[..n*o.channels],o.bytes,mut out)?
                 }
             }
         }
-        let n=match dec.decode24(mut scratch,b.view_of(),mut pcm) {.Some(v)=>v,_=>return 1}
+        let n=match dec.decode(b.view_of(),mut pcm) {.Some(v)=>v,_=>return 1}
         if check&&rng!=0&&dec.final_range()!=rng {return 1}
         write_pcm(output,pcm[..n*o.channels],o.bytes,mut out)?
         lost=0
@@ -328,47 +377,64 @@ priv fn decode_run(o:Options,input:std.os.Fd,output:std.os.Fd)->u8 needs {std.sy
     0
 }
 
-priv fn fixed_decode_run(o:Options,input:std.os.Fd,output:std.os.Fd)->u8 needs {std.sys.Fs} fails {std.sys.IoError} {
-    let dec=match if o.qext {opus.OpusFixedDecoder.new_qext(o.rate,o.channels,o.res24)}
-        else if o.res24 {opus.OpusFixedDecoder.new_res24(o.rate,o.channels)}
-        else {opus.OpusFixedDecoder.new_rate(o.rate,o.channels)} {
-        .Some(v)=>v,_=>return 1
-    }
-    if !dec.set_complexity(o.complexity) {return 1}
-    dec.set_ignore_extensions(o.ignore_extensions)
-    let scratch=opus.OpusFixedScratch.new()
-    let pcm=Vec.filled(o.rate*120/1000*o.channels,0i32)
-    let b=std.bytes.Bytes.with_capacity(o.payload)
-    let out=std.bytes.Bytes.with_capacity(pcm.len()*o.bytes)
-    let loss=match Loss.new(o,.None)? {.Some(v)=>v,_=>return 1}
-    let lost=0u64
-    let check=false
-    loop {
-        if !read_chunk(input,mut b,4)? {return if b.is_empty() {0} else {1}}
-        let len=field(b.view_of()).to_u64()
-        if len>o.payload||!read_chunk(input,mut b,4)? {return 1}
-        let rng=field(b.view_of())
-        if !read_chunk(input,mut b,len)? {return 1}
-        let simulated=loss.next()
-        if len==0||simulated {lost+=1;check=false;continue}
-        let duration=dec.last_packet_duration()
-        if lost>0&&duration*o.channels>pcm.len() {return 1}
-        for i in 0..if duration==0 {0} else {lost} {
-            let n=if i+1==lost&&opus.opus_packet_has_lbrr(b.view_of())==.Some(true) {
-                dec.decode_fec24(mut scratch,b.view_of(),duration,mut pcm) ?? 0
-            } else {
-                dec.conceal24(mut scratch,duration,mut pcm)
-            }
-            if n==0 {return 1}
-            write_pcm(output,pcm[..n*o.channels],o.bytes,mut out)?
+priv struct DemoEncoder {
+    float:Vec<opus.OpusEncoder>=Vec.new<opus.OpusEncoder>()
+    fixed:Vec<opus.OpusFixedEncoder>=Vec.new<opus.OpusFixedEncoder>()
+    scratch:Vec<opus.OpusEncScratch>=Vec.new<opus.OpusEncScratch>()
+    fixed_scratch:Vec<opus.OpusFixedEncScratch>=Vec.new<opus.OpusFixedEncScratch>()
+}
+
+priv fn DemoEncoder.new(o:Options,w:Option<opus.NeuralWeights>)->Option<DemoEncoder> {
+    let e=DemoEncoder {}
+    let depth=if o.bytes==2 {16} else {24}
+    if o.fixed {
+        let v=if o.qext||o.qext_build {opus.OpusFixedEncoder.new_qext(o.rate,o.channels,o.application,o.res24)?}
+            else if o.res24 {opus.OpusFixedEncoder.new_res24(o.rate,o.channels,o.application)?}
+            else {opus.OpusFixedEncoder.new(o.rate,o.channels,o.application)?}
+        if !v.configure_checked(o.config)||!v.set_lsb_depth(depth) {return .None}
+        v.set_analysis_enabled(o.analysis)
+        if !v.set_qext(o.qext) {return .None}
+        e.fixed.push(v)
+        e.fixed_scratch.push(opus.OpusFixedEncScratch.new())
+    } else {
+        let v=opus.OpusEncoder.new(o.rate,o.channels,o.application)?
+        if !v.configure_checked(o.config)||!v.set_lsb_depth(depth) {return .None}
+        v.set_qext(o.qext)
+        if o.dred>0 {
+            if w is .Some(model) {
+                if !v.load_dred_model(model)||!v.set_dred_duration(o.dred) {return .None}
+            } else {return .None}
         }
-        let n=match dec.decode24(mut scratch,b.view_of(),mut pcm) {.Some(v)=>v,_=>return 1}
-        if check&&rng!=0&&dec.final_range()!=rng {return 1}
-        write_pcm(output,pcm[..n*o.channels],o.bytes,mut out)?
-        lost=0
-        check=true
+        e.float.push(v)
+        e.scratch.push(opus.OpusEncScratch.new())
     }
-    0
+    .Some(e)
+}
+
+priv fn DemoEncoder.config(e:DemoEncoder)->opus.OpusConfig {
+    if e.fixed.is_empty() {e.float[0].config()} else {e.fixed[0].config()}
+}
+priv fn DemoEncoder.configure(mut e:DemoEncoder,c:opus.OpusConfig) {
+    if e.fixed.is_empty() {e.float[0].configure(c)} else {e.fixed[0].configure(c)}
+}
+priv fn DemoEncoder.set_bitrate(mut e:DemoEncoder,b:i32)->bool {
+    if e.fixed.is_empty() {e.float[0].set_bitrate(b)} else {e.fixed[0].set_bitrate(b)}
+}
+priv fn DemoEncoder.set_frame_duration(mut e:DemoEncoder,n:u64)->bool {
+    if e.fixed.is_empty() {e.float[0].set_frame_duration(n)} else {e.fixed[0].set_frame_duration(n)}
+}
+priv fn DemoEncoder.set_inband_fec(mut e:DemoEncoder,n:i32)->bool {
+    if e.fixed.is_empty() {e.float[0].set_inband_fec(n)} else {e.fixed[0].set_inband_fec(n)}
+}
+priv fn DemoEncoder.lookahead(e:DemoEncoder)->u64 {
+    if e.fixed.is_empty() {e.float[0].lookahead()} else {e.fixed[0].lookahead()}
+}
+priv fn DemoEncoder.final_range(e:DemoEncoder)->u32 {
+    if e.fixed.is_empty() {e.float[0].final_range()} else {e.fixed[0].final_range()}
+}
+priv fn DemoEncoder.encode(mut e:DemoEncoder,pcm:[i32],mut out:[u8])->Option<u64> {
+    if e.fixed.is_empty() {e.float[0].encode24(mut e.scratch[0],pcm,mut out)}
+    else {e.fixed[0].encode24(mut e.fixed_scratch[0],pcm,mut out)}
 }
 
 priv fn mode_count(kind:u64)->u64 {
@@ -408,9 +474,9 @@ priv fn Loss.randint(mut l:Loss,max:u64,step:u64)->u64 {
 }
 
 priv fn encode_run(o:Options,input:std.os.Fd,output:std.os.Fd)->u8 needs {std.sys.Fs,std.sys.Stdio} fails {std.sys.IoError} {
-    let enc=match opus.OpusEncoder.new(o.rate,o.channels,o.application) {.Some(v)=>v,_=>return 1}
-    if !enc.configure_checked(o.config)||!enc.set_lsb_depth(if o.bytes==2 {16} else {24}) {return 1}
-    enc.set_qext(o.qext)
+    let w=load_weights(o)?
+    if (o.weights!=""||o.dred>0||o.osce_bwe)&&w.is_none() {return 1}
+    let enc=match DemoEncoder.new(o,w) {.Some(v)=>v,_=>return 1}
     if o.silk_training {
         let config=enc.config()
         config.force_mode=.Silk
@@ -418,18 +484,7 @@ priv fn encode_run(o:Options,input:std.os.Fd,output:std.os.Fd)->u8 needs {std.sy
         let n=o.silk_switch
         std.sys.Stdio.write_out(std.bytes.of_str("switching encoding parameters every ${n}th frame\n"))?
     }
-    let w=load_weights(o)?
-    if (o.weights!=""||o.dred>0||o.osce_bwe)&&w.is_none() {return 1}
-    if o.dred>0 {
-        if w is .Some(v) {
-            if !enc.load_dred_model(v)||!enc.set_dred_duration(o.dred) {return 1}
-        } else {return 1}
-    }
-    let dec=match opus.OpusDecoder.new_rate(o.rate,o.channels) {.Some(v)=>v,_=>return 1}
-    let dred=Vec.new<opus.DredNeuralDecoder>()
-    if !o.encode_only&&!setup_decoder(mut dec,o,w,mut dred) {return 1}
-    let k=opus.OpusEncScratch.new()
-    let dk=opus.OpusScratch.new()
+    let dec=if o.encode_only {DemoDecoder {}} else {match DemoDecoder.new(o,w) {.Some(v)=>v,_=>return 1}}
     let n=o.rate*o.duration/400
     let frame_size=if o.delayed {2*o.rate} else {n}
     if o.delayed&&!enc.set_frame_duration(o.duration) {return 1}
@@ -506,7 +561,7 @@ priv fn encode_run(o:Options,input:std.os.Fd,output:std.os.Fd)->u8 needs {std.sy
         let full=read_chunk(input,mut b,(frame_size-remaining)*o.channels*o.bytes)?
         total_in+=b.len()/(o.channels*o.bytes)
         if b.len()%(o.channels*o.bytes)!=0||!read_pcm(b.view_of(),o.bytes,mut pcm[remaining*o.channels..frame_size*o.channels]) {return 1}
-        let len=match enc.encode24(mut k,pcm[..frame_size*o.channels],mut packet) {.Some(v)=>v,_=>return 1}
+        let len=match enc.encode(pcm[..frame_size*o.channels],mut packet) {.Some(v)=>v,_=>return 1}
         let rng=enc.final_range()
         if sweep!=0 {
             let next=bitrate.to_i64()+sweep.to_i64()
@@ -527,22 +582,25 @@ priv fn encode_run(o:Options,input:std.os.Fd,output:std.os.Fd)->u8 needs {std.sy
         if modes>0&&mode_samples>switch_time&&mode+1<modes {mode+=1;mode_samples=0}
         let simulated=(!o.encode_only||o.encoder_loss)&&loss.next()
         if o.encode_only {
-            std.sys.Fs.write_all(output,field_bytes(if simulated {0} else {len.to_u32()}))?
-            std.sys.Fs.write_all(output,field_bytes(if simulated {0} else {rng}))?
-            if !simulated {std.sys.Fs.write_all(output,packet[..len])?}
+            out.clear()
+            out.push_u32_be(if simulated {0} else {len.to_u32()})
+            out.push_u32_be(if simulated {0} else {rng})
+            if !simulated {out.push_bytes(packet[..len])}
+            std.sys.Fs.write_all(output,out.view_of())?
             if !full {break}
         } else {
             if simulated {lost+=1;first=true;continue}
             let stop=false
-            let f=dred_features(dred,packet[..len],lost,o.rate,dec.last_packet_duration())
+            let f=dec.features(packet[..len],lost,o.rate)
             for i in 0..lost+1 {
                 let used=0u64
                 if i<lost {
                     let duration=dec.last_packet_duration()
-                    if duration==0||duration*o.channels>decoded.len() {return 1}
-                    used=recover(mut dec,mut dk,packet[..len],f,lost,i,mut decoded)
+                    if duration*o.channels>decoded.len() {return 1}
+                    if duration==0 {continue}
+                    used=dec.recover(packet[..len],f,lost,i,mut decoded)
                 } else {
-                    used=match dec.decode24(mut dk,packet[..len],mut decoded) {.Some(v)=>v,_=>return 1}
+                    used=match dec.decode(packet[..len],mut decoded) {.Some(v)=>v,_=>return 1}
                 }
                 if used==0 {return 1}
                 let m=std.num.min(used,total_in-total_out)
@@ -563,7 +621,7 @@ priv fn encode_run(o:Options,input:std.os.Fd,output:std.os.Fd)->u8 needs {std.sy
 }
 
 priv fn usage()->u8 needs {std.sys.Stdio} fails {std.sys.IoError} {
-    std.sys.Stdio.write_err_bytes(std.bytes.of_str("usage: opus_demo [-e] application rate channels bitrate [options] input output\n       opus_demo -d rate channels [options] input output\noptions: -16 -24 -f32 -fixed -res24 -cbr -cvbr -framesize -bandwidth -complexity -dec_complexity -max_payload -forcemono -dtx -inbandfec -qext -ignore_extensions -loss -sim_loss -lossfile -enc_loss -delayed-decision -dred -weights -enable_osce_bwe -sweep -sweep_max -random_fec -random_framesize -silk8k_test -silk12k_test -silk16k_test -silk_bw_switch_test -hybrid24k_test -hybrid48k_test -celt_test -celt_hq_test -silk_random_switching -osce_test_bitrate_switching -osce_test_mode_switching\n"))?
+    std.sys.Stdio.write_err_bytes(std.bytes.of_str("usage: opus_demo [-e] application rate channels bitrate [options] input output\n       opus_demo -d rate channels [options] input output\noptions: -16 -24 -f32 -fixed -res24 -analysis -cbr -cvbr -framesize -bandwidth -complexity -dec_complexity -max_payload -forcemono -dtx -inbandfec -qext -qext_build -ignore_extensions -loss -sim_loss -lossfile -enc_loss -delayed-decision -dred -weights -enable_osce_bwe -sweep -sweep_max -random_fec -random_framesize -silk8k_test -silk12k_test -silk16k_test -silk_bw_switch_test -hybrid24k_test -hybrid48k_test -celt_test -celt_hq_test -silk_random_switching -osce_test_bitrate_switching -osce_test_mode_switching\n"))?
     1
 }
 
@@ -576,5 +634,5 @@ pub fn main()->u8 needs {std.sys.Stdio,std.sys.Env,std.sys.Fs} fails {std.sys.Io
     defer {std.sys.Fs.close_quiet(move input)}
     let output=std.sys.Fs.open(args[end+1],.Truncate)?
     defer {std.sys.Fs.close_quiet(move output)}
-    if o.fixed {fixed_decode_run(o,input,output)?} else if o.decode_only {decode_run(o,input,output)?} else {encode_run(o,input,output)?}
+    if o.decode_only {decode_run(o,input,output)?} else {encode_run(o,input,output)?}
 }
