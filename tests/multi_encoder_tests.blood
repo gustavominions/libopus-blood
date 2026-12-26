@@ -242,6 +242,9 @@ test "multistream scratch reuses decoded storage" {
     let d=match OpusMultiDecoder.new(3,2,1,[0u8,1,2]) {.Some(v)=>v,_=>{assert false;return}}
     let fe=match OpusFixedMultiEncoder.new(48000,3,2,1,[0u8,1,2],.LowDelay) {.Some(v)=>v,_=>{assert false;return}}
     let fd=match OpusFixedMultiDecoder.new(3,2,1,[0u8,1,2]) {.Some(v)=>v,_=>{assert false;return}}
+    assert fe.scratch.is_empty()
+    assert fe.encode([]) is .None
+    assert fe.scratch.is_empty()
     let pcm=[0i16;5760]
     let out=[0i16;5760]
     let seed:u32=0x617d8b31
@@ -252,6 +255,7 @@ test "multistream scratch reuses decoded storage" {
         for i in 0..n*3 {seed=celt_rand(seed);pcm[i]=(seed>>16).to_i16()>>3}
         let packet=match e.encode(pcm[..n*3]) {.Some(v)=>v,_=>{assert false;return}}
         let fp=match fe.encode(pcm[..n*3]) {.Some(v)=>v,_=>{assert false;return}}
+        assert fe.scratch.len()==1&&fe.scratch.cap()==1
         assert match d.decode(packet,mut out[..n*3]) {.Some(v)=>v==n,_=>false}
         assert match fd.decode(fp,mut out[..n*3]) {.Some(v)=>v==n,_=>false}
         assert d.final_range()==e.final_range()

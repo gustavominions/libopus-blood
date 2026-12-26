@@ -192,7 +192,7 @@ pub struct OpusFixedMultiEncoder {
     lfe: i32 = -1
     surround:FixedSurroundState=FixedSurroundState {}
     encoders: Vec<OpusFixedEncoder>
-    scratch: OpusFixedEncScratch
+    scratch:Vec<OpusFixedEncScratch>=Vec.new<OpusFixedEncScratch>()
     mixed:Vec<i32>=Vec.new<i32>()
     application: OpusApplication
     res24:bool=false
@@ -227,7 +227,7 @@ pub fn OpusFixedMultiEncoder.new(rate: u64, channels: u64, streams: u64, coupled
         let count = if i < coupled { 2 } else { 1 }
         encoders.push(OpusFixedEncoder.new(rate, count, application)?)
     }
-    .Some(OpusFixedMultiEncoder { rate, channels, streams, coupled, sources, encoders, scratch:OpusFixedEncScratch.new(), application })
+    .Some(OpusFixedMultiEncoder { rate, channels, streams, coupled, sources, encoders, application })
 }
 
 pub fn OpusFixedMultiEncoder.new_res24(rate:u64,channels:u64,streams:u64,coupled:u64,mapping:[u8],application:OpusApplication) -> Option<OpusFixedMultiEncoder> {
@@ -483,17 +483,21 @@ priv fn fixed_multi_encode_input(mut e:OpusFixedMultiEncoder,pcm:[i16],res:[i32]
         }
     }
     let out=Vec.with_capacity<u8>(if cbr&&e.bitrate!=-1 {budget} else {0})
+    if e.scratch.is_empty() {
+        e.scratch=Vec.with_capacity<OpusFixedEncScratch>(1)
+        e.scratch.push(OpusFixedEncScratch.new())
+    }
     let packet=[0u8;22956]
     let packed=[0u8;22956]
     for stream in 0..e.streams {
         let coded: u64 = if stream < e.coupled { 2 } else { 1 }
         let first = if stream < e.coupled { 2 * stream } else { stream + e.coupled }
-        fixed_enc_input_prepare(mut e.scratch,samples*coded)
+        fixed_enc_input_prepare(mut e.scratch[0],samples*coded)
         let analyse=fixed_enc_analysis_active(e.encoders[stream])
         if mixed {
             for channel in 0..coded {
                 let source=e.sources[first+channel]
-                for i in 0..samples {e.scratch.input[i*coded+channel]=e.mixed[i*e.channels+source]}
+                for i in 0..samples {e.scratch[0].input[i*coded+channel]=e.mixed[i*e.channels+source]}
             }
         } else {
             for channel in 0..coded {
@@ -522,11 +526,11 @@ priv fn fixed_multi_encode_input(mut e:OpusFixedMultiEncoder,pcm:[i16],res:[i32]
                         for col in 0..e.channels {sum+=(projection[col*dimension+source].to_i32()*pcm[i*e.channels+col].to_i32())>>8}
                         v=if e.res24 {sum<<1} else {fix_sat16((sum+64)>>7).to_i32()}
                     } else {v=pcm[at].to_i32()<<if e.res24 {8} else {0}}
-                    e.scratch.input[i*coded+channel]=v
+                    e.scratch[0].input[i*coded+channel]=v
                 }
             }
         }
-        e.scratch.analysis_input.clear()
+        e.scratch[0].analysis_input.clear()
         if analyse {
             let count=std.num.min(length/e.channels,95*e.rate/50)
             for i in 0..count {
@@ -539,7 +543,7 @@ priv fn fixed_multi_encode_input(mut e:OpusFixedMultiEncoder,pcm:[i16],res:[i32]
                         else if dimension==0 {fix_limit(res[at],-16777216,16777216)<<4}
                         // native projection24 analyzes the input through the int16 downmix.
                         else {(res[at/2]>>(16*(at%2).to_i32())).to_i16().to_i32()<<12}
-                    e.scratch.analysis_input.push(signal)
+                    e.scratch[0].analysis_input.push(signal)
                 }
             }
         }
@@ -550,8 +554,8 @@ priv fn fixed_multi_encode_input(mut e:OpusFixedMultiEncoder,pcm:[i16],res:[i32]
         if remaining != 0 { capacity -= if capacity > 253 { 2 } else { 1 } }
         if capacity == 0 { return .None }
         if cbr && remaining == 0 { e.encoders[stream].set_bitrate((capacity * 8 * e.rate / samples).to_i32()) }
-        e.scratch.depth=if e.res24&&(!res.is_empty()||!fp.is_empty()) {24} else {16}
-        let size = fixed_enc_packet(mut e.encoders[stream], mut e.scratch, samples, mut packet[..capacity])?
+        e.scratch[0].depth=if e.res24&&(!res.is_empty()||!fp.is_empty()) {24} else {16}
+        let size = fixed_enc_packet(mut e.encoders[stream], mut e.scratch[0], samples, mut packet[..capacity])?
         let parsed = opus_parse_packet(packet[..size])?
         let sizes=[0u64;48]
         for i in 0..parsed.count {sizes[i]=parsed.size[i].to_u64()}
