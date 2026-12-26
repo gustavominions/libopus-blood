@@ -105,5 +105,8 @@ int main(void)
     if(enc)opus_encoder_destroy(enc);
     printf("%u fixed packets %u qext extensions max packet %u, pcm exact\n",total,exts,max_packet);
     printf("native encode comparison: %u exact packets, %u equal ranges, %u equal sizes\n",exact,ranges,sizes);
+#ifdef SOURCE96
+    if(exact!=total)return 6;
+#endif
     return total!=EXPECTED_PACKETS||exts==0;
 }
