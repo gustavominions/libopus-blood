@@ -13,6 +13,37 @@ priv fn flp_dot(x:[f32],y:[f32]) -> f64 {
     sum
 }
 
+@inline(always)
+priv fn flp_widen4(x:[f32],at:u64)->simd<f64,4> {
+    std.simd.f64x4.from_array([x[at].to_f64(),x[at+1].to_f64(),x[at+2].to_f64(),x[at+3].to_f64()])
+}
+
+@overflow(wrap)
+priv fn flp_autocorr4(x:[f32],lag:u64)->[f64;4] {
+    let n=x.len()
+    let sum=std.simd.f64x4.splat(0.0)
+    let i=0u64
+    while i+lag+7<=n {
+        let p0=std.simd.f64x4.splat(x[i].to_f64())*flp_widen4(x,i+lag)
+        let p1=std.simd.f64x4.splat(x[i+1].to_f64())*flp_widen4(x,i+lag+1)
+        let p2=std.simd.f64x4.splat(x[i+2].to_f64())*flp_widen4(x,i+lag+2)
+        let p3=std.simd.f64x4.splat(x[i+3].to_f64())*flp_widen4(x,i+lag+3)
+        sum+=p0+p1+p2+p3
+        i+=4
+    }
+    let out=std.simd.f64x4.to_array(sum)
+    for k in 0..4u64 {
+        let j=i
+        let at=lag+k
+        while j+at+4<=n {
+            out[k]+=x[j].to_f64()*x[j+at].to_f64()+x[j+1].to_f64()*x[j+at+1].to_f64()+x[j+2].to_f64()*x[j+at+2].to_f64()+x[j+3].to_f64()*x[j+at+3].to_f64()
+            j+=4
+        }
+        while j+at<n {out[k]+=x[j].to_f64()*x[j+at].to_f64();j+=1}
+    }
+    out
+}
+
 @overflow(wrap)
 priv fn flp_whiten(mut out:[f32],a:[f32;16],x:[f32],order:u64) {
     for i in 0..order {out[i]=0.0}
@@ -106,7 +137,13 @@ priv fn flp_sine_window(mut out: [f32], x: [f32], falling: bool) {
 
 priv fn flp_autocorrelation(mut out: [f32; 25], x: [f32], count: u64) {
     let n = x.len()
-    for i in 0..count { out[i] = flp_dot(x[..n - i], x[i..n]).to_f32() }
+    let i=0u64
+    while i+4<=count {
+        let v=flp_autocorr4(x,i)
+        for j in 0..4u64 {out[i+j]=v[j].to_f32()}
+        i+=4
+    }
+    while i<count {out[i]=flp_dot(x[..n-i],x[i..n]).to_f32();i+=1}
 }
 
 /// Burg's method over `parts` pieces of `len` samples each, starting without history from one piece to the next.
@@ -117,7 +154,13 @@ priv fn flp_burg(mut out: [f32; 16], x: [f32], min_inverse: f32, len: u64, parts
     let first = [0.0f64; 16]
     for s in 0..parts {
         let p = x[s * len..(s + 1) * len]
-        for n in 1..order + 1 { first[n - 1] = first[n - 1] + flp_dot(p[..len - n], p[n..len]) }
+        let n=1u64
+        while n+3<=order {
+            let v=flp_autocorr4(p,n)
+            for j in 0..4u64 {first[n+j-1]+=v[j]}
+            n+=4
+        }
+        while n<=order {first[n-1]+=flp_dot(p[..len-n],p[n..len]);n+=1}
     }
     let last = first
     let caf = [0.0f64; 17]
