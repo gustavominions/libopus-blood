@@ -29,12 +29,31 @@ priv fn pitch_downsample_mode(left:[f32],right:[f32],mut out:[f32],factor:u64) {
         lpc[i] *= tmp
     }
     let k = [lpc[0] + 0.8, lpc[1] + 0.8 * lpc[0], lpc[2] + 0.8 * lpc[1], lpc[3] + 0.8 * lpc[2], 0.8 * lpc[3]]
+    let end=if n>=700 {pitch_filter_tail(mut out,k)} else {n}
     let m = [0.0f32; 5]
-    for i in 0..n {
+    for i in 0..end {
         let x = out[i]
         out[i] = x + k[0] * m[0] + k[1] * m[1] + k[2] * m[2] + k[3] * m[3] + k[4] * m[4]
         m = [x, m[0], m[1], m[2], m[3]]
     }
+}
+
+@inline(never)
+@overflow(wrap)
+priv fn pitch_filter_tail(mut out:[f32],k:[f32])->u64 {
+    let c0=std.simd.f32x8.splat(k[0])
+    let c1=std.simd.f32x8.splat(k[1])
+    let c2=std.simd.f32x8.splat(k[2])
+    let c3=std.simd.f32x8.splat(k[3])
+    let c4=std.simd.f32x8.splat(k[4])
+    let end=out.len()
+    while end>=13 {
+        let i=end-8
+        let v=std.simd.f32x8.load_slice(out,i)+c0*std.simd.f32x8.load_slice(out,i-1)+c1*std.simd.f32x8.load_slice(out,i-2)+c2*std.simd.f32x8.load_slice(out,i-3)+c3*std.simd.f32x8.load_slice(out,i-4)+c4*std.simd.f32x8.load_slice(out,i-5)
+        std.simd.f32x8.store_slice(v,mut out,i)
+        end=i
+    }
+    end
 }
 
 /// The two best lags by normalized correlation.
@@ -73,12 +92,13 @@ priv fn pitch_best(xcorr: [f32], y: [f32], len: u64) -> (u64, u64) {
 }
 
 @overflow(wrap)
-priv fn pitch_fine8(x:[f32],y:[f32],half:u64,a:u64,b:u64,mut t:[f32]) {
+priv fn pitch_fine8(x:[f32],y:[f32],half:u64,a:u64,b:u64,mut t:[f32])->u64 {
     let first=2*std.num.min(a,b)
     let second=2*std.num.max(a,b)
     let end=std.num.min(half,first+3)
     let lo=[if first<2 {0} else {first-2},std.num.max(end,if second<2 {0} else {second-2})]
     let hi=[end,std.num.min(half,second+3)]
+    let limit=hi[1]
     for i in 0..half {t[i]=0.0}
     for j in 0..2u64 {
         if lo[j]>=hi[j] {continue}
@@ -86,6 +106,7 @@ priv fn pitch_fine8(x:[f32],y:[f32],half:u64,a:u64,b:u64,mut t:[f32]) {
         let sums=std.simd.f32x8.to_array(plc_xcorr8(x,y,base))
         for i in lo[j]..hi[j] {t[i]=std.f32.max(-1.0,sums[i-base])}
     }
+    limit
 }
 
 /// The offset in `y`, below `most`, that matches `len` samples of `x` best; both are at half the sample rate, the result and the limits are at the full one.
@@ -135,8 +156,8 @@ priv fn pitch_search(x: [f32], y: [f32], len: u64, most: u64, mut t: [f32]) -> u
     }
     let (a, b) = pitch_best(t[c..c + lags], t[nx..c], nx)
     let half = most >> 1
-    pitch_fine8(x[..len>>1],y,half,a,b,mut t)
-    let (best, _) = pitch_best(t[..half], y, len >> 1)
+    let limit=pitch_fine8(x[..len>>1],y,half,a,b,mut t)
+    let (best, _) = pitch_best(t[..limit], y, len >> 1)
     let lag = 2 * best
     if best > 0 && best < half - 1 {
         let p = t[best - 1]

@@ -31,19 +31,30 @@ priv struct CeltShape {
 @overflow(wrap)
 priv fn shape_search(mut x: [f32], mut y: [f32], mut iy: [i32], k: i32) -> f32 {
     let n = x.len()
-    let negative = [false; 208]
-    let sum: f32 = 0.0
-    for j in 0..n {
-        negative[j] = x[j] < 0.0
-        x[j] = x[j].abs()
-        iy[j] = 0
-        y[j] = 0.0
-        sum += x[j]
+    let negative=[0u8;26]
+    let zero=std.simd.f32x8.splat(0.0)
+    let j=0u64
+    while j+8<=n {
+        let v=std.simd.f32x8.load_slice(x,j)
+        negative[j/8]=(v<zero).bitmask().to_u8()
+        std.simd.f32x8.store_slice(std.simd.f32x8.abs(v),mut x,j)
+        std.simd.f32x8.store_slice(zero,mut y,j)
+        std.simd.i32x8.store_slice(std.simd.i32x8.splat(0),mut iy,j)
+        j+=8
+    }
+    while j<n {
+        if x[j]<0.0 {negative[j/8]|=1u8<<(j%8).to_u8()}
+        x[j]=x[j].abs()
+        iy[j]=0
+        y[j]=0.0
+        j+=1
     }
     let xy: f32 = 0.0
     let yy: f32 = 0.0
     let left = k
     if k > n.to_i32() >> 1 {
+        let sum=0.0f32
+        for v in x {sum+=v}
         if !(sum > 1.0e-15 && sum < 64.0) {
             x.fill(0.0)
             x[0] = 1.0
@@ -73,7 +84,7 @@ priv fn shape_search(mut x: [f32], mut y: [f32], mut iy: [i32], k: i32) -> f32 {
         y[best] += 2.0
         iy[best] += 1
     }
-    for j in 0..n { if negative[j] { iy[j] = -iy[j] } }
+    fixed_pvq_restore_signs(mut iy[..n],negative)
     yy
 }
 
