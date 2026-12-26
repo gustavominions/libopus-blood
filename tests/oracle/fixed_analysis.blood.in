@@ -5,7 +5,7 @@ pub fn main() -> u8 needs {std.sys.Stdio} fails {std.sys.IoError} {
     for rate in [8000u64,16000,22050,32000,44100,48000,64000,96000] {
         for frame in [80u64,120,240,480,960,1024] {
             if celt_mode_new(rate,frame) is .Some(m) {
-                if m.logn.len()<13 {continue}
+                if celt_mode_view(m,CELT_STATIC_MODE_TABLES).logn.len()<13 {continue}
                 for lm in 0..m.max_lm+1 {
                     let n=m.short<<lm
                     let x=[0i32;2048]
@@ -23,8 +23,8 @@ pub fn main() -> u8 needs {std.sys.Stdio} fails {std.sys.IoError} {
                         if trial%2!=0 {
                             for c in 0..2u64 {
                                 for i in 0..m.effective {
-                                    let at=c*n+(m.bands[i].to_u64()<<lm)
-                                    let width=(m.bands[i+1]-m.bands[i]).to_u64()<<lm
+                                    let at=c*n+(celt_mode_view(m,CELT_STATIC_MODE_TABLES).bands[i].to_u64()<<lm)
+                                    let width=(celt_mode_view(m,CELT_STATIC_MODE_TABLES).bands[i+1]-celt_mode_view(m,CELT_STATIC_MODE_TABLES).bands[i]).to_u64()<<lm
                                     celt_fixed_renormalise(mut x[at..at+width],2147483647)
                                 }
                             }
@@ -32,9 +32,9 @@ pub fn main() -> u8 needs {std.sys.Stdio} fails {std.sys.IoError} {
                         for i in 0..m.effective {weight[i]=1+((i+trial)%16).to_i32()}
                         let ch=1+trial%2
                         let end=m.effective-trial%3
-                        let d=celt_fixed_spread(m,x,mut s,previous,end,ch,lm,trial%3!=0,weight)
+                        let d=celt_fixed_spread(celt_mode_view(m,CELT_STATIC_MODE_TABLES),x,mut s,previous,end,ch,lm,trial%3!=0,weight)
                         previous=d
-                        let stereo:i32=if celt_fixed_stereo_analysis(m,x,lm) {1} else {0}
+                        let stereo:i32=if celt_fixed_stereo_analysis(celt_mode_view(m,CELT_STATIC_MODE_TABLES),x,lm) {1} else {0}
                         let len=n+m.overlap
                         let input=[0i32;3072]
                         let tmp=[0i16;1536]
@@ -54,18 +54,18 @@ pub fn main() -> u8 needs {std.sys.Stdio} fails {std.sys.IoError} {
                         let out=[0i32;25]
                         let t=[0i32;208]
                         let t1=[0i32;208]
-                        let tf=celt_fixed_resolution(m.bands,x[tr.channel*n..(tr.channel+1)*n],end,tr.on,80+trial.to_i32()*12,lm,tr.estimate,weight,mut out,mut t,mut t1)
+                        let tf=celt_fixed_resolution(celt_mode_view(m,CELT_STATIC_MODE_TABLES).bands,x[tr.channel*n..(tr.channel+1)*n],end,tr.on,80+trial.to_i32()*12,lm,tr.estimate,weight,mut out,mut t,mut t1)
                         let h:u64=14695981039346656037
                         for i in 0..end {h=(h^out[i].to_u32().to_u64())*1099511628211}
                         let log=[0i32;50]
                         let old=[0i32;50]
-                        for i in 0..ch*m.logn.len() {
+                        for i in 0..ch*celt_mode_view(m,CELT_STATIC_MODE_TABLES).logn.len() {
                             seed=celt_rand(seed)
                             log[i]=((seed&65535).to_i32()-32768)<<10
                             seed=celt_rand(seed)
                             old[i]=((seed&65535).to_i32()-32768)<<10
                         }
-                        let jump:i32=if celt_fixed_energy_jump(log,old,trial%2,end,ch,m.logn.len()) {1} else {0}
+                        let jump:i32=if celt_fixed_energy_jump(log,old,trial%2,end,ch,celt_mode_view(m,CELT_STATIC_MODE_TABLES).logn.len()) {1} else {0}
                         let tr_on:i32=if tr.on {1} else {0}
                         let tr_weak:i32=if tr.weak {1} else {0}
                         let tf_sel:i32=if tf {1} else {0}

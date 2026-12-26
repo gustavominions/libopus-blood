@@ -2,7 +2,7 @@ namespace opus
 @overflow(wrap)
 pub fn main() -> u8 needs {std.sys.Stdio} fails {std.sys.IoError} {
     let mode=match celt_mode_new_qext(96000,1920) {.Some(v)=>v,_=>return 1}
-    let m=match celt_fixed_mdct_new_mode(mode,true) {.Some(v)=>v,_=>return 1}
+    let m=match celt_fixed_mdct_new_mode(celt_mode_view(mode,CELT_STATIC_MODE_TABLES),true) {.Some(v)=>v,_=>return 1}
     for t in 0..128u64 {
         let n=240*(1+t%8)
         let p0=15+t*31%700
@@ -24,7 +24,7 @@ pub fn main() -> u8 needs {std.sys.Stdio} fails {std.sys.IoError} {
         let h:u64=14695981039346656037
         for v in x[2048..2048+n] {h=(h^v.to_u32().to_u64())*1099511628211}
         std.sys.Stdio.write_out(std.bytes.of_str("$t $h\n"))?
-        celt_comb_qext96(mut y,2048,n,CeltComb {period:p0,gain:g0.to_f32()/32768.0,tapset:tap0},CeltComb {period:p1,gain:g1.to_f32()/32768.0,tapset:tap1},mode.window)
+        celt_comb_qext96(mut y,2048,n,CeltComb {period:p0,gain:g0.to_f32()/32768.0,tapset:tap0},CeltComb {period:p1,gain:g1.to_f32()/32768.0,tapset:tap1},celt_mode_view(mode,CELT_STATIC_MODE_TABLES).window)
         h=14695981039346656037
         for v in y[2048..2048+n] {h=(h^v.to_bits().to_u64())*1099511628211}
         std.sys.Stdio.write_out(std.bytes.of_str("$t $h\n"))?

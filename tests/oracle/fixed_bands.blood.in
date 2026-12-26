@@ -6,7 +6,7 @@ pub fn main() -> u8 needs { std.sys.Stdio } fails { std.sys.IoError } {
         for frame in [80u64,120,160,240,320,480,512,720,960,1024] {
             if celt_mode_new(rate,frame) is .Some(m) {
                 let end=m.effective
-                let stride=m.bands.len()-1
+                let stride=celt_mode_view(m,CELT_STATIC_MODE_TABLES).bands.len()-1
                 for lm in 0..m.max_lm+1 {
                     let n=m.short<<lm
                     for chans in [1u64,2] {
@@ -22,14 +22,14 @@ pub fn main() -> u8 needs { std.sys.Stdio } fails { std.sys.IoError } {
                                 let v=(seed&65535).to_i32()-32768
                                 input[i]=match trial { 0=>0,1=>v>>13,2=>v<<8,_=>v<<10 }
                             }
-                            celt_fixed_band_energy(m,input,mut amp,end,chans,lm)
-                            celt_fixed_normalise(m,input,mut norm,amp,end,chans,lm)
+                            celt_fixed_band_energy(celt_mode_view(m,CELT_STATIC_MODE_TABLES),input,mut amp,end,chans,lm)
+                            celt_fixed_normalise(celt_mode_view(m,CELT_STATIC_MODE_TABLES),input,mut norm,amp,end,chans,lm)
                             celt_fixed_amp_log(amp,mut log,end,end,stride,chans)
                             let start:u64=if trial==2 { 2 } else { 0 }
                             let down:u64=if trial==3 { 2 } else { 1 }
                             let silent=trial==0
                             for c in 0..chans {
-                                celt_fixed_denormalise(m,norm[c*n..(c+1)*n],mut out[c*n..(c+1)*n],log[c*stride..(c+1)*stride],start,end,lm,down,silent,false)
+                                celt_fixed_denormalise(celt_mode_view(m,CELT_STATIC_MODE_TABLES),norm[c*n..(c+1)*n],mut out[c*n..(c+1)*n],log[c*stride..(c+1)*stride],start,end,lm,down,silent,false)
                             }
                             std.sys.Stdio.write_out(std.bytes.of_str("$rate $frame $lm $chans $trial\n"))?
                             for i in 0..stride*chans {

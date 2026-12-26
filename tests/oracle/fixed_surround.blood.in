@@ -7,7 +7,7 @@ pub fn main() -> u8 needs { std.sys.Stdio } fails { std.sys.IoError } {
             for units in [1u64,2,4,8,16,24,48] {
                 let s=FixedSurroundState {}
                 let mode=match celt_mode_new(48000,960) {.Some(v)=>v,_=>return 2}
-                let m=match celt_fixed_mdct_new(mode) {.Some(v)=>v,_=>return 3}
+                let m=match celt_fixed_mdct_new(celt_mode_view(mode,CELT_STATIC_MODE_TABLES)) {.Some(v)=>v,_=>return 3}
                 let n = rate*units/400
                 let pcm = Vec.filled(n*channels,0i16)
                 let seed: u32 = 0x923a71ef
@@ -18,7 +18,7 @@ pub fn main() -> u8 needs { std.sys.Stdio } fails { std.sys.IoError } {
                         seed ^= seed<<5
                         pcm[i] = if frame==2 { 0 } else { (((seed&65535).to_i32()-32768)/(1+((i%channels)*2).to_i32())).to_i16() }
                     }
-                    fixed_surround_analysis(mut s,mode,m,channels,rate,n,pcm)
+                    fixed_surround_analysis(mut s,celt_mode_view(mode,CELT_STATIC_MODE_TABLES),m,channels,rate,n,pcm)
                     for i in 0..channels*21 {
                         let v = s.mask[i]
                         std.sys.Stdio.write_out(std.bytes.of_str("$v "))?

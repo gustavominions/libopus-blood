@@ -29,7 +29,7 @@ pub fn main() -> u8 needs {std.sys.Stdio,std.sys.Fs} fails {std.sys.IoError} {
         }
         if m.overlap!=ov||m.short<<lm!=n||lm>m.max_lm {return 1}
         for i in 0..n+ov {x[i]=f32.from_bits(neural_u32(data,at));at+=4}
-        if !celt_transform_forward(m,mut k,x[..n+ov],lm,mut freq[..n]) {return 2}
+        if !celt_transform_forward(celt_mode_view(m,CELT_STATIC_MODE_TABLES),mut k,x[..n+ov],lm,mut freq[..n]) {return 2}
         let diff:f32=0.0
         if rate==48000&&m.short==120&&m.max_lm==3 {
             celt_mdct_mode(mut standard_fft,x[..n+ov],n,mut standard_freq,0,1,qext)
@@ -43,7 +43,7 @@ pub fn main() -> u8 needs {std.sys.Stdio,std.sys.Fs} fails {std.sys.IoError} {
             at+=4
         }
         for i in 0..ov/2 {out[i]=x[i]}
-        if !celt_transform_backward(m,mut k,freq[..n],lm,mut out[..n+ov/2]) {return 3}
+        if !celt_transform_backward(celt_mode_view(m,CELT_STATIC_MODE_TABLES),mut k,freq[..n],lm,mut out[..n+ov/2]) {return 3}
         for i in 0..n+ov/2 {
             let ref=f32.from_bits(neural_u32(data,at))
             diff=std.f32.max(diff,(out[i]-ref).abs())

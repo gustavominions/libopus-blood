@@ -12,7 +12,7 @@ pub fn main() -> u8 needs { std.sys.Stdio } fails { std.sys.IoError } {
     for rate in [8000u64,16000,22050,32000,44100,48000,64000,96000] {
         for frame in [80u64,120,160,240,320,480,720,960] {
             if celt_mode_new(rate,frame) is .Some(m) {
-                let mode=CeltBandView {bands:m.bands,logn:m.logn,cache_index:m.cache_index,cache_bits:m.cache_bits}
+                let mode=CeltBandView {bands:celt_mode_view(m,CELT_STATIC_MODE_TABLES).bands,logn:celt_mode_view(m,CELT_STATIC_MODE_TABLES).logn,cache_index:celt_mode_view(m,CELT_STATIC_MODE_TABLES).cache_index,cache_bits:celt_mode_view(m,CELT_STATIC_MODE_TABLES).cache_bits}
                 for lm in 0..m.max_lm+1 {
                     for ch in [1u64,2] {
                         for trial in 0..10u64 {
@@ -43,14 +43,14 @@ pub fn main() -> u8 needs { std.sys.Stdio } fails { std.sys.IoError } {
                             s.band=CeltBand {intensity:a.intensity,spread,seed,no_inversion:trial%2==1}
                             for c in 0..ch {
                                 for b in start..end {
-                                    let at=c*CELT_RIGHT+(m.bands[b].to_u64()<<lm)
-                                    let n=(m.bands[b+1]-m.bands[b]).to_u64()<<lm
+                                    let at=c*CELT_RIGHT+(celt_mode_view(m,CELT_STATIC_MODE_TABLES).bands[b].to_u64()<<lm)
+                                    let n=(celt_mode_view(m,CELT_STATIC_MODE_TABLES).bands[b+1]-celt_mode_view(m,CELT_STATIC_MODE_TABLES).bands[b]).to_u64()<<lm
                                     for i in at..at+n {
                                         seed=celt_rand(seed)
                                         s.w[i]=((seed&65535).to_i32()-32768)<<7
                                     }
                                     celt_fixed_renormalise(mut s.w[at..at+n],2147483647)
-                                    s.energy[c*m.logn.len()+b]=if trial==7 && b%3==0 && c==0 {1} else {4096+(seed&16383).to_i32()}
+                                    s.energy[c*celt_mode_view(m,CELT_STATIC_MODE_TABLES).logn.len()+b]=if trial==7 && b%3==0 && c==0 {1} else {4096+(seed&16383).to_i32()}
                                 }
                             }
                             let complexity=if trial%2==0 {4} else {9}
@@ -65,8 +65,8 @@ pub fn main() -> u8 needs { std.sys.Stdio } fails { std.sys.IoError } {
                             std.sys.Stdio.write_out(std.bytes.of_str("${std.text.from_utf8_lossy(bytes.view_of())}\n"))?
                             for b in start..end {
                                 for c in 0..ch {
-                                    let at=c*CELT_RIGHT+(m.bands[b].to_u64()<<lm)
-                                    let n=(m.bands[b+1]-m.bands[b]).to_u64()<<lm
+                                    let at=c*CELT_RIGHT+(celt_mode_view(m,CELT_STATIC_MODE_TABLES).bands[b].to_u64()<<lm)
+                                    let n=(celt_mode_view(m,CELT_STATIC_MODE_TABLES).bands[b+1]-celt_mode_view(m,CELT_STATIC_MODE_TABLES).bands[b]).to_u64()<<lm
                                     let h=if s.resynth {fixed_shape_digest(s.w[at..at+n])} else {0u64}
                                     std.sys.Stdio.write_out(std.bytes.of_str("${masks[b*ch+c]} $h\n"))?
                                 }

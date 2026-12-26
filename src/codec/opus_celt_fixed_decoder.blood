@@ -80,22 +80,22 @@ priv struct CeltFixedDecoderScratch {
     right:[i32;2160]=[0;2160]
 }
 
-priv fn celt_fixed_decoder_new(mode:CeltMode,chans:u64) -> CeltFixedDecoder {
-    CeltFixedDecoder {chans,coded:chans,no_inversion:chans==1,end:mode.effective,mem:Vec.filled(chans*(celt_mode_history(mode)+mode.overlap),0i32)}
+priv fn celt_fixed_decoder_new(mode:CeltModeView,chans:u64) -> CeltFixedDecoder {
+    CeltFixedDecoder {chans,coded:chans,no_inversion:chans==1,end:mode.effective,mem:Vec.filled(chans*(celt_view_history(mode)+mode.overlap),0i32)}
 }
 
-priv fn celt_fixed_decoder_lazy(mode:CeltMode,chans:u64)->CeltFixedDecoder {
+priv fn celt_fixed_decoder_lazy(mode:CeltModeView,chans:u64)->CeltFixedDecoder {
     CeltFixedDecoder {chans,coded:chans,no_inversion:chans==1,end:mode.effective,mem:Vec.new<i32>()}
 }
 
-priv fn celt_fixed_decoder_prepare(mut s:CeltFixedDecoder,mode:CeltMode) {
-    if s.mem.is_empty() {s.mem=Vec.filled(s.chans*(celt_mode_history(mode)+mode.overlap),0i32)}
+priv fn celt_fixed_decoder_prepare(mut s:CeltFixedDecoder,mode:CeltModeView) {
+    if s.mem.is_empty() {s.mem=Vec.filled(s.chans*(celt_view_history(mode)+mode.overlap),0i32)}
 }
 
-priv fn celt_fixed_decoder_reset(mut s:CeltFixedDecoder,mode:CeltMode) {
+priv fn celt_fixed_decoder_reset(mut s:CeltFixedDecoder,mode:CeltModeView) {
     let c=celt_fixed_decoder_lazy(mode,s.chans)
     let history=move s.mem
-    let size=s.chans*(celt_mode_history(mode)+mode.overlap)
+    let size=s.chans*(celt_view_history(mode)+mode.overlap)
     if !history.is_empty() {
         if history.len()!=size {history=Vec.filled(size,0i32)}
         else {history.items.fill(0)}
@@ -111,19 +111,19 @@ priv fn celt_fixed_decoder_reset(mut s:CeltFixedDecoder,mode:CeltMode) {
 }
 
 @overflow(wrap)
-priv fn celt_fixed_packet(mut s: CeltFixedDecoder,mode: CeltMode,m:CeltFixedMdct,mut k: CeltFixedDecoderScratch,packet: [u8],requested: u64,mut pcm:[i16]) -> Option<u64> {
+priv fn celt_fixed_packet(mut s: CeltFixedDecoder,mode: CeltModeView,m:CeltFixedMdct,mut k: CeltFixedDecoderScratch,packet: [u8],requested: u64,mut pcm:[i16]) -> Option<u64> {
     let empty=[0i32;1]
     celt_fixed_packet_output(mut s,mode,m,mut k,packet,requested,mut pcm,mut empty[..0])
 }
 
 @overflow(wrap)
-priv fn celt_fixed_packet24(mut s:CeltFixedDecoder,mode:CeltMode,m:CeltFixedMdct,mut k:CeltFixedDecoderScratch,packet:[u8],requested:u64,mut pcm:[i32]) -> Option<u64> {
+priv fn celt_fixed_packet24(mut s:CeltFixedDecoder,mode:CeltModeView,m:CeltFixedMdct,mut k:CeltFixedDecoderScratch,packet:[u8],requested:u64,mut pcm:[i32]) -> Option<u64> {
     let empty=[0i16;1]
     celt_fixed_packet_output(mut s,mode,m,mut k,packet,requested,mut empty[..0],mut pcm)
 }
 
 @overflow(wrap)
-priv fn celt_fixed_packet_output(mut s:CeltFixedDecoder,mode:CeltMode,m:CeltFixedMdct,mut k:CeltFixedDecoderScratch,packet:[u8],requested:u64,mut pcm:[i16],mut res:[i32]) -> Option<u64> {
+priv fn celt_fixed_packet_output(mut s:CeltFixedDecoder,mode:CeltModeView,m:CeltFixedMdct,mut k:CeltFixedDecoderScratch,packet:[u8],requested:u64,mut pcm:[i16],mut res:[i32]) -> Option<u64> {
 
     if mode.qext&&s.signalling&&!packet.is_empty() {
         let p=opus_parse_packet(packet)?
@@ -201,7 +201,7 @@ priv fn celt_fixed_packet_output(mut s:CeltFixedDecoder,mode:CeltMode,m:CeltFixe
 @overflow(wrap)
 priv fn celt_fixed_decode(
     mut s: CeltFixedDecoder,
-    mode: CeltMode,
+    mode: CeltModeView,
     m:CeltFixedMdct,
     mut k: CeltFixedDecoderScratch,
     mut r: OpusRange,
@@ -218,7 +218,7 @@ priv fn celt_fixed_decode(
 @overflow(wrap)
 priv fn celt_fixed_decode_accum(
     mut s: CeltFixedDecoder,
-    mode: CeltMode,
+    mode: CeltModeView,
     m:CeltFixedMdct,
     mut k: CeltFixedDecoderScratch,
     mut r: OpusRange,
@@ -236,7 +236,7 @@ priv fn celt_fixed_decode_accum(
 
 @overflow(wrap)
 priv fn celt_fixed_decode_res(
-    mut s:CeltFixedDecoder,mode:CeltMode,m:CeltFixedMdct,mut k:CeltFixedDecoderScratch,mut r:OpusRange,
+    mut s:CeltFixedDecoder,mode:CeltModeView,m:CeltFixedMdct,mut k:CeltFixedDecoderScratch,mut r:OpusRange,
     bytes:u64,mut pcm:[i32],n:u64,chans:u64,start:u64,end:u64,accum:bool,res24:bool,
 ) -> bool {
     let empty=[0i16;1]
@@ -245,7 +245,7 @@ priv fn celt_fixed_decode_res(
 
 @overflow(wrap)
 priv fn celt_fixed_decode_output(
-    mut s:CeltFixedDecoder,mode:CeltMode,m:CeltFixedMdct,mut k:CeltFixedDecoderScratch,mut r:OpusRange,
+    mut s:CeltFixedDecoder,mode:CeltModeView,m:CeltFixedMdct,mut k:CeltFixedDecoderScratch,mut r:OpusRange,
     bytes:u64,mut pcm:[i16],mut res:[i32],n:u64,chans:u64,start:u64,end:u64,accum:bool,res24:bool,
 ) -> bool {
     celt_fixed_decode_output_ext(mut s,mode,m,mut k,mut r,bytes,mut pcm,mut res,n,chans,start,end,accum,res24,[])
@@ -253,7 +253,7 @@ priv fn celt_fixed_decode_output(
 
 @overflow(wrap)
 priv fn celt_fixed_decode_output_ext(
-    mut s:CeltFixedDecoder,mode:CeltMode,m:CeltFixedMdct,mut k:CeltFixedDecoderScratch,mut r:OpusRange,
+    mut s:CeltFixedDecoder,mode:CeltModeView,m:CeltFixedMdct,mut k:CeltFixedDecoderScratch,mut r:OpusRange,
     bytes:u64,mut pcm:[i16],mut res:[i32],n:u64,chans:u64,start:u64,end:u64,accum:bool,res24:bool,payload:[u8],
 ) -> bool {
     let lm:u64=0
@@ -335,7 +335,7 @@ priv fn celt_fixed_decode_output_ext(
     celt_fixed_fine_decode(mut r,mut s.energy,start,end,stride,chans,a.fine,[])
 
     let band = CeltBand { intensity: a.intensity, spread, seed: s.rng, no_inversion: s.no_inversion }
-    let layout=celt_mode_layout(mode)
+    let layout=celt_view_layout(mode)
     let view=CeltBandView { bands:mode.bands, logn:mode.logn, cache_index:mode.cache_index, cache_bits:mode.cache_bits,standard_cache:mode.standard_cache,layout }
     let has_payload=!payload.is_empty()
     let q=QextBandDec {r:OpusRange.new(payload),enabled:m.qext,total:(payload.len()*64).to_i32()}
@@ -361,7 +361,7 @@ priv fn celt_fixed_decode_output_ext(
         masks=celt_fixed_all_bands_mode_ext(view,mut band,mut r,mut k.w,start,end,chans,a,tf,transient,(total<<3)-anti,lm,mut q,extra.pulses[..stride],cap)
         if high_end!=0 {
             let h_layout=if high_end>2 {2048} else {layout}
-            let scratch_at=if celt_mode_qscale(mode)==1&&high_end>2 {hb[1].to_u64()<<lm} else {CELT_NONE}
+            let scratch_at=if celt_view_qscale(mode)==1&&high_end>2 {hb[1].to_u64()<<lm} else {CELT_NONE}
             let hv=if mode.short*48000==90*mode.rate {
                 CeltBandView {bands:hb,logn:hl,cache_index:QEXT180_CACHE_INDEX,cache_bits:QEXT180_CACHE_BITS,layout:h_layout,scratch_at}
             } else {CeltBandView {bands:hb,logn:hl,cache_index:QEXT_CACHE_INDEX50,cache_bits:QEXT_CACHE_BITS50,layout:h_layout,scratch_at}}
@@ -373,7 +373,7 @@ priv fn celt_fixed_decode_output_ext(
             celt_fixed_fine_decode(mut q.r,mut s.qext_energy,0,high_end,14,chans,extra.fine[stride..],[])
             let dummy=QextBandDec {r:OpusRange.new([]),enabled:true,highband:true}
             band.intensity=high_intensity
-            if mode.short==180&&celt_mode_qscale(mode)==2&&chans==2 {
+            if mode.short==180&&celt_view_qscale(mode)==2&&chans==2 {
                 let contiguous=[0i32;8608]
                 for c in 0..chans {for j in 0..n {contiguous[c*n+j]=k.w[c*layout+j]}}
                 hv.layout=n
@@ -388,7 +388,7 @@ priv fn celt_fixed_decode_output_ext(
                     for j in hb[0].to_u64()<<lm..hb[2].to_u64()<<lm {k.w[c*layout+j]=high[c*2048+j]}
                 }
             } else {let _=celt_fixed_all_bands_mode_ext(hv,mut band,mut q.r,mut k.w,0,high_end,chans,alloc,[0i32;25],transient,q.total,lm,mut dummy,[],[])}
-            if celt_mode_qscale(mode)==1 {high_end=2}
+            if celt_view_qscale(mode)==1 {high_end=2}
 
         }
     } else if m.qext {
@@ -404,8 +404,8 @@ priv fn celt_fixed_decode_output_ext(
     if silence { for i in 0..chans * stride { s.energy[i] = -28*CELT_FIX_UNIT } }
 
     if !celt_fixed_decoder_synthesis_ext(mut s,mode,m,mut k,n,lm,chans,start,end,transient,silence,high_end) { return false }
-    let size=celt_mode_history(mode)+mode.overlap
-    let at=celt_mode_history(mode)-n
+    let size=celt_view_history(mode)+mode.overlap
+    let at=celt_view_history(mode)-n
     s.comb.period=std.num.max(15,s.comb.period)
     s.comb_old.period=std.num.max(15,s.comb_old.period)
     for c in 0..s.chans {
@@ -448,16 +448,16 @@ priv fn celt_fixed_decode_output_ext(
 
 
 @overflow(wrap)
-priv fn celt_fixed_decoder_synthesis(mut s:CeltFixedDecoder,mode:CeltMode,m:CeltFixedMdct,mut k:CeltFixedDecoderScratch,n:u64,lm:u64,chans:u64,
+priv fn celt_fixed_decoder_synthesis(mut s:CeltFixedDecoder,mode:CeltModeView,m:CeltFixedMdct,mut k:CeltFixedDecoderScratch,n:u64,lm:u64,chans:u64,
     start:u64,end:u64,transient:bool,silence:bool) -> bool {
     celt_fixed_decoder_synthesis_ext(mut s,mode,m,mut k,n,lm,chans,start,end,transient,silence,0)
 }
 
 @overflow(wrap)
-priv fn celt_fixed_decoder_synthesis_ext(mut s:CeltFixedDecoder,mode:CeltMode,m:CeltFixedMdct,mut k:CeltFixedDecoderScratch,n:u64,lm:u64,chans:u64,
+priv fn celt_fixed_decoder_synthesis_ext(mut s:CeltFixedDecoder,mode:CeltModeView,m:CeltFixedMdct,mut k:CeltFixedDecoderScratch,n:u64,lm:u64,chans:u64,
     start:u64,end:u64,transient:bool,silence:bool,high_end:u64) -> bool {
-    let size=celt_mode_history(mode)+mode.overlap
-    let at=celt_mode_history(mode)-n
+    let size=celt_view_history(mode)+mode.overlap
+    let at=celt_view_history(mode)-n
     for c in 0..s.chans { s.mem.copy_within(c*size,c*size+n,size-n) }
     if s.fold { celt_fixed_plc_fold(mut s,m,n) }
     let tail=mode.overlap/2
@@ -490,17 +490,17 @@ priv fn celt_fixed_decoder_synthesis_ext(mut s:CeltFixedDecoder,mode:CeltMode,m:
 }
 
 @overflow(wrap)
-priv fn celt_fixed_decoder_output(mut s:CeltFixedDecoder,mode:CeltMode,mut pcm:[i16],n:u64,accum:bool) {
-    let size=celt_mode_history(mode)+mode.overlap
-    let at=celt_mode_history(mode)-n
-    s.preemph[0]=celt_fixed_deemphasis_mode(mode.rate,s.mem[at..celt_mode_history(mode)],mut pcm,s.chans,s.downsample,s.preemph[0],accum,mode.qext)
+priv fn celt_fixed_decoder_output(mut s:CeltFixedDecoder,mode:CeltModeView,mut pcm:[i16],n:u64,accum:bool) {
+    let size=celt_view_history(mode)+mode.overlap
+    let at=celt_view_history(mode)-n
+    s.preemph[0]=celt_fixed_deemphasis_mode(mode.rate,s.mem[at..celt_view_history(mode)],mut pcm,s.chans,s.downsample,s.preemph[0],accum,mode.qext)
     if s.chans==2 {
-        s.preemph[1]=celt_fixed_deemphasis_mode(mode.rate,s.mem[size+at..size+celt_mode_history(mode)],mut pcm[1..],s.chans,s.downsample,s.preemph[1],accum,mode.qext)
+        s.preemph[1]=celt_fixed_deemphasis_mode(mode.rate,s.mem[size+at..size+celt_view_history(mode)],mut pcm[1..],s.chans,s.downsample,s.preemph[1],accum,mode.qext)
     }
 }
 
 @overflow(wrap)
-priv fn celt_fixed_noise_plc(mut s:CeltFixedDecoder,mode:CeltMode,m:CeltFixedMdct,mut k:CeltFixedDecoderScratch,n:u64,lm:u64,start:u64,end:u64) -> bool {
+priv fn celt_fixed_noise_plc(mut s:CeltFixedDecoder,mode:CeltModeView,m:CeltFixedMdct,mut k:CeltFixedDecoderScratch,n:u64,lm:u64,start:u64,end:u64) -> bool {
     let stride=mode.bands.len()-1
     let decay=(1i32<<lm.to_i32())*(CELT_FIX_UNIT>>4)
     if !s.noise { decay+=fix_max(CELT_FIX_UNIT,fix_min(160,s.lost)*(CELT_FIX_UNIT>>4)) }
@@ -523,11 +523,11 @@ priv fn celt_fixed_noise_plc(mut s:CeltFixedDecoder,mode:CeltMode,m:CeltFixedMdc
     s.rng=seed
     let channels=s.chans
     if !celt_fixed_decoder_synthesis(mut s,mode,m,mut k,n,lm,channels,start,end,false,false) { return false }
-    let size=celt_mode_history(mode)+mode.overlap
+    let size=celt_view_history(mode)+mode.overlap
     s.comb.period=std.num.max(15,s.comb.period)
     s.comb_old.period=std.num.max(15,s.comb_old.period)
     for c in 0..s.chans {
-        let at=c*size+celt_mode_history(mode)-n
+        let at=c*size+celt_view_history(mode)-n
         celt_fixed_comb_mode(mut s.mem,at,mode.short,s.comb_old,s.comb,m)
         if lm!=0 { celt_fixed_comb_mode(mut s.mem,at+mode.short,n-mode.short,s.comb,s.comb,m) }
     }

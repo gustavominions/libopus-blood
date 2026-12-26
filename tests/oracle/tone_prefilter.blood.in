@@ -39,7 +39,7 @@ pub fn main() -> u8 needs { std.sys.Stdio } fails { std.sys.IoError } {
                         let bytes:i32=if trial==1 { 20 } else { 100 }
                         let tapset=trial%3
                         e.s.spread.tapset=tapset
-                        let (comb,code)=enc_prefilter_mode(mut e,mut k.x,mut k.pre,mut k.t,mut k.t1,n,DYN_ENC_IN,m.short,m.window,enabled,bytes,tone,estimate,1)
+                        let (comb,code)=enc_prefilter_mode(mut e,mut k.x,mut k.pre,mut k.t,mut k.t1,n,DYN_ENC_IN,m.short,celt_mode_view(m,CELT_STATIC_MODE_TABLES).window,enabled,bytes,tone,estimate,1)
                         e.s.comb=comb
                         let period=comb.period
                         let gain=comb.gain

@@ -6,12 +6,12 @@ pub fn main() -> u8 needs { std.sys.Stdio } fails { std.sys.IoError } {
     for rate in [8000u64,16000,22050,32000,44100,48000,64000,96000] {
         for frame in [120u64,160,240,320,480,512,720,960,1024] {
             if celt_mode_new(rate,frame) is .Some(m) {
-                let view=CeltRateView { bands:m.bands, allocation:m.allocation, logn:m.logn }
-                let mode=CeltBandView { bands:m.bands, logn:m.logn, cache_index:m.cache_index, cache_bits:m.cache_bits }
+                let view=CeltRateView { bands:celt_mode_view(m,CELT_STATIC_MODE_TABLES).bands, allocation:celt_mode_view(m,CELT_STATIC_MODE_TABLES).allocation, logn:celt_mode_view(m,CELT_STATIC_MODE_TABLES).logn }
+                let mode=CeltBandView { bands:celt_mode_view(m,CELT_STATIC_MODE_TABLES).bands, logn:celt_mode_view(m,CELT_STATIC_MODE_TABLES).logn, cache_index:celt_mode_view(m,CELT_STATIC_MODE_TABLES).cache_index, cache_bits:celt_mode_view(m,CELT_STATIC_MODE_TABLES).cache_bits }
                 for lm in 0..m.max_lm+1 {
                     for ch in [1u64,2] {
                         let end=m.effective
-                        let cap=celt_mode_caps(m,lm,ch)
+                        let cap=celt_mode_caps(celt_mode_view(m,CELT_STATIC_MODE_TABLES),lm,ch)
                         let start:u64=0
                         let offsets=[0i32;25]
                         let tf=[0i32;25]
@@ -28,8 +28,8 @@ pub fn main() -> u8 needs { std.sys.Stdio } fails { std.sys.IoError } {
                         s.band=CeltBand { intensity:a.intensity,spread,seed,no_inversion:false }
                         for c in 0..ch {
                             for b in 0..end {
-                                let at=c*CELT_RIGHT+(m.bands[b].to_u64()<<lm)
-                                let n=(m.bands[b+1]-m.bands[b]).to_u64()<<lm
+                                let at=c*CELT_RIGHT+(celt_mode_view(m,CELT_STATIC_MODE_TABLES).bands[b].to_u64()<<lm)
+                                let n=(celt_mode_view(m,CELT_STATIC_MODE_TABLES).bands[b+1]-celt_mode_view(m,CELT_STATIC_MODE_TABLES).bands[b]).to_u64()<<lm
                                 for i in at..at+n {
                                     seed^=seed<<13
                                     seed^=seed>>17
@@ -37,7 +37,7 @@ pub fn main() -> u8 needs { std.sys.Stdio } fails { std.sys.IoError } {
                                     s.w[i]=((seed&65535).to_i32()-32768).to_f32()/32768.0
                                 }
                                 celt_renormalise(mut s.w[at..at+n],1.0)
-                                s.energy[c*m.logn.len()+b]=1.0
+                                s.energy[c*celt_mode_view(m,CELT_STATIC_MODE_TABLES).logn.len()+b]=1.0
                             }
                         }
                         shape_all_bands_mode(mode,mut s,mut r,start,end,ch,a,tf,transient,total,lm,4)

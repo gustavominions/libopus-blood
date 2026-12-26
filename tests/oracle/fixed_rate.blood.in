@@ -26,7 +26,7 @@ pub fn main() -> u8 needs {std.sys.Stdio} fails {std.sys.IoError} {
                         let old=[0i32;50]
                         let surround=[0i32;25]
                         let x=[0i32;2048]
-                        for i in 0..ch*m.logn.len() {
+                        for i in 0..ch*celt_mode_view(m,CELT_STATIC_MODE_TABLES).logn.len() {
                             seed=celt_rand(seed);log[i]=((seed&65535).to_i32()-32768)<<12
                             seed=celt_rand(seed);log2[i]=((seed&65535).to_i32()-32768)<<12
                             seed=celt_rand(seed);old[i]=((seed&65535).to_i32()-32768)<<12
@@ -34,8 +34,8 @@ pub fn main() -> u8 needs {std.sys.Stdio} fails {std.sys.IoError} {
                         for i in 0..end {seed=celt_rand(seed);surround[i]=if trial%5==0 {(seed&65535).to_i32()<<9} else {0}}
                         for c in 0..ch {
                             for i in 0..end {
-                                let at=c*n+(m.bands[i].to_u64()<<lm)
-                                let len=(m.bands[i+1]-m.bands[i]).to_u64()<<lm
+                                let at=c*n+(celt_mode_view(m,CELT_STATIC_MODE_TABLES).bands[i].to_u64()<<lm)
+                                let len=(celt_mode_view(m,CELT_STATIC_MODE_TABLES).bands[i+1]-celt_mode_view(m,CELT_STATIC_MODE_TABLES).bands[i]).to_u64()<<lm
                                 for j in at..at+len {seed=celt_rand(seed);x[j]=((seed&65535).to_i32()-32768)<<6}
                                 celt_fixed_renormalise(mut x[at..at+len],2147483647)
                             }
@@ -48,13 +48,13 @@ pub fn main() -> u8 needs {std.sys.Stdio} fails {std.sys.IoError} {
                         let constrained=trial%4<2
                         let lfe=trial%7==0
                         let tone=CeltFixedTone {frequency:trial.to_i32()*871,strength:if trial%4==0 {530000000} else {0}}
-                        let b=celt_fixed_boosts(m,log,log2,old,start,end,ch,lm,lsb,transient,vbr,constrained,bytes,lfe,surround,tone)
+                        let b=celt_fixed_boosts(celt_mode_view(m,CELT_STATIC_MODE_TABLES),log,log2,old,start,end,ch,lm,lsb,transient,vbr,constrained,bytes,lfe,surround,tone)
                         let estimate=(trial%9).to_i32()*1920
                         let masking=((trial%7).to_i32()-3)*(CELT_FIX_UNIT>>3)
                         let bitrate=16000+trial.to_i32()*3400
                         let intensity=end-trial%4
-                        let trim=celt_fixed_trim(m,x,log,end,lm,ch,mut saving,estimate,intensity,bitrate,masking)
-                        let v=celt_fixed_vbr_target(m,bytes*64,lm,bitrate,if trial%3==0 {0} else {end},ch,intensity,constrained,saving,b.total,estimate,b.depth,lfe,trial%4==0,masking,masking*2,false)
+                        let trim=celt_fixed_trim(celt_mode_view(m,CELT_STATIC_MODE_TABLES),x,log,end,lm,ch,mut saving,estimate,intensity,bitrate,masking)
+                        let v=celt_fixed_vbr_target(celt_mode_view(m,CELT_STATIC_MODE_TABLES),bytes*64,lm,bitrate,if trial%3==0 {0} else {end},ch,intensity,constrained,saving,b.total,estimate,b.depth,lfe,trial%4==0,masking,masking*2,false)
                         let h=fixed_rate_digest(b.offsets)
                         let imp=fixed_rate_digest(b.importance)
                         let spread=fixed_rate_digest(b.spread_weight)

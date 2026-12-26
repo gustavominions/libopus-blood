@@ -234,7 +234,7 @@ priv fn opus_fixed_multi_run_parallel(mut d:OpusFixedMultiDecoder,packet:[u8],ca
                 } else {items[g].decoders.push(FixedDecodeTransaction {state:decoders[stream].state.clone()})}
                 items[g].valid[slot]=true
                 let upgrade=std.mem.take(mut items[g].decoders[slot].upgrade)
-                let got=opus_fixed_decode_packet_inner(mut items[g].decoders[slot].state,decoders[stream].mode,decoders[stream].mdct,mut upgrade,mut scratch[0],packet[offsets[stream]..offsets[stream+1]],parsed[stream])
+                let got=opus_fixed_decode_packet_inner(mut items[g].decoders[slot].state,celt_mode_view(decoders[stream].mode,CELT_STATIC_MODE_TABLES),decoders[stream].mdct,mut upgrade,mut scratch[0],packet[offsets[stream]..offsets[stream+1]],parsed[stream])
                 let ok=got is .Some(_)
                 items[g].decoders[slot].upgrade=upgrade
                 items[g].done+=1
@@ -814,7 +814,7 @@ priv fn fixed_multi_encode_streams_prefix_into(mut e:OpusFixedMultiEncoder,pcm:[
                 let first=multi_channel(stream,coupled)
                 if !fixed_multi_prepare_stream(mut scratch[0],items[g].encoders[slot],samples,channels,sources,first,coded,mixed,pcm,res,fp,length,rate,res24,projected) {items[g].failed=true;break}
                 if cbr&&last {items[g].encoders[slot].config.bitrate=fix_limit((capacity*8*rate/samples).to_i32(),500,750000*items[g].encoders[slot].channels.to_i32())}
-                let got=fixed_enc_packet_core(mut items[g].encoders[slot],encoders[stream].mode,encoders[stream].mdct,mut scratch[0],samples,mut packet[..capacity])
+                let got=fixed_enc_packet_core(mut items[g].encoders[slot],celt_mode_view(encoders[stream].mode,CELT_STATIC_MODE_TABLES),encoders[stream].mdct,mut scratch[0],samples,mut packet[..capacity])
                 items[g].done+=1
                 let size=match got {.Some(v)=>v,_=>{items[g].failed=true;break}}
                 if fixed_multi_append_packet(mut items[g].packets,packet[..size],capacity,cbr,last,mut packed) is .None {items[g].failed=true;break}
@@ -880,20 +880,20 @@ priv fn fixed_multi_encode_mixed_into(mut e:OpusFixedMultiEncoder,pcm:[i16],res:
                 let n=samples*e.channels
                 if e.mixed.len()<n {e.mixed=Vec.filled(n,0i32)}
                 for i in 0..n {e.mixed[i]=opus_to_i24(fp[i])}
-                fixed_surround_input(mut e.surround,e.encoders[0].mode,e.encoders[0].mdct,e.channels,e.rate,samples,[],e.mixed[..n])
+                fixed_surround_input(mut e.surround,celt_mode_view(e.encoders[0].mode,CELT_STATIC_MODE_TABLES),e.encoders[0].mdct,e.channels,e.rate,samples,[],e.mixed[..n])
             } else {
                 let n=samples*e.channels
                 if e.surround16.len()<n {e.surround16=Vec.filled(n,0i16)}
                 for i in 0..n {e.surround16[i]=opus_to_i16(fp[i]).to_i16()}
-                fixed_surround_analysis(mut e.surround,e.encoders[0].mode,e.encoders[0].mdct,e.channels,e.rate,samples,e.surround16[..n])
+                fixed_surround_analysis(mut e.surround,celt_mode_view(e.encoders[0].mode,CELT_STATIC_MODE_TABLES),e.encoders[0].mdct,e.channels,e.rate,samples,e.surround16[..n])
             }
-        } else if res.is_empty() {fixed_surround_analysis(mut e.surround,e.encoders[0].mode,e.encoders[0].mdct,e.channels,e.rate,samples,pcm)}
-        else if e.res24 {fixed_surround_input(mut e.surround,e.encoders[0].mode,e.encoders[0].mdct,e.channels,e.rate,samples,[],res)}
+        } else if res.is_empty() {fixed_surround_analysis(mut e.surround,celt_mode_view(e.encoders[0].mode,CELT_STATIC_MODE_TABLES),e.encoders[0].mdct,e.channels,e.rate,samples,pcm)}
+        else if e.res24 {fixed_surround_input(mut e.surround,celt_mode_view(e.encoders[0].mode,CELT_STATIC_MODE_TABLES),e.encoders[0].mdct,e.channels,e.rate,samples,[],res)}
         else {
             let n=samples*e.channels
             if e.surround16.len()<n {e.surround16=Vec.filled(n,0i16)}
             for i in 0..n {e.surround16[i]=opus_fixed_res16(fix_limit(res[i],-16777216,16777216),true)}
-            fixed_surround_analysis(mut e.surround,e.encoders[0].mode,e.encoders[0].mdct,e.channels,e.rate,samples,e.surround16[..n])
+            fixed_surround_analysis(mut e.surround,celt_mode_view(e.encoders[0].mode,CELT_STATIC_MODE_TABLES),e.encoders[0].mdct,e.channels,e.rate,samples,e.surround16[..n])
         }
         for stream in 0..e.streams {
             let first=if stream<e.coupled {2*stream} else {stream+e.coupled}

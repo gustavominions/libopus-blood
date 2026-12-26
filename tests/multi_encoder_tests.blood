@@ -373,7 +373,7 @@ test "fixed parallel stream commit stops at first decoder error" {
         let dec=FixedDecodeTransaction {state:d.decoders[i].state.clone()}
         dec.state.last_duration=120*(i+1)
         if i>0 {
-            let plan=match celt_fixed_mdct_new_mode(d.decoders[i].mode,true) {.Some(v)=>v,_=>{assert false;return}}
+            let plan=match celt_fixed_mdct_new_mode(celt_mode_view(d.decoders[i].mode,CELT_STATIC_MODE_TABLES),true) {.Some(v)=>v,_=>{assert false;return}}
             dec.upgrade.push(move plan)
         }
         if i<2 {first.decoders.push(move dec)} else {second.decoders.push(move dec)}
@@ -491,7 +491,7 @@ test "fixed multistream templates retain independent state" {
         }
         assert d.decoders[1].set_gain(128)
         assert d.decoders[0].state.celt.mem.is_empty()&&d.decoders[1].state.celt.mem.is_empty()
-        celt_fixed_decoder_prepare(mut d.decoders[1].state.celt,d.decoders[1].mode)
+        celt_fixed_decoder_prepare(mut d.decoders[1].state.celt,celt_mode_view(d.decoders[1].mode,CELT_STATIC_MODE_TABLES))
         d.decoders[1].state.celt.mem[0]=1024
         assert d.decoders[0].gain()==0&&d.decoders[0].state.celt.mem.is_empty()
         e.encoders[3].state.config.bitrate=12345

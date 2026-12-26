@@ -20,12 +20,12 @@ priv fn fixed_surround_logsum(a:i32,b:i32) -> i32 {
 }
 
 @overflow(wrap)
-priv fn fixed_surround_analysis(mut s:FixedSurroundState,mode:CeltMode,m:CeltFixedMdct,channels:u64,rate:u64,samples:u64,pcm:[i16]) {
+priv fn fixed_surround_analysis(mut s:FixedSurroundState,mode:CeltModeView,m:CeltFixedMdct,channels:u64,rate:u64,samples:u64,pcm:[i16]) {
     fixed_surround_input(mut s,mode,m,channels,rate,samples,pcm,[])
 }
 
 @overflow(wrap)
-priv fn fixed_surround_input(mut s:FixedSurroundState,mode:CeltMode,m:CeltFixedMdct,channels:u64,rate:u64,samples:u64,pcm:[i16],res:[i32]) {
+priv fn fixed_surround_input(mut s:FixedSurroundState,mode:CeltModeView,m:CeltFixedMdct,channels:u64,rate:u64,samples:u64,pcm:[i16],res:[i32]) {
 
     let pos:[u64;8]=match channels {4=>[1,3,1,3,0,0,0,0],7=>[1,2,3,1,3,2,0,0],8=>[1,2,3,1,3,1,3,0],_=>[1,2,3,1,3,0,0,0]}
     let scale=if rate==96000 {2u64} else {1u64}
@@ -85,7 +85,7 @@ priv struct FixedSurroundRate {
 }
 
 @overflow(wrap)
-priv fn fixed_surround_rate(mode:CeltMode,mask:[i32],chans:u64,last:u64) -> FixedSurroundRate {
+priv fn fixed_surround_rate(mode:CeltModeView,mask:[i32],chans:u64,last:u64) -> FixedSurroundRate {
     let out=FixedSurroundRate {}
     let end=std.num.max(2,last)
     let avg:i32=0

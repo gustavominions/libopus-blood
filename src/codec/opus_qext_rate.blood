@@ -37,7 +37,7 @@ priv fn qext_depth_decode(mut r:OpusRange,mut last:i32) -> i32 {
     last
 }
 
-priv fn qext_width(m:CeltMode,s:QextRateSpec,i:u64) -> i32 {
+priv fn qext_width(m:CeltModeView,s:QextRateSpec,i:u64) -> i32 {
     if i<s.end { (m.bands[i+1]-m.bands[i]).to_i32()<<s.lm.to_i32() }
     else {
         let j=i-s.end
@@ -46,7 +46,7 @@ priv fn qext_width(m:CeltMode,s:QextRateSpec,i:u64) -> i32 {
     }
 }
 
-priv fn qext_allocation_from_depth(m:CeltMode,s:QextRateSpec,depth:[i32;40]) -> QextAllocation {
+priv fn qext_allocation_from_depth(m:CeltModeView,s:QextRateSpec,depth:[i32;40]) -> QextAllocation {
     let high=if m.short*48000==90*m.rate {QEXT_BANDS_180} else {QEXT_BANDS_240}
     qext_allocation_from_depth_view(m.bands,high,s,depth)
 }
@@ -62,7 +62,7 @@ priv fn qext_allocation_from_depth_view(bands:[i16],high:[i16],s:QextRateSpec,de
     out
 }
 
-priv fn qext_decode_allocation(m:CeltMode,s:QextRateSpec,mut r:OpusRange) -> QextAllocation {
+priv fn qext_decode_allocation(m:CeltModeView,s:QextRateSpec,mut r:OpusRange) -> QextAllocation {
     let high=if m.short*48000==90*m.rate {QEXT_BANDS_180} else {QEXT_BANDS_240}
     qext_decode_allocation_view(m.bands,high,s,mut r)
 }
@@ -78,7 +78,7 @@ priv fn qext_decode_allocation_view(bands:[i16],high:[i16],s:QextRateSpec,mut r:
     qext_allocation_from_depth_view(bands,high,s,depth)
 }
 
-priv fn qext_encode_depth(m:CeltMode,s:QextRateSpec,mut r:OpusRangeEnc,mut depth:[i32;40]) -> QextAllocation {
+priv fn qext_encode_depth(m:CeltModeView,s:QextRateSpec,mut r:OpusRangeEnc,mut depth:[i32;40]) -> QextAllocation {
     let high=if m.short*48000==90*m.rate {QEXT_BANDS_180} else {QEXT_BANDS_240}
     qext_encode_depth_view(m.bands,high,s,mut r,mut depth)
 }
@@ -109,7 +109,7 @@ priv fn qext_mediani(x:[i32]) -> i32 {
     a[2]
 }
 
-priv fn qext_encode_allocation(m:CeltMode,s:QextRateSpec,log:[f32],highlog:[f32],tone:f32,toneish:f32,mut r:OpusRangeEnc) -> QextAllocation {
+priv fn qext_encode_allocation(m:CeltModeView,s:QextRateSpec,log:[f32],highlog:[f32],tone:f32,toneish:f32,mut r:OpusRangeEnc) -> QextAllocation {
     let high=if m.short*48000==90*m.rate {QEXT_BANDS_180} else {QEXT_BANDS_240}
     let hl=if m.short*48000==90*m.rate {QEXT_LOGN_180} else {QEXT_LOGN_240}
     qext_encode_allocation_view(m.bands,m.logn,high,hl,s,log,highlog,tone,toneish,mut r)
@@ -186,7 +186,7 @@ priv fn qext_encode_allocation_view(bands:[i16],logn:[i16],high:[i16],hl:[i16],s
 }
 
 @overflow(wrap)
-priv fn qext_encode_allocation_fixed(m:CeltMode,s:QextRateSpec,log:[i32],highlog:[i32],tone:i32,toneish:i32,mut r:OpusRangeEnc) -> QextAllocation {
+priv fn qext_encode_allocation_fixed(m:CeltModeView,s:QextRateSpec,log:[i32],highlog:[i32],tone:i32,toneish:i32,mut r:OpusRangeEnc) -> QextAllocation {
     let depth=[0i32;40]
     if s.total<=0 {return QextAllocation {}}
     let ncoeff=[0i32;40]

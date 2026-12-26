@@ -12,7 +12,7 @@ pub fn main() -> u8 needs { std.sys.Stdio } fails { std.sys.IoError } {
     for rate in [96000u64] {
         for frame in [240u64,480,960,1920] {
             if celt_mode_new_qext(rate,frame) is .Some(mode) {
-                if celt_fixed_mdct_new_mode(mode,true) is .Some(m) {
+                if celt_fixed_mdct_new_mode(celt_mode_view(mode,CELT_STATIC_MODE_TABLES),true) is .Some(m) {
                     let k=CeltFixedMdctScratch {}
                     for lm in 0..m.max_lm+1 {
                         let n=m.short<<lm

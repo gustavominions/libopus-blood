@@ -48,11 +48,11 @@ priv struct CustomDynamicDecoder {
 }
 
 priv fn custom_dynamic_encode(mut x: CustomDynamicEncoder,mut e: CeltEncoder,mut r: OpusRangeEnc,pcm: [f32],n: u64,limit: u64,chans: u64,start: u64,end: u64) -> u64 {
-    celt_dynamic_encode_frame(mut e,x.mode,mut x.scratch,mut r,pcm,n,limit,chans,start,end)
+    celt_dynamic_encode_frame(mut e,celt_mode_view(x.mode,CELT_STATIC_MODE_TABLES),mut x.scratch,mut r,pcm,n,limit,chans,start,end)
 }
 
 priv fn custom_dynamic_decode(mut x: CustomDynamicDecoder,packet: [u8],n: u64,mut out0: [f32],mut out1: [f32]) -> Option<u64> {
-    celt_dynamic_packet(mut x.codec,x.mode,mut x.scratch,packet,n,mut out0,mut out1)
+    celt_dynamic_packet(mut x.codec,celt_mode_view(x.mode,CELT_STATIC_MODE_TABLES),mut x.scratch,packet,n,mut out0,mut out1)
 }
 
 priv fn custom_frame(n: u64) -> bool { n == 120 || n == 240 || n == 480 || n == 960 }
@@ -105,7 +105,7 @@ pub fn OpusCustomDecoder.new(mode: OpusCustomMode) -> OpusCustomDecoder {
     let dynamic=Vec.new<CustomDynamicDecoder>()
     if mode.standard { codec=Vec.with_capacity<CeltDecoder>(1);scratch=Vec.with_capacity<CeltScratch>(1);codec.push(CeltDecoder.new(mode.channels));scratch.push(CeltScratch {}) }
     else if celt_mode_new(mode.rate,mode.frame_size) is .Some(m) {
-        let state=celt_dynamic_decoder_new(m,mode.channels)
+        let state=celt_dynamic_decoder_new(celt_mode_view(m,CELT_STATIC_MODE_TABLES),mode.channels)
         dynamic=Vec.with_capacity<CustomDynamicDecoder>(1)
         dynamic.push(CustomDynamicDecoder { mode:m,codec:state })
     }
@@ -117,7 +117,7 @@ pub fn OpusCustomDecoder.new_qext(rate:u64,frame_size:u64,channels:u64) -> Optio
     let m=celt_mode_new_qext(rate,frame_size)?
     let mode=OpusCustomMode {frame_size,channels,rate,short:m.short,max_lm:m.max_lm,overlap:m.overlap,bands:m.effective,standard:false}
     let dynamic=Vec.with_capacity<CustomDynamicDecoder>(1)
-    dynamic.push(CustomDynamicDecoder {codec:celt_dynamic_decoder_new(m,channels),mode:m})
+    dynamic.push(CustomDynamicDecoder {codec:celt_dynamic_decoder_new(celt_mode_view(m,CELT_STATIC_MODE_TABLES),channels),mode:m})
     .Some(OpusCustomDecoder {mode,codec:Vec.new<CeltDecoder>(),scratch:Vec.new<CeltScratch>(),dynamic,coded:channels,end:mode.bands})
 }
 

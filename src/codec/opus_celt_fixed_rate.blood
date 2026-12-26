@@ -21,19 +21,19 @@ priv fn celt_fixed_median(x:[i32]) -> i32 {
 }
 
 @overflow(wrap)
-priv fn celt_fixed_boosts(mode:CeltMode,log:[i32],log2:[i32],old:[i32],start:u64,end:u64,chans:u64,lm:u64,lsb:i32,transient:bool,
+priv fn celt_fixed_boosts(mode:CeltModeView,log:[i32],log2:[i32],old:[i32],start:u64,end:u64,chans:u64,lm:u64,lsb:i32,transient:bool,
     vbr:bool,constrained:bool,bytes:i32,lfe:bool,surround:[i32],tone:CeltFixedTone) -> CeltFixedBoosts {
     celt_fixed_boosts_mode(mode,log,log2,old,start,end,chans,lm,lsb,transient,vbr,constrained,bytes,lfe,surround,tone,false)
 }
 
 @overflow(wrap)
-priv fn celt_fixed_boosts_mode(mode:CeltMode,log:[i32],log2:[i32],old:[i32],start:u64,end:u64,chans:u64,lm:u64,lsb:i32,transient:bool,
+priv fn celt_fixed_boosts_mode(mode:CeltModeView,log:[i32],log2:[i32],old:[i32],start:u64,end:u64,chans:u64,lm:u64,lsb:i32,transient:bool,
     vbr:bool,constrained:bool,bytes:i32,lfe:bool,surround:[i32],tone:CeltFixedTone,qext:bool) -> CeltFixedBoosts {
     celt_fixed_boosts_info(mode,log,log2,old,start,end,chans,lm,lsb,transient,vbr,constrained,bytes,lfe,surround,tone,qext,OpusInfo {})
 }
 
 @overflow(wrap)
-priv fn celt_fixed_boosts_info(mode:CeltMode,log:[i32],log2:[i32],old:[i32],start:u64,end:u64,chans:u64,lm:u64,lsb:i32,transient:bool,
+priv fn celt_fixed_boosts_info(mode:CeltModeView,log:[i32],log2:[i32],old:[i32],start:u64,end:u64,chans:u64,lm:u64,lsb:i32,transient:bool,
     vbr:bool,constrained:bool,bytes:i32,lfe:bool,surround:[i32],tone:CeltFixedTone,qext:bool,info:OpusInfo) -> CeltFixedBoosts {
     let stride=mode.logn.len()
     let out=CeltFixedBoosts {}
@@ -129,12 +129,12 @@ priv fn celt_fixed_boosts_info(mode:CeltMode,log:[i32],log2:[i32],old:[i32],star
 }
 
 @overflow(wrap)
-priv fn celt_fixed_trim(mode:CeltMode,x:[i32],log:[i32],end:u64,lm:u64,chans:u64,mut saving:i32,estimate:i32,intensity:u64,rate:i32,surround_trim:i32) -> i32 {
+priv fn celt_fixed_trim(mode:CeltModeView,x:[i32],log:[i32],end:u64,lm:u64,chans:u64,mut saving:i32,estimate:i32,intensity:u64,rate:i32,surround_trim:i32) -> i32 {
     celt_fixed_trim_info(mode,x,log,end,lm,chans,mut saving,estimate,intensity,rate,surround_trim,OpusInfo {})
 }
 
 @overflow(wrap)
-priv fn celt_fixed_trim_info(mode:CeltMode,x:[i32],log:[i32],end:u64,lm:u64,chans:u64,mut saving:i32,estimate:i32,intensity:u64,rate:i32,surround_trim:i32,info:OpusInfo) -> i32 {
+priv fn celt_fixed_trim_info(mode:CeltModeView,x:[i32],log:[i32],end:u64,lm:u64,chans:u64,mut saving:i32,estimate:i32,intensity:u64,rate:i32,surround_trim:i32,info:OpusInfo) -> i32 {
     let n=mode.short<<lm
     let trim:i32=1280
     if rate<64000 {trim=1024}
@@ -174,13 +174,13 @@ priv fn celt_fixed_trim_info(mode:CeltMode,x:[i32],log:[i32],end:u64,lm:u64,chan
 }
 
 @overflow(wrap)
-priv fn celt_fixed_vbr_target(mode:CeltMode,base:i32,lm:u64,rate:i32,last:u64,chans:u64,intensity:u64,constrained:bool,saving0:i32,boost:i32,
+priv fn celt_fixed_vbr_target(mode:CeltModeView,base:i32,lm:u64,rate:i32,last:u64,chans:u64,intensity:u64,constrained:bool,saving0:i32,boost:i32,
     estimate:i32,depth:i32,lfe:bool,has_mask:bool,masking:i32,temporal:i32,qext:bool) -> i32 {
     celt_fixed_vbr_target_info(mode,base,lm,rate,last,chans,intensity,constrained,saving0,boost,estimate,depth,lfe,has_mask,masking,temporal,qext,OpusInfo {},false)
 }
 
 @overflow(wrap)
-priv fn celt_fixed_vbr_target_info(mode:CeltMode,base:i32,lm:u64,rate:i32,last:u64,chans:u64,intensity:u64,constrained:bool,saving0:i32,boost:i32,
+priv fn celt_fixed_vbr_target_info(mode:CeltModeView,base:i32,lm:u64,rate:i32,last:u64,chans:u64,intensity:u64,constrained:bool,saving0:i32,boost:i32,
     estimate:i32,depth:i32,lfe:bool,has_mask:bool,masking:i32,temporal:i32,qext:bool,info:OpusInfo,pitch_change:bool) -> i32 {
     let bands=if last!=0 {last} else {mode.logn.len()}
     let bins=mode.bands[bands].to_i32()<<lm.to_i32()

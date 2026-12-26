@@ -5,11 +5,11 @@ pub fn main() -> u8 needs { std.sys.Stdio } fails { std.sys.IoError } {
     for rate in [8000u64,12000,16000,22050,24000,32000,44100,48000,64000,96000] {
         for frame in [40u64,60,80,90,120,128,160,180,240,256,320,360,480,512,640,720,960,1024] {
             if celt_mode_new(rate,frame) is .Some(m) {
-                let view=CeltRateView { bands:m.bands, allocation:m.allocation, logn:m.logn }
+                let view=CeltRateView { bands:celt_mode_view(m,CELT_STATIC_MODE_TABLES).bands, allocation:celt_mode_view(m,CELT_STATIC_MODE_TABLES).allocation, logn:celt_mode_view(m,CELT_STATIC_MODE_TABLES).logn }
                 for lm in 0..m.max_lm+1 {
                     for ch in [1u64,2] {
                         let end=m.effective
-                        let cap=celt_mode_caps(m,lm,ch)
+                        let cap=celt_mode_caps(celt_mode_view(m,CELT_STATIC_MODE_TABLES),lm,ch)
                         for budget in [64i32,320,1200,6000] {
                             let start:u64=if budget==320 { 2 } else { 0 }
                             let offsets=[0i32;25]

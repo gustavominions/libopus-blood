@@ -5,7 +5,7 @@ pub fn main() -> u8 needs { std.sys.Stdio } fails { std.sys.IoError } {
     for rate in [8000u64,16000,22050,32000,44100,48000,64000,96000] {
         for frame in [120u64,160,240,320,480,512,720,960,1024] {
             if celt_mode_new(rate,frame) is .Some(m) {
-                let stride=m.bands.len()-1
+                let stride=celt_mode_view(m,CELT_STATIC_MODE_TABLES).bands.len()-1
                 let end=m.effective
                 for lm in 0..m.max_lm+1 {
                     if lm<2 { continue }
@@ -23,8 +23,8 @@ pub fn main() -> u8 needs { std.sys.Stdio } fails { std.sys.IoError } {
                             let seed:u32=0x783defad
                             for c in 0..ch {
                                 for b in start..end {
-                                    let first=c*n+(m.bands[b].to_u64()<<lm)
-                                    let last=c*n+(m.bands[b+1].to_u64()<<lm)
+                                    let first=c*n+(celt_mode_view(m,CELT_STATIC_MODE_TABLES).bands[b].to_u64()<<lm)
+                                    let last=c*n+(celt_mode_view(m,CELT_STATIC_MODE_TABLES).bands[b+1].to_u64()<<lm)
                                     masks[b*ch+c]=((b*11+c*7+trial*5)&((1u64<<(1u64<<lm))-1)).to_u8()
                                     for j in first..last {
                                         seed=celt_rand(seed)
@@ -44,14 +44,14 @@ pub fn main() -> u8 needs { std.sys.Stdio } fails { std.sys.IoError } {
                                     prev2[stride+b]=(((b*17+trial*3+11)%41).to_i32()-32)<<22
                                 }
                             }
-                            celt_fixed_anti_collapse(m,mut x,masks,lm,ch,n,start,end,log,prev1,prev2,pulses,seed,enc)
+                            celt_fixed_anti_collapse(celt_mode_view(m,CELT_STATIC_MODE_TABLES),mut x,masks,lm,ch,n,start,end,log,prev1,prev2,pulses,seed,enc)
                             let digest:u64=14695981039346656037
                             for v in x[..n*ch] { digest=(digest^v.to_u32().to_u64())*1099511628211 }
                             // Check both Haar orientations on the resulting vectors.
                             for c in 0..ch {
                                 for b in start..end {
-                                    let first=c*n+(m.bands[b].to_u64()<<lm)
-                                    let last=c*n+(m.bands[b+1].to_u64()<<lm)
+                                    let first=c*n+(celt_mode_view(m,CELT_STATIC_MODE_TABLES).bands[b].to_u64()<<lm)
+                                    let last=c*n+(celt_mode_view(m,CELT_STATIC_MODE_TABLES).bands[b+1].to_u64()<<lm)
                                     celt_fixed_haar(mut x[first..last],(last-first)/2,2)
                                 }
                             }

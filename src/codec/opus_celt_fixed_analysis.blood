@@ -9,7 +9,7 @@ priv struct CeltFixedSpread {
 }
 
 @overflow(wrap)
-priv fn celt_fixed_spread(mode:CeltMode,x:[i32],mut s:CeltFixedSpread,previous:i32,end:u64,chans:u64,lm:u64,update:bool,weight:[i32]) -> i32 {
+priv fn celt_fixed_spread(mode:CeltModeView,x:[i32],mut s:CeltFixedSpread,previous:i32,end:u64,chans:u64,lm:u64,update:bool,weight:[i32]) -> i32 {
     if ((mode.bands[end]-mode.bands[end-1]).to_u64()<<lm)<=8 { return 0 }
     let n=mode.short<<lm
     let sum:i32=0
@@ -64,7 +64,7 @@ priv fn celt_fixed_spread(mode:CeltMode,x:[i32],mut s:CeltFixedSpread,previous:i
 }
 
 @overflow(wrap)
-priv fn celt_fixed_stereo_analysis(mode:CeltMode,x:[i32],lm:u64) -> bool {
+priv fn celt_fixed_stereo_analysis(mode:CeltModeView,x:[i32],lm:u64) -> bool {
     if mode.logn.len()<13 { return false }
     let n=mode.short<<lm
     let at=mode.bands[13].to_u64()<<lm
@@ -426,8 +426,8 @@ priv struct CeltFixedPrefilter {
     comb:CeltFixedComb=CeltFixedComb {period:0}
 }
 
-priv fn celt_fixed_prefilter_prepare(mut s:CeltFixedPrefilter,mode:CeltMode,chans:u64) {
-    let history=std.num.max(s.history_len,chans*1024*celt_mode_qscale(mode))
+priv fn celt_fixed_prefilter_prepare(mut s:CeltFixedPrefilter,mode:CeltModeView,chans:u64) {
+    let history=std.num.max(s.history_len,chans*1024*celt_view_qscale(mode))
     let old_overlap=s.mem.len()-s.history_len
     let overlap=std.num.max(old_overlap,chans*mode.overlap)
     if history!=s.history_len||history+overlap!=s.mem.len() {
@@ -459,7 +459,7 @@ priv fn celt_fixed_tone_period(tone:CeltFixedTone) -> u64 {
 }
 
 @overflow(wrap)
-priv fn celt_fixed_prefilter(mode:CeltMode,m:CeltFixedMdct,mut s:CeltFixedPrefilter,mut k:CeltFixedPrefilterScratch,mut input:[i32],n:u64,chans:u64,tapset:u64,
+priv fn celt_fixed_prefilter(mode:CeltModeView,m:CeltFixedMdct,mut s:CeltFixedPrefilter,mut k:CeltFixedPrefilterScratch,mut input:[i32],n:u64,chans:u64,tapset:u64,
     enabled:bool,complexity:i32,loss:i32,estimate:i32,bytes:i32,tone:CeltFixedTone) -> i32 {
     celt_fixed_prefilter_info(mode,m,mut s,mut k,mut input,n,chans,tapset,enabled,complexity,loss,estimate,bytes,tone,OpusInfo {})
 }
@@ -487,9 +487,9 @@ priv fn celt_fixed_prefilter_gather(s:CeltFixedPrefilter,mut k:CeltFixedPrefilte
 }
 
 @overflow(wrap)
-priv fn celt_fixed_prefilter_info(mode:CeltMode,m:CeltFixedMdct,mut s:CeltFixedPrefilter,mut k:CeltFixedPrefilterScratch,mut input:[i32],n:u64,chans:u64,tapset:u64,
+priv fn celt_fixed_prefilter_info(mode:CeltModeView,m:CeltFixedMdct,mut s:CeltFixedPrefilter,mut k:CeltFixedPrefilterScratch,mut input:[i32],n:u64,chans:u64,tapset:u64,
     enabled:bool,complexity:i32,loss:i32,estimate:i32,bytes:i32,tone:CeltFixedTone,info:OpusInfo) -> i32 {
-    let scale=celt_mode_qscale(mode)
+    let scale=celt_view_qscale(mode)
     celt_fixed_prefilter_prepare(mut s,mode,chans)
     let history=1024*scale
     let span=history+n

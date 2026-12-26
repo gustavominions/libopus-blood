@@ -3,14 +3,15 @@ namespace opus
 pub fn main() -> u8 needs {std.sys.Stdio} fails {std.sys.IoError} {
     let base=CeltBandView {bands:CELT_EBAND5MS,logn:CELT_LOGN400,cache_index:CELT_CACHE_INDEX50,cache_bits:CELT_CACHE_BITS50}
     let high=match celt_mode_new(48000,960) {.Some(m)=>m,.None=>{return 1}}
-    high.bands=QEXT_BANDS_240.to_vec()
-    high.logn=QEXT_LOGN_240.to_vec()
+    high.standard_cache=false
+    high.owned_bands=QEXT_BANDS_240.to_vec()
+    high.owned_logn=QEXT_LOGN_240.to_vec()
     high.effective=2
-    high.cache_index=Vec.new<i16>()
-    high.cache_bits=Vec.new<u8>()
-    high.cache_caps=Vec.new<u8>()
+    high.owned_cache_index=Vec.new<i16>()
+    high.owned_cache_bits=Vec.new<u8>()
+    high.owned_cache_caps=Vec.new<u8>()
     celt_mode_cache(mut high)
-    let hv=CeltBandView {bands:high.bands,logn:high.logn,cache_index:high.cache_index,cache_bits:high.cache_bits}
+    let hv=CeltBandView {bands:high.owned_bands,logn:high.owned_logn,cache_index:high.owned_cache_index,cache_bits:high.owned_cache_bits}
     for t in 0..1024u64 {
         let mode=if t<512 {base} else {hv}
         let end=if t<512 {21u64} else {2u64}

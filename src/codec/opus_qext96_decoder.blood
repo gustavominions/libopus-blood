@@ -19,7 +19,7 @@ priv struct OpusQext96State {
 pub fn OpusQext96Decoder.new(channels:u64) -> Option<OpusQext96Decoder> {
     if channels<1||channels>2 {return .None}
     let mode=celt_mode_new_qext(96000,1920)?
-    let celt=celt_dynamic_decoder_new(mode,channels)
+    let celt=celt_dynamic_decoder_new(celt_mode_view(mode,CELT_STATIC_MODE_TABLES),channels)
     celt.signalling=false
     .Some(OpusQext96Decoder {state:OpusQext96State {mode,celt}})
 }
@@ -67,7 +67,7 @@ priv fn qext96_decode_float(mut d:OpusQext96State,packet:[u8],mut pcm:[f32]) -> 
         if bytes>1 {d.started=true}
         let ext=padding[offsets[i]..offsets[i]+lengths[i]]
         if !d.started {left.fill(0.0);right.fill(0.0)}
-        else if !celt_dynamic_decode_ext(mut d.celt,d.mode,mut d.scratch,mut r,bytes,mut left,mut right,n,p.channels,0,p.end_band,ext) {return .None}
+        else if !celt_dynamic_decode_ext(mut d.celt,celt_mode_view(d.mode,CELT_STATIC_MODE_TABLES),mut d.scratch,mut r,bytes,mut left,mut right,n,p.channels,0,p.end_band,ext) {return .None}
         qext96_interleave(left[..n],right[..n],ch,mut pcm[i*n*ch..(i+1)*n*ch])
         d.range=if bytes<=1 {0} else {d.celt.rng}
         at+=bytes
@@ -131,14 +131,14 @@ priv struct OpusFixedQext96State {
 pub fn OpusFixedQext96Decoder.new(channels:u64,res24:bool) -> Option<OpusFixedQext96Decoder> {
     if channels<1||channels>2 {return .None}
     let mode=celt_mode_new_qext(96000,1920)?
-    let mdct=celt_fixed_mdct_new_mode(mode,true)?
-    let celt=celt_fixed_decoder_new(mode,channels)
+    let mdct=celt_fixed_mdct_new_mode(celt_mode_view(mode,CELT_STATIC_MODE_TABLES),true)?
+    let celt=celt_fixed_decoder_new(celt_mode_view(mode,CELT_STATIC_MODE_TABLES),channels)
     celt.signalling=false
     .Some(OpusFixedQext96Decoder {state:OpusFixedQext96State {mode,mdct,celt,res24}})
 }
 
 pub fn OpusFixedQext96Decoder.reset(mut d:OpusFixedQext96Decoder) {
-    celt_fixed_decoder_reset(mut d.state.celt,d.state.mode)
+    celt_fixed_decoder_reset(mut d.state.celt,celt_mode_view(d.state.mode,CELT_STATIC_MODE_TABLES))
     d.state.started=false
     d.state.duration=0
     d.state.range=0
@@ -179,7 +179,7 @@ priv fn fixed_qext96_decode(mut d:OpusFixedQext96State,packet:[u8],mut pcm:[i32]
         if bytes>1 {d.started=true}
         let ext=padding[offsets[i]..offsets[i]+lengths[i]]
         if !d.started {for j in i*n*ch..(i+1)*n*ch {pcm[j]=0}}
-        else if !celt_fixed_decode_output_ext(mut d.celt,d.mode,d.mdct,mut d.scratch,mut r,bytes,mut empty[..0],mut pcm[i*n*ch..(i+1)*n*ch],n,p.channels,0,p.end_band,false,d.res24,ext) {return .None}
+        else if !celt_fixed_decode_output_ext(mut d.celt,celt_mode_view(d.mode,CELT_STATIC_MODE_TABLES),d.mdct,mut d.scratch,mut r,bytes,mut empty[..0],mut pcm[i*n*ch..(i+1)*n*ch],n,p.channels,0,p.end_band,false,d.res24,ext) {return .None}
         d.range=if bytes<=1 {0} else {d.celt.rng}
         at+=bytes
     }
@@ -224,7 +224,7 @@ priv fn qext96_conceal_float(mut d:OpusQext96State,samples:u64,mut pcm:[f32]) ->
             let rem=count-at
             let n=if rem>=1920 {1920u64} else if rem>=960 {960u64} else if rem>=480 {480u64} else {240u64}
             let r=OpusRange.new([])
-            if !celt_dynamic_decode_ext(mut d.celt,d.mode,mut d.scratch,mut r,0,mut left,mut right,n,d.celt.coded,0,d.celt.end,[]) {return 0}
+            if !celt_dynamic_decode_ext(mut d.celt,celt_mode_view(d.mode,CELT_STATIC_MODE_TABLES),mut d.scratch,mut r,0,mut left,mut right,n,d.celt.coded,0,d.celt.end,[]) {return 0}
             qext96_interleave(left[..n],right[..n],ch,mut pcm[at*ch..(at+n)*ch])
             at+=n
         }
@@ -263,7 +263,7 @@ priv fn fixed_qext96_conceal(mut d:OpusFixedQext96State,samples:u64,mut pcm:[i32
             let rem=count-at
             let n=if rem>=1920 {1920u64} else if rem>=960 {960u64} else if rem>=480 {480u64} else {240u64}
             let r=OpusRange.new([])
-            if !celt_fixed_decode_output_ext(mut d.celt,d.mode,d.mdct,mut d.scratch,mut r,0,mut empty[..0],mut pcm[at*ch..(at+n)*ch],n,d.celt.coded,0,d.celt.end,false,d.res24,[]) {return 0}
+            if !celt_fixed_decode_output_ext(mut d.celt,celt_mode_view(d.mode,CELT_STATIC_MODE_TABLES),d.mdct,mut d.scratch,mut r,0,mut empty[..0],mut pcm[at*ch..(at+n)*ch],n,d.celt.coded,0,d.celt.end,false,d.res24,[]) {return 0}
             at+=n
         }
     }

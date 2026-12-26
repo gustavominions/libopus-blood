@@ -5,7 +5,7 @@ pub fn main() -> u8 needs { std.sys.Stdio } fails { std.sys.IoError } {
     for rate in [8000u64,16000,22050,32000,44100,48000,64000,96000] {
         for frame in [80u64,120,160,240,320,480,512,720,960,1024] {
             if celt_mode_new(rate,frame) is .Some(m) {
-                let stride=m.bands.len()-1
+                let stride=celt_mode_view(m,CELT_STATIC_MODE_TABLES).bands.len()-1
                 let end=m.effective
                 for lm in 0..m.max_lm+1 {
                     for ch in [1u64,2] {

@@ -96,8 +96,8 @@ priv fn opus_fixed_decoder_new(rate:u64,channels:u64,res24:bool,qext:bool)->Opti
     match rate {8000|12000|16000|24000|48000|96000=>{}, _=>return .None}
     let scale=if rate==96000 {2u64} else {1u64}
     let mode=if scale==2 {celt_mode_new_qext(96000,1920)?} else {celt_mode_new(48000,960)?}
-    let mdct=celt_fixed_mdct_new_mode(mode,qext||scale==2)?
-    let celt=celt_fixed_decoder_lazy(mode,channels)
+    let mdct=celt_fixed_mdct_new_mode(celt_mode_view(mode,CELT_STATIC_MODE_TABLES),qext||scale==2)?
+    let celt=celt_fixed_decoder_lazy(celt_mode_view(mode,CELT_STATIC_MODE_TABLES),channels)
     celt.downsample=48000*scale/rate
     celt.signalling=false
     .Some(OpusFixedDecoder {mode,mdct,state:OpusFixedDecoderState {channels,rate,res24,downsample:48000*scale/rate,scale,celt,silk:silk_decoder_lazy(channels,rate/1000),stream_channels:channels}})
@@ -119,7 +119,7 @@ pub fn OpusFixedDecoder.new(channels:u64) -> Option<OpusFixedDecoder> {OpusFixed
 
 pub fn OpusFixedScratch.new() -> OpusFixedScratch {OpusFixedScratch {}}
 pub fn OpusFixedDecoder.reset(mut d:OpusFixedDecoder) {
-    celt_fixed_decoder_reset(mut d.state.celt,d.mode)
+    celt_fixed_decoder_reset(mut d.state.celt,celt_mode_view(d.mode,CELT_STATIC_MODE_TABLES))
     d.state.silk=silk_decoder_lazy(d.state.channels,d.state.rate/1000)
     d.state.last_duration=0
     d.state.bandwidth=.Auto
@@ -193,13 +193,13 @@ pub fn OpusFixedDecoder.decode(mut d:OpusFixedDecoder,mut k:OpusFixedScratch,pac
 @overflow(wrap)
 priv fn opus_fixed_decode_packet(mut d:OpusFixedDecoder,mut k:OpusFixedScratch,packet:[u8],p:OpusPacket) -> Option<u64> {
     let upgrade=Vec.new<CeltFixedMdct>()
-    let result=opus_fixed_decode_packet_inner(mut d.state,d.mode,d.mdct,mut upgrade,mut k,packet,p)
+    let result=opus_fixed_decode_packet_inner(mut d.state,celt_mode_view(d.mode,CELT_STATIC_MODE_TABLES),d.mdct,mut upgrade,mut k,packet,p)
     fixed_finish_upgrade(mut d.mdct,mut upgrade)
     result
 }
 
 @overflow(wrap)
-priv fn opus_fixed_decode_packet_inner(mut d:OpusFixedDecoderState,plan:CeltMode,base:CeltFixedMdct,mut upgrade:Vec<CeltFixedMdct>,mut k:OpusFixedScratch,packet:[u8],p:OpusPacket) -> Option<u64> {
+priv fn opus_fixed_decode_packet_inner(mut d:OpusFixedDecoderState,plan:CeltModeView,base:CeltFixedMdct,mut upgrade:Vec<CeltFixedMdct>,mut k:OpusFixedScratch,packet:[u8],p:OpusPacket) -> Option<u64> {
     let count=p.count*p.frame*d.scale/d.downsample
     let ch=d.channels
     opus_fixed_pcm_prepare(mut k,count*ch)
@@ -247,13 +247,13 @@ pub fn OpusFixedDecoder.conceal(mut d:OpusFixedDecoder,mut k:OpusFixedScratch,sa
 @overflow(wrap)
 priv fn opus_fixed_conceal_packet(mut d:OpusFixedDecoder,mut k:OpusFixedScratch,n:u64) {
     let upgrade=Vec.new<CeltFixedMdct>()
-    opus_fixed_conceal_packet_inner(mut d.state,d.mode,d.mdct,mut upgrade,mut k,n)
+    opus_fixed_conceal_packet_inner(mut d.state,celt_mode_view(d.mode,CELT_STATIC_MODE_TABLES),d.mdct,mut upgrade,mut k,n)
     fixed_finish_upgrade(mut d.mdct,mut upgrade)
     
 }
 
 @overflow(wrap)
-priv fn opus_fixed_conceal_packet_inner(mut d:OpusFixedDecoderState,plan:CeltMode,base:CeltFixedMdct,mut upgrade:Vec<CeltFixedMdct>,mut k:OpusFixedScratch,n:u64) {
+priv fn opus_fixed_conceal_packet_inner(mut d:OpusFixedDecoderState,plan:CeltModeView,base:CeltFixedMdct,mut upgrade:Vec<CeltFixedMdct>,mut k:OpusFixedScratch,n:u64) {
     opus_fixed_pcm_prepare(mut k,n*d.channels)
     opus_fixed_conceal(mut d,plan,base,mut upgrade,mut k.work,mut k.pcm[..n*d.channels],n*d.downsample/d.scale)
     d.range=0
@@ -274,13 +274,13 @@ pub fn OpusFixedDecoder.decode_fec(mut d:OpusFixedDecoder,mut k:OpusFixedScratch
 @overflow(wrap)
 priv fn opus_fixed_decode_fec_packet(mut d:OpusFixedDecoder,mut k:OpusFixedScratch,packet:[u8],p:OpusPacket,samples:u64) -> Option<u64> {
     let upgrade=Vec.new<CeltFixedMdct>()
-    let result=opus_fixed_decode_fec_packet_inner(mut d.state,d.mode,d.mdct,mut upgrade,mut k,packet,p,samples)
+    let result=opus_fixed_decode_fec_packet_inner(mut d.state,celt_mode_view(d.mode,CELT_STATIC_MODE_TABLES),d.mdct,mut upgrade,mut k,packet,p,samples)
     fixed_finish_upgrade(mut d.mdct,mut upgrade)
     result
 }
 
 @overflow(wrap)
-priv fn opus_fixed_decode_fec_packet_inner(mut d:OpusFixedDecoderState,plan:CeltMode,base:CeltFixedMdct,mut upgrade:Vec<CeltFixedMdct>,mut k:OpusFixedScratch,packet:[u8],p:OpusPacket,samples:u64) -> Option<u64> {
+priv fn opus_fixed_decode_fec_packet_inner(mut d:OpusFixedDecoderState,plan:CeltModeView,base:CeltFixedMdct,mut upgrade:Vec<CeltFixedMdct>,mut k:OpusFixedScratch,packet:[u8],p:OpusPacket,samples:u64) -> Option<u64> {
     let ch=d.channels
     opus_fixed_pcm_prepare(mut k,samples*ch)
     let n=samples*d.downsample/d.scale
@@ -322,12 +322,12 @@ priv fn opus_fixed_silk(mut d:OpusFixedDecoderState,mut w:OpusFixedWork,mut r:Op
 }
 
 @overflow(wrap)
-priv fn opus_fixed_celt(mut d:OpusFixedDecoderState,plan:CeltMode,base:CeltFixedMdct,mut upgrade:Vec<CeltFixedMdct>,mut w:OpusFixedWork,mut r:OpusRange,bytes:u64,mut out:[i32],n:u64,start:u64,accum:bool) -> bool {
+priv fn opus_fixed_celt(mut d:OpusFixedDecoderState,plan:CeltModeView,base:CeltFixedMdct,mut upgrade:Vec<CeltFixedMdct>,mut w:OpusFixedWork,mut r:OpusRange,bytes:u64,mut out:[i32],n:u64,start:u64,accum:bool) -> bool {
     opus_fixed_celt_ext(mut d,plan,base,mut upgrade,mut w,mut r,bytes,mut out,n,start,accum,[])
 }
 
 @overflow(wrap)
-priv fn opus_fixed_celt_ext(mut d:OpusFixedDecoderState,plan:CeltMode,base:CeltFixedMdct,mut upgrade:Vec<CeltFixedMdct>,mut w:OpusFixedWork,mut r:OpusRange,bytes:u64,mut out:[i32],n:u64,start:u64,accum:bool,payload:[u8]) -> bool {
+priv fn opus_fixed_celt_ext(mut d:OpusFixedDecoderState,plan:CeltModeView,base:CeltFixedMdct,mut upgrade:Vec<CeltFixedMdct>,mut w:OpusFixedWork,mut r:OpusRange,bytes:u64,mut out:[i32],n:u64,start:u64,accum:bool,payload:[u8]) -> bool {
     if !payload.is_empty()&&!base.qext&&upgrade.is_empty() {
         if celt_fixed_mdct_new_mode(plan,true) is .Some(m) {upgrade.push(move m)} else {return false}
     }
@@ -342,7 +342,7 @@ priv fn opus_fixed_celt_ext(mut d:OpusFixedDecoderState,plan:CeltMode,base:CeltF
 }
 
 @overflow(wrap)
-priv fn opus_fixed_redundant(mut d:OpusFixedDecoderState,plan:CeltMode,base:CeltFixedMdct,mut upgrade:Vec<CeltFixedMdct>,mut w:OpusFixedWork,data:[u8]) -> u32 {
+priv fn opus_fixed_redundant(mut d:OpusFixedDecoderState,plan:CeltModeView,base:CeltFixedMdct,mut upgrade:Vec<CeltFixedMdct>,mut w:OpusFixedWork,data:[u8]) -> u32 {
     let r=OpusRange.new(data)
     let chans=d.stream_channels
     let end=d.end_band
@@ -355,12 +355,12 @@ priv fn opus_fixed_redundant(mut d:OpusFixedDecoderState,plan:CeltMode,base:Celt
 }
 
 @overflow(wrap)
-priv fn opus_fixed_frame(mut d:OpusFixedDecoderState,plan:CeltMode,base:CeltFixedMdct,mut upgrade:Vec<CeltFixedMdct>,mut w:OpusFixedWork,data:[u8],p:OpusPacket,mut out:[i32],fec:bool) -> bool {
+priv fn opus_fixed_frame(mut d:OpusFixedDecoderState,plan:CeltModeView,base:CeltFixedMdct,mut upgrade:Vec<CeltFixedMdct>,mut w:OpusFixedWork,data:[u8],p:OpusPacket,mut out:[i32],fec:bool) -> bool {
     opus_fixed_frame_ext(mut d,plan,base,mut upgrade,mut w,data,p,mut out,fec,[])
 }
 
 @overflow(wrap)
-priv fn opus_fixed_frame_ext(mut d:OpusFixedDecoderState,plan:CeltMode,base:CeltFixedMdct,mut upgrade:Vec<CeltFixedMdct>,mut w:OpusFixedWork,data:[u8],p:OpusPacket,mut out:[i32],fec:bool,payload:[u8]) -> bool {
+priv fn opus_fixed_frame_ext(mut d:OpusFixedDecoderState,plan:CeltModeView,base:CeltFixedMdct,mut upgrade:Vec<CeltFixedMdct>,mut w:OpusFixedWork,data:[u8],p:OpusPacket,mut out:[i32],fec:bool,payload:[u8]) -> bool {
     let n=p.frame
     let r=OpusRange.new(data)
     let was_celt=d.prev_mode==.Celt
@@ -429,7 +429,7 @@ priv fn opus_fixed_frame_ext(mut d:OpusFixedDecoderState,plan:CeltMode,base:Celt
 }
 
 @overflow(wrap)
-priv fn opus_fixed_conceal(mut d:OpusFixedDecoderState,plan:CeltMode,base:CeltFixedMdct,mut upgrade:Vec<CeltFixedMdct>,mut w:OpusFixedWork,mut out:[i32],n:u64) {
+priv fn opus_fixed_conceal(mut d:OpusFixedDecoderState,plan:CeltModeView,base:CeltFixedMdct,mut upgrade:Vec<CeltFixedMdct>,mut w:OpusFixedWork,mut out:[i32],n:u64) {
     let mode:OpusMode=if d.prev_redundancy {.Celt} else {d.prev_mode}
     if mode==.None {out.fill(0);return}
     let ch=d.channels
@@ -445,7 +445,7 @@ priv fn opus_fixed_conceal(mut d:OpusFixedDecoderState,plan:CeltMode,base:CeltFi
 }
 
 @overflow(wrap)
-priv fn opus_fixed_conceal_step(mut d:OpusFixedDecoderState,plan:CeltMode,base:CeltFixedMdct,mut upgrade:Vec<CeltFixedMdct>,mut w:OpusFixedWork,mode:OpusMode,mut out:[i32],n:u64) {
+priv fn opus_fixed_conceal_step(mut d:OpusFixedDecoderState,plan:CeltModeView,base:CeltFixedMdct,mut upgrade:Vec<CeltFixedMdct>,mut w:OpusFixedWork,mode:OpusMode,mut out:[i32],n:u64) {
     if mode!=.Celt {
         if d.prev_mode==.Celt {d.silk.reset()}
         let r=OpusRange.new([])

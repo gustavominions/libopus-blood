@@ -63,13 +63,13 @@ priv fn celt_fixed_deemphasis_res_mode(rate:u64,x:[i32],mut pcm:[i32],stride:u64
 }
 
 @overflow(wrap)
-priv fn celt_fixed_decoder_res(mut s:CeltFixedDecoder,mode:CeltMode,mut pcm:[i32],n:u64,accum:bool,res24:bool) {
-    let size=celt_mode_history(mode)+mode.overlap
-    let at=celt_mode_history(mode)-n
+priv fn celt_fixed_decoder_res(mut s:CeltFixedDecoder,mode:CeltModeView,mut pcm:[i32],n:u64,accum:bool,res24:bool) {
+    let size=celt_view_history(mode)+mode.overlap
+    let at=celt_view_history(mode)-n
     let c=celt_fixed_preemph_mode(mode.rate,mode.qext)
     if s.chans==2&&s.downsample==1&&c[1]==0 {
-        let x0=s.mem[at..celt_mode_history(mode)]
-        let x1=s.mem[size+at..size+celt_mode_history(mode)]
+        let x0=s.mem[at..celt_view_history(mode)]
+        let x1=s.mem[size+at..size+celt_view_history(mode)]
         let m0=s.preemph[0]
         let m1=s.preemph[1]
         for i in 0..n {
@@ -87,8 +87,8 @@ priv fn celt_fixed_decoder_res(mut s:CeltFixedDecoder,mode:CeltMode,mut pcm:[i32
         return
     }
     if s.chans==2&&s.downsample==1&&mode.qext&&mode.rate==96000 {
-        let x0=s.mem[at..celt_mode_history(mode)]
-        let x1=s.mem[size+at..size+celt_mode_history(mode)]
+        let x0=s.mem[at..celt_view_history(mode)]
+        let x1=s.mem[size+at..size+celt_view_history(mode)]
         let m0=s.preemph[0]
         let m1=s.preemph[1]
         for i in 0..n {
@@ -107,9 +107,9 @@ priv fn celt_fixed_decoder_res(mut s:CeltFixedDecoder,mode:CeltMode,mut pcm:[i32
         s.preemph[1]=m1
         return
     }
-    s.preemph[0]=celt_fixed_deemphasis_res_mode(mode.rate,s.mem[at..celt_mode_history(mode)],mut pcm,s.chans,s.downsample,s.preemph[0],accum,res24,mode.qext)
+    s.preemph[0]=celt_fixed_deemphasis_res_mode(mode.rate,s.mem[at..celt_view_history(mode)],mut pcm,s.chans,s.downsample,s.preemph[0],accum,res24,mode.qext)
     if s.chans==2 {
-        s.preemph[1]=celt_fixed_deemphasis_res_mode(mode.rate,s.mem[size+at..size+celt_mode_history(mode)],mut pcm[1..],s.chans,s.downsample,s.preemph[1],accum,res24,mode.qext)
+        s.preemph[1]=celt_fixed_deemphasis_res_mode(mode.rate,s.mem[size+at..size+celt_view_history(mode)],mut pcm[1..],s.chans,s.downsample,s.preemph[1],accum,res24,mode.qext)
     }
 }
 

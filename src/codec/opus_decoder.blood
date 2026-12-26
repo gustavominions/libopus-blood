@@ -126,7 +126,7 @@ priv fn opus_decoder_new(rate: u64, channels: u64) -> OpusDecoder {
     let celt96=Vec.new<OpusCelt96>()
     if rate==96000 {
         if celt_mode_new_qext(96000,1920) is .Some(mode) {
-            let core=celt_dynamic_decoder_lazy(mode,channels)
+            let core=celt_dynamic_decoder_lazy(celt_mode_view(mode,CELT_STATIC_MODE_TABLES),channels)
             celt.no_inversion=core.no_inversion
             celt96=Vec.with_capacity<OpusCelt96>(1)
             celt96.push(OpusCelt96 {mode,core})
@@ -440,7 +440,7 @@ priv fn opus_celt96_frame(mut s:OpusCelt96,mut k:CeltDynamicScratch,mut r:OpusRa
     s.core.coded=chans
     s.core.start=start
     s.core.end=end
-    celt_dynamic_decode_ext(mut s.core,s.mode,mut k,mut r,bytes,mut out0,mut out1,n*2,chans,start,end,payload)
+    celt_dynamic_decode_ext(mut s.core,celt_mode_view(s.mode,CELT_STATIC_MODE_TABLES),mut k,mut r,bytes,mut out0,mut out1,n*2,chans,start,end,payload)
 }
 
 @overflow(wrap)

@@ -9,20 +9,20 @@ pub fn main() -> u8 needs { std.sys.Stdio } fails { std.sys.IoError } {
                 let short=m.short
                 let ov=m.overlap
                 let eff=m.effective
-                let bands=m.bands.len()-1
-                let bits=m.cache_bits.len()
+                let bands=celt_mode_view(m,CELT_STATIC_MODE_TABLES).bands.len()-1
+                let bits=celt_mode_view(m,CELT_STATIC_MODE_TABLES).cache_bits.len()
                 std.sys.Stdio.write_out(std.bytes.of_str("$rate $frame 1 $lm $short $ov $eff $bands $bits\n"))?
-                for v in m.bands { std.sys.Stdio.write_out(std.bytes.of_str("$v "))? }
-                for v in m.allocation { std.sys.Stdio.write_out(std.bytes.of_str("$v "))? }
-                for v in m.logn { std.sys.Stdio.write_out(std.bytes.of_str("$v "))? }
-                for v in m.cache_index { std.sys.Stdio.write_out(std.bytes.of_str("$v "))? }
-                for v in m.cache_bits { std.sys.Stdio.write_out(std.bytes.of_str("$v "))? }
-                for v in m.cache_caps { std.sys.Stdio.write_out(std.bytes.of_str("$v "))? }
+                for v in celt_mode_view(m,CELT_STATIC_MODE_TABLES).bands { std.sys.Stdio.write_out(std.bytes.of_str("$v "))? }
+                for v in celt_mode_view(m,CELT_STATIC_MODE_TABLES).allocation { std.sys.Stdio.write_out(std.bytes.of_str("$v "))? }
+                for v in celt_mode_view(m,CELT_STATIC_MODE_TABLES).logn { std.sys.Stdio.write_out(std.bytes.of_str("$v "))? }
+                for v in celt_mode_view(m,CELT_STATIC_MODE_TABLES).cache_index { std.sys.Stdio.write_out(std.bytes.of_str("$v "))? }
+                for v in celt_mode_view(m,CELT_STATIC_MODE_TABLES).cache_bits { std.sys.Stdio.write_out(std.bytes.of_str("$v "))? }
+                for v in celt_mode_view(m,CELT_STATIC_MODE_TABLES).cache_caps { std.sys.Stdio.write_out(std.bytes.of_str("$v "))? }
                 for v in m.preemph {
                     let q=(v*1000000.0).to_i32()
                     std.sys.Stdio.write_out(std.bytes.of_str("$q "))?
                 }
-                for v in m.window {
+                for v in celt_mode_view(m,CELT_STATIC_MODE_TABLES).window {
                     let q=(v*1000000.0).to_i32()
                     std.sys.Stdio.write_out(std.bytes.of_str("$q "))?
                 }
@@ -40,13 +40,13 @@ pub fn main() -> u8 needs { std.sys.Stdio } fails { std.sys.IoError } {
                         seed ^= seed<<5
                         input[i] = ((seed&65535).to_i32()-32768).to_f32()/32768.0
                     }
-                    if !celt_transform_forward(m,mut k,input,l,mut freq) { return 1 }
+                    if !celt_transform_forward(celt_mode_view(m,CELT_STATIC_MODE_TABLES),mut k,input,l,mut freq) { return 1 }
                     for v in freq {
                         let q=(v*1000000.0).to_i32()
                         std.sys.Stdio.write_out(std.bytes.of_str("$q "))?
                     }
                     for i in 0..ov/2 { out[i]=input[i] }
-                    if !celt_transform_backward(m,mut k,freq,l,mut out) { return 2 }
+                    if !celt_transform_backward(celt_mode_view(m,CELT_STATIC_MODE_TABLES),mut k,freq,l,mut out) { return 2 }
                     for v in out {
                         let q=(v*1000000.0).to_i32()
                         std.sys.Stdio.write_out(std.bytes.of_str("$q "))?

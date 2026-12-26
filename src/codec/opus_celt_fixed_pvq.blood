@@ -513,12 +513,12 @@ priv fn celt_fixed_unquantise(mut r: OpusRange,mut x: [i32],pulses: u64,spread: 
 }
 
 @overflow(wrap)
-priv fn celt_fixed_anti_collapse(mode: CeltMode,mut x: [i32],masks: [u8],lm: u64,chans: u64,n: u64,start: u64,end: u64,log: [i32],prev1: [i32],prev2: [i32],pulses: [i32],seed0: u32,encode: bool) {
+priv fn celt_fixed_anti_collapse(mode: CeltModeView,mut x: [i32],masks: [u8],lm: u64,chans: u64,n: u64,start: u64,end: u64,log: [i32],prev1: [i32],prev2: [i32],pulses: [i32],seed0: u32,encode: bool) {
     celt_fixed_anti_collapse_mode(mode,mut x,masks,lm,chans,n,start,end,log,prev1,prev2,pulses,seed0,encode,false)
 }
 
 @overflow(wrap)
-priv fn celt_fixed_anti_collapse_mode(mode:CeltMode,mut x:[i32],masks:[u8],lm:u64,chans:u64,n:u64,start:u64,end:u64,log:[i32],prev1:[i32],prev2:[i32],pulses:[i32],seed0:u32,encode:bool,qext:bool) {
+priv fn celt_fixed_anti_collapse_mode(mode:CeltModeView,mut x:[i32],masks:[u8],lm:u64,chans:u64,n:u64,start:u64,end:u64,log:[i32],prev1:[i32],prev2:[i32],pulses:[i32],seed0:u32,encode:bool,qext:bool) {
     let stride=mode.bands.len()-1
     let seed=seed0
     for i in start..end {

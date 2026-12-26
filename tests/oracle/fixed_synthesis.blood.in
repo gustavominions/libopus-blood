@@ -12,11 +12,11 @@ pub fn main() -> u8 needs { std.sys.Stdio } fails { std.sys.IoError } {
     for rate in [8000u64,16000,22050,32000,44100,48000,64000,96000] {
         for frame in [80u64,120,160,240,320,480,720,960] {
             if celt_mode_new(rate,frame) is .Some(mode) {
-                if celt_fixed_mdct_new(mode) is .Some(m) {
+                if celt_fixed_mdct_new(celt_mode_view(mode,CELT_STATIC_MODE_TABLES)) is .Some(m) {
                     let k=CeltFixedSynthesisScratch {}
                     for lm in 0..mode.max_lm+1 {
                         let n=mode.short<<lm
-                        let stride=mode.bands.len()-1
+                        let stride=celt_mode_view(mode,CELT_STATIC_MODE_TABLES).bands.len()-1
                         for coded in 1..3u64 {
                             for channels in 1..3u64 {
                                 for tr in 0..(if lm>0 { 2u64 } else { 1 }) {
@@ -53,7 +53,7 @@ pub fn main() -> u8 needs { std.sys.Stdio } fails { std.sys.IoError } {
                                             pre=celt_fixed_preemphasis(rate,input,mut emph[..n],channels,down,pre)
                                             h=fixed_synthesis_digest(emph[..n],h)
                                             h=fixed_synthesis_digest([pre],h)
-                                            if !celt_fixed_synthesis(mode,m,mut k,x,log,trial%2,mode.effective,coded,channels,tr!=0,lm,down,trial==2,mut out0,mut out1) { return 1 }
+                                            if !celt_fixed_synthesis(celt_mode_view(mode,CELT_STATIC_MODE_TABLES),m,mut k,x,log,trial%2,mode.effective,coded,channels,tr!=0,lm,down,trial==2,mut out0,mut out1) { return 1 }
                                             h=fixed_synthesis_digest(out0[..n+m.overlap/2],h)
                                             if channels==2 { h=fixed_synthesis_digest(out1[..n+m.overlap/2],h) }
                                             mem0=celt_fixed_deemphasis(rate,out0[..n],mut pcm,channels,down,mem0,trial==1)

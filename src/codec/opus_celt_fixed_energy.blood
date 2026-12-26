@@ -231,7 +231,7 @@ priv fn celt_fixed_amp_log_mode(e:[i32],mut log:[i32],effective:u64,end:u64,stri
 }
 
 @overflow(wrap)
-priv fn celt_fixed_band_energy(mode: CeltMode,x: [i32],mut amps: [i32],end: u64,chans: u64,lm: u64) {
+priv fn celt_fixed_band_energy(mode: CeltModeView,x: [i32],mut amps: [i32],end: u64,chans: u64,lm: u64) {
     celt_fixed_band_energy_view(mode.bands,mode.logn,x,mut amps,end,chans,lm,mode.short<<lm)
 }
 
@@ -326,7 +326,7 @@ priv fn celt_fixed_band_energy_view(bands:[i16],logn:[i16],x:[i32],mut amps:[i32
 }
 
 @overflow(wrap)
-priv fn celt_fixed_normalise(mode: CeltMode,x: [i32],mut norm: [i32],amp: [i32],end: u64,chans: u64,lm: u64) {
+priv fn celt_fixed_normalise(mode: CeltModeView,x: [i32],mut norm: [i32],amp: [i32],end: u64,chans: u64,lm: u64) {
     celt_fixed_normalise_view(mode.bands,x,mut norm,amp,end,chans,lm,mode.short<<lm)
 }
 
@@ -383,7 +383,7 @@ priv fn qext_fixed_log2_db(x:i32) -> i32 {
 }
 
 @overflow(wrap)
-priv fn celt_fixed_denormalise(mode: CeltMode,x: [i32],mut freq: [i32],log: [i32],start: u64,end: u64,lm: u64,downsample: u64,silence: bool,qext:bool) {
+priv fn celt_fixed_denormalise(mode: CeltModeView,x: [i32],mut freq: [i32],log: [i32],start: u64,end: u64,lm: u64,downsample: u64,silence: bool,qext:bool) {
     let n=mode.short<<lm
     if silence { for i in 0..n { freq[i]=0 }; return }
     let bound=std.num.min(mode.bands[end].to_u64()<<lm,n/downsample)

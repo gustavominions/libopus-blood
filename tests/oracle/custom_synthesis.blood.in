@@ -7,7 +7,7 @@ pub fn main() -> u8 needs { std.sys.Stdio } fails { std.sys.IoError } {
             if celt_mode_new(rate,frame) is .Some(m) {
                 for lm in 0..m.max_lm+1 {
                     let n=m.short<<lm
-                    let stride=m.bands.len()-1
+                    let stride=celt_mode_view(m,CELT_STATIC_MODE_TABLES).bands.len()-1
                     for coded in [1u64,2] {
                         for channels in [1u64,2] {
                             let k=CeltSynthesisScratch {}
@@ -25,13 +25,13 @@ pub fn main() -> u8 needs { std.sys.Stdio } fails { std.sys.IoError } {
                                     for i in 0..n { x[c*CELT_RIGHT+i]=((i*37+c*19+trial*13)%127).to_f32()/64.0-1.0 }
                                     for b in 0..stride { energy[c*stride+b]=((b*13+c*7)%29).to_f32()/8.0-7.0 }
                                 }
-                                if !celt_synthesis_mode(m,mut k,x,energy,0,m.effective,coded,channels,transient,lm,down,false,mut out0,mut out1) { return 1 }
+                                if !celt_synthesis_mode(celt_mode_view(m,CELT_STATIC_MODE_TABLES),mut k,x,energy,0,m.effective,coded,channels,transient,lm,down,false,mut out0,mut out1) { return 1 }
                                 let pcm=[0.0f32;1024]
                                 let filtered=[0.0f32;1024]
                                 let restored=[0.0f32;1024]
                                 for i in 0..n { pcm[i]=((i*31+trial*17)%101).to_f32()/128.0-0.4 }
-                                mem=celt_preemphasis_mode(m,pcm[..n],mut filtered[..n],mem)
-                                deemph=celt_deemphasis_mode(m,filtered[..n],mut restored[..n],deemph)
+                                mem=celt_preemphasis_mode(celt_mode_view(m,CELT_STATIC_MODE_TABLES),pcm[..n],mut filtered[..n],mem)
+                                deemph=celt_deemphasis_mode(celt_mode_view(m,CELT_STATIC_MODE_TABLES),filtered[..n],mut restored[..n],deemph)
                                 for i in 0..n { if (restored[i]-pcm[i]).abs()>0.00003 { return 2 } }
                                 std.sys.Stdio.write_out(std.bytes.of_str("$rate $frame $lm $coded $channels $trial $short $down\n"))?
                                 for c in 0..channels {

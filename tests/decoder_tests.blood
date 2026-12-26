@@ -408,7 +408,7 @@ test "decoder scratch grows with decoded duration and reuses storage" {
 
 test "fixed stereo deemphasis matches independent channels" {
     let mode=match celt_mode_new(48000,960) {.Some(v)=>v,_=>{assert false;return}}
-    let s=celt_fixed_decoder_new(mode,2)
+    let s=celt_fixed_decoder_new(celt_mode_view(mode,CELT_STATIC_MODE_TABLES),2)
     let history=celt_mode_history(mode)
     let size=history+mode.overlap
     let seed:u32=0x124ad321
@@ -425,7 +425,7 @@ test "fixed stereo deemphasis matches independent channels" {
                 for i in 0..2*n {a[i]=i.to_i32()*19-18000;b[i]=a[i]}
                 let m0=celt_fixed_deemphasis_res(mode.rate,s.mem[history-n..history],mut b[..2*n],2,1,s.preemph[0],accum,res24)
                 let m1=celt_fixed_deemphasis_res(mode.rate,s.mem[size+history-n..size+history],mut b[1..2*n],2,1,s.preemph[1],accum,res24)
-                celt_fixed_decoder_res(mut s,mode,mut a[..2*n],n,accum,res24)
+                celt_fixed_decoder_res(mut s,celt_mode_view(mode,CELT_STATIC_MODE_TABLES),mut a[..2*n],n,accum,res24)
                 assert s.preemph==[m0,m1]
                 for i in 0..2*n {assert a[i]==b[i]}
             }
@@ -562,7 +562,7 @@ priv fn qext_deemphasis_reference(x:[i32],mut pcm:[i32],stride:u64,mem:i32,accum
 
 test "wide fixed deemphasis matches scalar recurrence" {
     let mode=match celt_mode_new_qext(96000,1920) {.Some(v)=>v,_=>{assert false;return}}
-    let s=celt_fixed_decoder_new(mode,2)
+    let s=celt_fixed_decoder_new(celt_mode_view(mode,CELT_STATIC_MODE_TABLES),2)
     let history=celt_mode_history(mode)
     let size=history+mode.overlap
     let seed:u32=0x79b3ad21
@@ -587,7 +587,7 @@ test "wide fixed deemphasis matches scalar recurrence" {
                     assert celt_fixed_deemphasis_mode(96000,right,mut d[1..2*n],2,1,s.preemph[1],accum,true)==m1
                     for i in 0..2*n {assert d[i].to_i32()==b[i]}
                 }
-                celt_fixed_decoder_res(mut s,mode,mut a[..2*n],n,accum,res24)
+                celt_fixed_decoder_res(mut s,celt_mode_view(mode,CELT_STATIC_MODE_TABLES),mut a[..2*n],n,accum,res24)
                 assert s.preemph==[m0,m1]
                 for i in 0..2*n {assert a[i]==b[i];assert c[i]==b[i]}
             }

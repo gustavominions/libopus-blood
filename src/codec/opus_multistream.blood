@@ -347,7 +347,7 @@ priv fn surround_analysis_mode(mut s:SurroundState,modes:Vec<CeltMode>,channels:
         let energy = [0.0f32; 21]
         for block in 0..n/half {
             if scale==2 {
-                let _=celt_transform_forward(modes[0],mut transform,x[block*half..block*half+half+overlap],lm,mut freq[..half])
+                let _=celt_transform_forward(celt_mode_view(modes[0],CELT_STATIC_MODE_TABLES),mut transform,x[block*half..block*half+half+overlap],lm,mut freq[..half])
             } else {celt_mdct(mut fft,x[block*half..],half,mut freq,0,1)}
             if up != 1 {
                 celt_scale(mut freq[..half/up],up.to_f32())

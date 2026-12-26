@@ -158,7 +158,7 @@ priv fn celt_rate_width(m: CeltRateView, i: u64) -> i32 {
 }
 
 @overflow(wrap)
-priv fn celt_mode_caps(m: CeltMode,lm: u64,chans: u64) -> [i32;25] {
+priv fn celt_mode_caps(m: CeltModeView,lm: u64,chans: u64) -> [i32;25] {
     let out=[0i32;25]
     let count=m.bands.len()-1
     let row=count*(2*lm+chans-1)

@@ -135,9 +135,9 @@ priv fn opus_fixed_encoder_new(rate:u64,channels:u64,application:OpusApplication
         _ => return .None
     }
     let mode=if rate==96000 {celt_mode_new_qext(96000,1920)?} else {celt_mode_new(48000,960)?}
-    let mdct=celt_fixed_mdct_new_mode(mode,qext||rate==96000)?
+    let mdct=celt_fixed_mdct_new_mode(celt_mode_view(mode,CELT_STATIC_MODE_TABLES),qext||rate==96000)?
     let state=OpusFixedEncoderState {application,rate,channels,res24,qext,
-        celt:celt_fixed_encoder_new(mode,channels),s:OpusFixedEncState {stream_channels:channels}}
+        celt:celt_fixed_encoder_new(celt_mode_view(mode,CELT_STATIC_MODE_TABLES),channels),s:OpusFixedEncState {stream_channels:channels}}
     let e=OpusFixedEncoder {mode,mdct,state}
     e.state.celt.upsample = if rate==96000 {1} else {48000/rate}
     e.state.celt.signalling=false
@@ -158,7 +158,7 @@ pub fn OpusFixedEncoder.new_qext(rate:u64,channels:u64,application:OpusApplicati
 
 pub fn OpusFixedEncoder.set_qext(mut e:OpusFixedEncoder,enabled:bool) -> bool {
     if enabled&&!e.mdct.qext {
-        if celt_fixed_mdct_new_mode(e.mode,true) is .Some(m) {e.mdct=m} else {return false}
+        if celt_fixed_mdct_new_mode(celt_mode_view(e.mode,CELT_STATIC_MODE_TABLES),true) is .Some(m) {e.mdct=m} else {return false}
     }
     e.state.qext=enabled
     true
@@ -368,11 +368,11 @@ priv fn fixed_enc_frame_size(e: OpusFixedEncoder, samples: u64, capacity: u64) -
 
 @overflow(wrap)
 priv fn fixed_enc_packet(mut e:OpusFixedEncoder,mut k:OpusFixedEncScratch,n:u64,mut out:[u8])->Option<u64> {
-    fixed_enc_packet_core(mut e.state,e.mode,e.mdct,mut k,n,mut out)
+    fixed_enc_packet_core(mut e.state,celt_mode_view(e.mode,CELT_STATIC_MODE_TABLES),e.mdct,mut k,n,mut out)
 }
 
 @overflow(wrap)
-priv fn fixed_enc_packet_core(mut e:OpusFixedEncoderState,mode:CeltMode,mdct:CeltFixedMdct,mut k:OpusFixedEncScratch,n:u64,mut out:[u8])->Option<u64> {
+priv fn fixed_enc_packet_core(mut e:OpusFixedEncoderState,mode:CeltModeView,mdct:CeltFixedMdct,mut k:OpusFixedEncScratch,n:u64,mut out:[u8])->Option<u64> {
     let c = e.config
     c.complexity = fix_limit(c.complexity, 0, 10)
     c.loss = fix_limit(c.loss, 0, 100)
@@ -684,7 +684,7 @@ priv fn fixed_enc_delay(mut e: OpusFixedEncoderState, pcm:[i32], n: u64, ahead: 
 @overflow(wrap)
 priv fn fixed_enc_frame(
     mut e: OpusFixedEncoderState,
-    mode:CeltMode,
+    mode:CeltModeView,
     mdct:CeltFixedMdct,
     mut k: OpusFixedEncScratch,
     from: u64,
@@ -1089,7 +1089,7 @@ priv fn fixed_enc_width(mut w:OpusFixedWidth,pcm:[i16],rate:i32) -> i32 {
     fix_min(32767,20*w.top)
 }
 
-priv fn fixed_enc_celt(mut e:OpusFixedEncoderState,mode:CeltMode,mdct:CeltFixedMdct,mut k:CeltFixedEncScratch,mut r:OpusRangeEnc,pcm:[i32],n:u64,limit:u64,start:u64,end:u64) -> u64 {
+priv fn fixed_enc_celt(mut e:OpusFixedEncoderState,mode:CeltModeView,mdct:CeltFixedMdct,mut k:CeltFixedEncScratch,mut r:OpusRangeEnc,pcm:[i32],n:u64,limit:u64,start:u64,end:u64) -> u64 {
     let n=n*if e.rate==96000 {2u64} else {1u64}
     e.celt.start=start
     e.celt.end=end

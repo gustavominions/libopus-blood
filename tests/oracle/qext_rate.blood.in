@@ -18,7 +18,7 @@ pub fn main() -> u8 needs {std.sys.Stdio} fails {std.sys.IoError} {
         let lm=trial/8%4
         let high=if trial/32%3==0 {0} else if selector<2 {2} else {14}
         let start=if trial/96%3==0 {0} else if trial/96%3==1 {5} else {17}
-        let end=if high==0&&trial%7==0 {m.bands.len()-3} else {m.bands.len()-1}
+        let end=if high==0&&trial%7==0 {celt_mode_view(m,CELT_STATIC_MODE_TABLES).bands.len()-3} else {celt_mode_view(m,CELT_STATIC_MODE_TABLES).bands.len()-1}
         let capacity=4+trial%997
         let total=if trial%19==0 {0} else {((trial*137)%((capacity*64)+1)).to_i32()}
         let s=QextRateSpec {start,end,high,chans:ch,lm,total}
@@ -32,10 +32,10 @@ pub fn main() -> u8 needs {std.sys.Stdio} fails {std.sys.IoError} {
         seed=celt_rand(seed)
         let toneish=(seed>>16).to_i32()<<13
         let r=OpusRangeEnc.new(capacity)
-        let a=if trial%2==0 {qext_encode_allocation(m,s,log,highlog,tone.to_f32()/8192.0,toneish.to_f32()/536870912.0,mut r)}
-            else {qext_encode_allocation_fixed(m,s,fixlog,fixhigh,tone,toneish,mut r)}
+        let a=if trial%2==0 {qext_encode_allocation(celt_mode_view(m,CELT_STATIC_MODE_TABLES),s,log,highlog,tone.to_f32()/8192.0,toneish.to_f32()/536870912.0,mut r)}
+            else {qext_encode_allocation_fixed(celt_mode_view(m,CELT_STATIC_MODE_TABLES),s,fixlog,fixhigh,tone,toneish,mut r)}
         let h=qext_rate_hash(a,14695981039346656037)
-        let stride=m.bands.len()-1
+        let stride=celt_mode_view(m,CELT_STATIC_MODE_TABLES).bands.len()-1
         let prev=[0i32;25]
         let old=[0.0f32;50]
         let err=[0.0f32;50]
@@ -60,7 +60,7 @@ pub fn main() -> u8 needs {std.sys.Stdio} fails {std.sys.IoError} {
         let pkt=r.output()
         for v in pkt {h=(h^v.to_u64())*1099511628211}
         let d=OpusRange.new(pkt)
-        let b=qext_decode_allocation(m,s,mut d)
+        let b=qext_decode_allocation(celt_mode_view(m,CELT_STATIC_MODE_TABLES),s,mut d)
         h=qext_rate_hash(b,h)
         if trial%2==0 {
             let copy=[0.0f32;50]

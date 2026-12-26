@@ -11,8 +11,8 @@ pub struct OpusCustomFixedDecoder {
 
 pub fn OpusCustomFixedDecoder.new(descriptor:OpusCustomMode) -> Option<OpusCustomFixedDecoder> {
     let mode=celt_mode_new(descriptor.rate,descriptor.frame_size)?
-    let mdct=celt_fixed_mdct_new(mode)?
-    let codec=celt_fixed_decoder_new(mode,descriptor.channels)
+    let mdct=celt_fixed_mdct_new(celt_mode_view(mode,CELT_STATIC_MODE_TABLES))?
+    let codec=celt_fixed_decoder_new(celt_mode_view(mode,CELT_STATIC_MODE_TABLES),descriptor.channels)
     .Some(OpusCustomFixedDecoder {descriptor,mode,mdct,codec})
 }
 
@@ -20,13 +20,13 @@ pub fn OpusCustomFixedDecoder.new_qext(rate:u64,frame_size:u64,channels:u64) -> 
     if channels<1||channels>2 {return .None}
     let mode=celt_mode_new_qext(rate,frame_size)?
     let descriptor=OpusCustomMode {frame_size,channels,rate,short:mode.short,max_lm:mode.max_lm,overlap:mode.overlap,bands:mode.effective,standard:false}
-    let mdct=celt_fixed_mdct_new_mode(mode,true)?
-    let codec=celt_fixed_decoder_new(mode,channels)
+    let mdct=celt_fixed_mdct_new_mode(celt_mode_view(mode,CELT_STATIC_MODE_TABLES),true)?
+    let codec=celt_fixed_decoder_new(celt_mode_view(mode,CELT_STATIC_MODE_TABLES),channels)
     .Some(OpusCustomFixedDecoder {descriptor,mode,mdct,codec})
 }
 
 pub fn OpusCustomFixedDecoder.reset(mut d:OpusCustomFixedDecoder) {
-    celt_fixed_decoder_reset(mut d.codec,d.mode)
+    celt_fixed_decoder_reset(mut d.codec,celt_mode_view(d.mode,CELT_STATIC_MODE_TABLES))
 }
 
 pub fn OpusCustomFixedDecoder.set_signalling(mut d:OpusCustomFixedDecoder,v:bool) { d.codec.signalling=v }
@@ -65,7 +65,7 @@ pub fn OpusCustomFixedDecoder.get_and_clear_error(mut d:OpusCustomFixedDecoder) 
 
 pub fn OpusCustomFixedDecoder.decode_frame(mut d:OpusCustomFixedDecoder,packet:[u8],samples:u64,mut pcm:[i16]) -> Option<u64> {
     if samples==0 || samples>d.mode.short<<d.mode.max_lm || pcm.len()<samples*d.descriptor.channels { return .None }
-    celt_fixed_packet(mut d.codec,d.mode,d.mdct,mut d.scratch,packet,samples,mut pcm)
+    celt_fixed_packet(mut d.codec,celt_mode_view(d.mode,CELT_STATIC_MODE_TABLES),d.mdct,mut d.scratch,packet,samples,mut pcm)
 }
 
 pub fn OpusCustomFixedDecoder.decode(mut d:OpusCustomFixedDecoder,packet:[u8],mut pcm:[i16]) -> Option<u64> {
@@ -87,8 +87,8 @@ pub struct OpusCustomFixedEncoder {
 
 pub fn OpusCustomFixedEncoder.new(descriptor:OpusCustomMode) -> Option<OpusCustomFixedEncoder> {
     let mode=celt_mode_new(descriptor.rate,descriptor.frame_size)?
-    let mdct=celt_fixed_mdct_new(mode)?
-    let codec=celt_fixed_encoder_new(mode,descriptor.channels)
+    let mdct=celt_fixed_mdct_new(celt_mode_view(mode,CELT_STATIC_MODE_TABLES))?
+    let codec=celt_fixed_encoder_new(celt_mode_view(mode,CELT_STATIC_MODE_TABLES),descriptor.channels)
     .Some(OpusCustomFixedEncoder {descriptor,mode,mdct,codec})
 }
 
@@ -97,8 +97,8 @@ pub fn OpusCustomFixedEncoder.new_qext(rate:u64,frame_size:u64,channels:u64) -> 
     let mode=celt_mode_new_qext(rate,frame_size)?
     if !(rate==48000&&(mode.short==90||mode.short==120)||celt_mode_qscale(mode)==2) {return .None}
     let descriptor=OpusCustomMode {frame_size,channels,rate,short:mode.short,max_lm:mode.max_lm,overlap:mode.overlap,bands:mode.effective,standard:false}
-    let mdct=celt_fixed_mdct_new_mode(mode,true)?
-    let codec=celt_fixed_encoder_new(mode,channels)
+    let mdct=celt_fixed_mdct_new_mode(celt_mode_view(mode,CELT_STATIC_MODE_TABLES),true)?
+    let codec=celt_fixed_encoder_new(celt_mode_view(mode,CELT_STATIC_MODE_TABLES),channels)
     codec.qext=true
     .Some(OpusCustomFixedEncoder {descriptor,mode,mdct,codec})
 }
@@ -188,8 +188,8 @@ priv fn custom_fixed_encode_input(mut e:OpusCustomFixedEncoder,pcm:[i16],res:[i3
     }
     let limit=std.num.min(output.len()-header,if e.codec.qext {3825} else {1275})
     let r=OpusRangeEnc.new(limit)
-    let bytes=if res.is_empty() {celt_fixed_encode_frame(mut e.codec,e.mode,e.mdct,mut e.scratch,mut r,pcm,n,limit)}
-        else {celt_fixed_encode_res24(mut e.codec,e.mode,e.mdct,mut e.scratch,mut r,res,n,limit)}
+    let bytes=if res.is_empty() {celt_fixed_encode_frame(mut e.codec,celt_mode_view(e.mode,CELT_STATIC_MODE_TABLES),e.mdct,mut e.scratch,mut r,pcm,n,limit)}
+        else {celt_fixed_encode_res24(mut e.codec,celt_mode_view(e.mode,CELT_STATIC_MODE_TABLES),e.mdct,mut e.scratch,mut r,res,n,limit)}
     if bytes<2 {return .None}
     let encoded=r.buf[..r.s.storage]
     if e.codec.qext&&e.scratch.qext_len!=0 {
@@ -203,7 +203,7 @@ priv fn custom_fixed_encode_input(mut e:OpusCustomFixedEncoder,pcm:[i16],res:[i3
 
 pub fn OpusCustomFixedDecoder.decode_frame24(mut d:OpusCustomFixedDecoder,packet:[u8],samples:u64,mut pcm:[i32]) -> Option<u64> {
     if samples==0||samples>d.mode.short<<d.mode.max_lm||pcm.len()<samples*d.descriptor.channels {return .None}
-    celt_fixed_packet24(mut d.codec,d.mode,d.mdct,mut d.scratch,packet,samples,mut pcm)
+    celt_fixed_packet24(mut d.codec,celt_mode_view(d.mode,CELT_STATIC_MODE_TABLES),d.mdct,mut d.scratch,packet,samples,mut pcm)
 }
 pub fn OpusCustomFixedDecoder.decode24(mut d:OpusCustomFixedDecoder,packet:[u8],mut pcm:[i32]) -> Option<u64> {
     let n=if d.codec.signalling&&!packet.is_empty() {std.num.min(pcm.len()/d.descriptor.channels,d.mode.short<<d.mode.max_lm)} else {d.descriptor.frame_size}

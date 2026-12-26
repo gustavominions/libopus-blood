@@ -11,14 +11,65 @@ priv struct CeltMode {
     short: u64
     overlap: u64
     effective: u64
-    bands: Vec<i16>
-    allocation: Vec<u8>
-    logn: Vec<i16>
-    window: Vec<f32>
+    owned_bands: Vec<i16>=Vec.new<i16>()
+    owned_allocation: Vec<u8>=Vec.new<u8>()
+    owned_logn: Vec<i16>=Vec.new<i16>()
+    owned_window: Vec<f32>=Vec.new<f32>()
     preemph: [f32; 4]
-    cache_index: Vec<i16>
-    cache_bits: Vec<u8>
-    cache_caps: Vec<u8>
+    owned_cache_index: Vec<i16>=Vec.new<i16>()
+    owned_cache_bits: Vec<u8>=Vec.new<u8>()
+    owned_cache_caps: Vec<u8>=Vec.new<u8>()
+}
+
+priv struct CeltModeView {
+    standard_cache:bool
+    qext:bool
+    rate:u64
+    max_lm:u64
+    short:u64
+    overlap:u64
+    effective:u64
+    bands:[i16]
+    allocation:[u8]
+    logn:[i16]
+    window:[f32]
+    preemph:[f32;4]
+    cache_index:[i16]
+    cache_bits:[u8]
+    cache_caps:[u8]
+}
+
+@derive(Copy)
+priv struct CeltStaticModeTables {
+    bands:[i16;22]
+    allocation:[u8;231]
+    logn:[i16;21]
+    window120:[f32;120]
+    window240:[f32;240]
+    index:[i16;105]
+    bits:[u8;392]
+    caps:[u8;168]
+}
+
+priv const CELT_STATIC_MODE_TABLES:CeltStaticModeTables=CeltStaticModeTables {
+    bands:CELT_EBAND5MS,allocation:CELT_BAND_ALLOCATION,logn:CELT_LOGN400,
+    window120:CELT_WINDOW120,window240:CELT_NATIVE_WINDOW240,index:CELT_CACHE_INDEX50,bits:CELT_CACHE_BITS50,caps:CELT_CACHE_CAPS50
+}
+
+@inline(always)
+priv fn celt_mode_view(m:view CeltMode,t:view CeltStaticModeTables)->CeltModeView from {m,t} {
+    if m.standard_cache {
+        return CeltModeView {
+            standard_cache:true,qext:m.qext,rate:m.rate,max_lm:m.max_lm,short:m.short,overlap:m.overlap,effective:m.effective,preemph:m.preemph,
+            bands:t.bands,allocation:t.allocation,logn:t.logn,window:if m.overlap==240 {t.window240[..]} else {t.window120[..]},
+            cache_index:t.index,cache_bits:t.bits,cache_caps:t.caps
+        }
+    }
+    CeltModeView {
+        standard_cache:false,qext:m.qext,rate:m.rate,max_lm:m.max_lm,short:m.short,overlap:m.overlap,effective:m.effective,preemph:m.preemph,
+        bands:m.owned_bands,allocation:m.owned_allocation,logn:m.owned_logn,window:m.owned_window,
+        cache_index:m.owned_cache_index,cache_bits:m.owned_cache_bits,cache_caps:m.owned_cache_caps
+    }
 }
 
 priv const CELT_BARK: [i32; 26] = [
@@ -85,13 +136,13 @@ priv fn celt_mode_fits(n: u64,k: u64) -> bool {
 
 @overflow(wrap)
 priv fn celt_mode_cache(mut mode: CeltMode) {
-    let bands=mode.bands.len()-1
+    let bands=mode.owned_bands.len()-1
     let offsets=Vec.filled(209,-1i16)
     for lm in 0..mode.max_lm+2 {
         for j in 0..bands {
-            let n=((mode.bands[j+1]-mode.bands[j]).to_u64()<<lm)>>1
+            let n=((mode.owned_bands[j+1]-mode.owned_bands[j]).to_u64()<<lm)>>1
             if n!=0 && offsets[n]<0 {
-                offsets[n]=mode.cache_bits.len().to_i16()
+                offsets[n]=mode.owned_cache_bits.len().to_i16()
                 let k: u64=0
                 while k<40 && celt_mode_fits(n,celt_mode_pulses(k+1)) { k+=1 }
                 let max=celt_mode_pulses(k)
@@ -105,16 +156,16 @@ priv fn celt_mode_cache(mut mode: CeltMode) {
                         prev=old
                     }
                 }
-                mode.cache_bits.push(k.to_u8())
-                for q in 1..k+1 { mode.cache_bits.push((celt_mode_log2(row[celt_mode_pulses(q)].to_u32())-1).to_u8()) }
+                mode.owned_cache_bits.push(k.to_u8())
+                for q in 1..k+1 { mode.owned_cache_bits.push((celt_mode_log2(row[celt_mode_pulses(q)].to_u32())-1).to_u8()) }
             }
-            mode.cache_index.push(offsets[n])
+            mode.owned_cache_index.push(offsets[n])
         }
     }
     for lm in 0..mode.max_lm+1 {
         for ch in 1..3i32 {
             for j in 0..bands {
-                let width=(mode.bands[j+1]-mode.bands[j]).to_i32()
+                let width=(mode.owned_bands[j+1]-mode.owned_bands[j]).to_i32()
                 let i=lm.to_i32()
                 let maxbits:i32=0
                 if width<<i==1 { maxbits=ch*9*8 } else {
@@ -122,11 +173,11 @@ priv fn celt_mode_cache(mut mode: CeltMode) {
                     let l0:i32=0
                     if n>2 { n>>=1; l0-=1 }
                     else if n<=1 { l0=fix_min(i,1); n<<=l0 }
-                    let at=mode.cache_index[(l0+1).to_u64()*bands+j].to_u64()
-                    maxbits=mode.cache_bits[at+mode.cache_bits[at].to_u64()].to_i32()+1
+                    let at=mode.owned_cache_index[(l0+1).to_u64()*bands+j].to_u64()
+                    maxbits=mode.owned_cache_bits[at+mode.owned_cache_bits[at].to_u64()].to_i32()+1
                     for k in 0..(i-l0).to_u64() {
                         maxbits<<=1
-                        let offset=((mode.logn[j].to_i32()+((l0+k.to_i32())<<3))>>1)-4
+                        let offset=((mode.owned_logn[j].to_i32()+((l0+k.to_i32())<<3))>>1)-4
                         let den=((2*n-1)<<9)-459
                         let num=459*((2*n-1)*offset+maxbits)
                         maxbits+=fix_min((num+(den>>1))/den,57)
@@ -134,18 +185,18 @@ priv fn celt_mode_cache(mut mode: CeltMode) {
                     }
                     if ch==2 {
                         maxbits<<=1
-                        let offset=((mode.logn[j].to_i32()+(i<<3))>>1)-if n==2 { 16 } else { 4 }
+                        let offset=((mode.owned_logn[j].to_i32()+(i<<3))>>1)-if n==2 { 16 } else { 4 }
                         let ndof=2*n-1-if n==2 { 1 } else { 0 }
                         let scale=if n==2 { 512 } else { 487 }
                         let den=(ndof<<9)-scale
                         maxbits+=fix_min((scale*(maxbits+ndof*offset)+(den>>1))/den,if n==2 { 64 } else { 61 })
                     }
                     let ndof=ch*n+if ch==2 && n>2 { 1 } else { 0 }
-                    let offset=((mode.logn[j].to_i32()+(i<<3))>>1)-21+if n==2 { 2 } else { 0 }
+                    let offset=((mode.owned_logn[j].to_i32()+(i<<3))>>1)-21+if n==2 { 2 } else { 0 }
                     let den=(ndof-1)<<3
                     maxbits+=ch*fix_min((maxbits+ndof*offset+(den>>1))/den,8)*8
                 }
-                mode.cache_caps.push((4*maxbits/(ch*(width<<i))-64).to_u8())
+                mode.owned_cache_caps.push((4*maxbits/(ch*(width<<i))-64).to_u8())
             }
         }
     }
@@ -154,10 +205,7 @@ priv fn celt_mode_cache(mut mode: CeltMode) {
 priv fn celt_mode_standard(qext96:bool)->CeltMode {
     CeltMode {
         rate:if qext96 {96000} else {48000}, max_lm:3, short:if qext96 {240} else {120}, overlap:if qext96 {240} else {120}, effective:21, standard_cache:true,qext:qext96,
-        bands:CELT_EBAND5MS.to_vec(), allocation:CELT_BAND_ALLOCATION.to_vec(),
-        logn:CELT_LOGN400.to_vec(), window:if qext96 {CELT_NATIVE_WINDOW240.to_vec()} else {CELT_WINDOW120.to_vec()},
-        preemph:if qext96 {[0.92300415,0.22000122,1.5128347,0.66101074]} else {[0.8500061035,0.0,1.0,1.0]},
-        cache_index:CELT_CACHE_INDEX50.to_vec(),cache_bits:CELT_CACHE_BITS50.to_vec(),cache_caps:CELT_CACHE_CAPS50.to_vec()
+        preemph:if qext96 {[0.92300415,0.22000122,1.5128347,0.66101074]} else {[0.8500061035,0.0,1.0,1.0]}
     }
 }
 
@@ -210,7 +258,7 @@ priv fn celt_mode_new_dynamic(rate:u64,size:u64)->Option<CeltMode> {
     }
     let logn=Vec.new<i16>()
     for i in 0..count { logn.push(celt_mode_log2((bands[i+1]-bands[i]).to_u32())) }
-    let mode=CeltMode { rate, max_lm:lm, short, overlap, effective, bands, allocation, logn, window, preemph, cache_index:Vec.new<i16>(),cache_bits:Vec.new<u8>(),cache_caps:Vec.new<u8>() }
+    let mode=CeltMode { rate, max_lm:lm, short, overlap, effective, owned_bands:bands, owned_allocation:allocation, owned_logn:logn, owned_window:window, preemph, owned_cache_index:Vec.new<i16>(),owned_cache_bits:Vec.new<u8>(),owned_cache_caps:Vec.new<u8>() }
     celt_mode_cache(mut mode)
     .Some(mode)
 }
@@ -229,15 +277,25 @@ priv fn celt_mode_new_qext(rate:u64,frame:u64) -> Option<CeltMode> {
     m.qext=true
     m.short*=2
     m.overlap=m.short&~3u64
-    m.window=Vec.with_capacity<f32>(m.overlap)
+    m.owned_window=Vec.with_capacity<f32>(m.overlap)
     for i in 0..m.overlap {
         let q=std.f64.sin(1.5707963267948966*(i.to_f64()+0.5)/m.overlap.to_f64())
-        m.window.push(std.f64.sin(1.5707963267948966*q*q).to_f32())
+        m.owned_window.push(std.f64.sin(1.5707963267948966*q*q).to_f32())
     }
     m.preemph=[0.92300415,0.22000122,1.5128347,0.66101074]
     .Some(m)
 }
 
-priv fn celt_mode_qscale(m:CeltMode) -> u64 {if m.qext&&m.rate==96000&&(m.short==180||m.short==240) {2} else {1}}
+@inline(always)
+priv fn celt_qscale(qext:bool,rate:u64,short:u64)->u64 {if qext&&rate==96000&&(short==180||short==240) {2} else {1}}
+
+priv fn celt_mode_qscale(m:CeltMode)->u64 {celt_qscale(m.qext,m.rate,m.short)}
 priv fn celt_mode_history(m:CeltMode) -> u64 {2048*celt_mode_qscale(m)}
 priv fn celt_mode_layout(m:CeltMode) -> u64 {if m.qext {2048} else {1024}}
+
+@inline(always)
+priv fn celt_view_qscale(m:CeltModeView)->u64 {celt_qscale(m.qext,m.rate,m.short)}
+@inline(always)
+priv fn celt_view_history(m:CeltModeView)->u64 {2048*celt_view_qscale(m)}
+@inline(always)
+priv fn celt_view_layout(m:CeltModeView)->u64 {if m.qext {2048} else {1024}}

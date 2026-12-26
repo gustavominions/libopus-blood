@@ -15,14 +15,14 @@ priv struct CeltFixedSynthesisScratch {
 priv fn celt_fixed_sig_sat(x:i32) -> i32 { fix_max(-CELT_FIX_SIG_SAT,fix_min(CELT_FIX_SIG_SAT,x)) }
 
 @overflow(wrap)
-priv fn celt_fixed_synthesis(mode:CeltMode,m:CeltFixedMdct,mut k:CeltFixedSynthesisScratch,x:[i32],log:[i32],
+priv fn celt_fixed_synthesis(mode:CeltModeView,m:CeltFixedMdct,mut k:CeltFixedSynthesisScratch,x:[i32],log:[i32],
     start:u64,end:u64,coded:u64,channels:u64,transient:bool,lm:u64,downsample:u64,silence:bool,
     mut out0:[i32],mut out1:[i32]) -> bool {
     celt_fixed_synthesis_ext(mode,m,mut k,x,log,start,end,coded,channels,transient,lm,downsample,silence,mut out0,mut out1,[],0)
 }
 
 @overflow(wrap)
-priv fn celt_fixed_synthesis_ext(mode:CeltMode,m:CeltFixedMdct,mut k:CeltFixedSynthesisScratch,x:[i32],log:[i32],
+priv fn celt_fixed_synthesis_ext(mode:CeltModeView,m:CeltFixedMdct,mut k:CeltFixedSynthesisScratch,x:[i32],log:[i32],
     start:u64,end:u64,coded:u64,channels:u64,transient:bool,lm:u64,downsample:u64,silence:bool,
     mut out0:[i32],mut out1:[i32],highlog:[i32],high_end:u64) -> bool {
     if lm>mode.max_lm || coded<1 || coded>2 || channels<1 || channels>2 || downsample==0 { return false }
@@ -43,7 +43,7 @@ priv fn celt_fixed_synthesis_ext(mode:CeltMode,m:CeltFixedMdct,mut k:CeltFixedSy
 }
 
 @overflow(wrap)
-priv fn celt_fixed_synthesis_prepare(mode:CeltMode,m:CeltFixedMdct,mut k:CeltFixedSynthesisScratch,x:[i32],log:[i32],
+priv fn celt_fixed_synthesis_prepare(mode:CeltModeView,m:CeltFixedMdct,mut k:CeltFixedSynthesisScratch,x:[i32],log:[i32],
     start:u64,end:u64,coded:u64,channels:u64,lm:u64,downsample:u64,silence:bool,highlog:[i32],high_end:u64) {
     let n=mode.short<<lm
     let stride=mode.bands.len()-1
@@ -62,7 +62,7 @@ priv fn celt_fixed_synthesis_prepare(mode:CeltMode,m:CeltFixedMdct,mut k:CeltFix
 }
 
 @overflow(wrap)
-priv fn celt_fixed_synthesis_channel(mode:CeltMode,m:CeltFixedMdct,mut k:CeltFixedSynthesisScratch,c:u64,coded:u64,transient:bool,lm:u64,mut out:[i32])->bool {
+priv fn celt_fixed_synthesis_channel(mode:CeltModeView,m:CeltFixedMdct,mut k:CeltFixedSynthesisScratch,c:u64,coded:u64,transient:bool,lm:u64,mut out:[i32])->bool {
     let n=mode.short<<lm
     let freq=if c==0||coded==1 {k.freq[..n]} else {k.freq2[..n]}
     if !transient||lm==0 {return celt_fixed_mdct_backward(m,mut k.mdct,freq,lm,mut out)}
