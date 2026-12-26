@@ -19,6 +19,12 @@ case "$bench" in
     projection) defs=OPUS_AMBISONICS_MAX_ORDER=12 ;;
     *) echo "bench must be codec, projection or multistream" >&2; exit 1 ;;
 esac
+fixture="$bench"
+if [ "${QEXT96:-0}" = 1 ]; then
+    test "$bench" = codec
+    defs="$defs ENABLE_QEXT"
+    fixture=qext96
+fi
 case "$native" in
     scalar) ;;
     tuned|avx2)
@@ -46,7 +52,7 @@ if [ "${FIXED:-0}" = 1 ]; then
 else
     make -s -C "$tmp/opus" -f Makefile.unix -j"${JOBS:-4}" CDEFINES="$defs" libopus.a
 fi
-source="$test_dir/${bench}_bench.c"
+source="$test_dir/${fixture}_bench.c"
 if [ "${VBR:-0}" = 1 ]; then
     test "$bench" = projection || test "$bench" = multistream
     sed 's/OPUS_SET_VBR(0)/OPUS_SET_VBR(1)/' "$source" >"$tmp/vbr_bench.c"
@@ -55,7 +61,7 @@ fi
 cc $flags -I"$tmp/opus/include" "$source" "$tmp/opus/libopus.a" -lm -o "$tmp/native"
 cp "$root/package.blood" "$tmp/blood/"
 cp -R "$root/src" "$tmp/blood/"
-cp "$test_dir/${bench}_bench.blood.in" "$tmp/blood/main.blood"
+cp "$test_dir/${fixture}_bench.blood.in" "$tmp/blood/main.blood"
 if [ "${VBR:-0}" = 1 ]; then sed -i 's/vbr:false/vbr:true/' "$tmp/blood/main.blood"; fi
 if [ "${FIXED:-0}" = 1 ]; then
     case "$bench" in
@@ -84,9 +90,11 @@ repeats = int(os.environ.get("REPEATS", "5"))
 if repeats < 3:
     raise SystemExit("use at least three repeats")
 
-print(f"native build: {native_mode}, fixed: {os.environ.get('FIXED', '0')}, blood parallel: {os.environ.get('BLOOD_PARALLEL', '0')}, vbr: {os.environ.get('VBR', '0')}", flush=True)
+print(f"native build: {native_mode}, fixed: {os.environ.get('FIXED', '0')}, blood parallel: {os.environ.get('BLOOD_PARALLEL', '0')}, vbr: {os.environ.get('VBR', '0')}, qext96: {os.environ.get('QEXT96', '0')}", flush=True)
 print("mode action format frames native_ms blood_ms blood/native checksum", flush=True)
-if bench == "codec":
+if bench == "codec" and os.environ.get("QEXT96") == "1":
+    cases = [("celt96", a, d + "/" + s) for a in ("encode", "decode") for d, s in (("2.5", "noise"), ("10", "impulse"), ("20", "noise"), ("20", "ramp"))]
+elif bench == "codec":
     cases = [(p, a, "-") for p in ("silk", "hybrid", "celt") for a in ("encode", "decode")]
 else:
     cases = [(p, a, f) for p in ("small", "medium", "large") for a in ("encode", "decode") for f in ("16", "24", "float")]
@@ -94,6 +102,8 @@ for profile, action, fmt in cases:
     values = {"native": [], "port": []}
     digest = {}
     args = [profile, action] if bench == "codec" else [profile, action, fmt]
+    if profile == "celt96":
+        args += fmt.split("/")
     for i in range(repeats):
         for impl in (("native", "port") if i % 2 == 0 else ("port", "native")):
             start = time.perf_counter()
@@ -106,7 +116,7 @@ for profile, action, fmt in cases:
     if not exact and native_mode != "avx2":
         raise SystemExit(f"checksum mismatch: {profile} {action} {fmt}")
     if bench == "codec":
-        expected = {"silk": (64, 0, 0), "hybrid": (0, 64, 0), "celt": (0, 0, 64)}[profile]
+        expected = {"silk": (64, 0, 0), "hybrid": (0, 64, 0), "celt": (0, 0, 64), "celt96": (0, 0, 64)}[profile]
         for value in digest.values():
             if tuple(map(int, value.split()[1:])) != expected:
                 raise SystemExit("unexpected codec mode")
