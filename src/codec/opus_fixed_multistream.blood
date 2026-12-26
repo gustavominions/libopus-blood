@@ -155,7 +155,7 @@ priv fn opus_fixed_multi_run(mut d: OpusFixedMultiDecoder, packet: [u8], capacit
 priv struct FixedParallelDecodeGroup {
     start:u64
     end:u64
-    decoders:Vec<OpusFixedDecoder>=Vec.new<OpusFixedDecoder>()
+    decoders:Vec<FixedDecodeTransaction>=Vec.new<FixedDecodeTransaction>()
     pcm:Vec<i32>=Vec.new<i32>()
     successful:u64=0
     failed:bool=false
@@ -216,13 +216,13 @@ priv fn opus_fixed_multi_run_parallel(mut d:OpusFixedMultiDecoder,packet:[u8],ca
             items[g].successful=0
             items[g].failed=false
             items[g].decoders.clear()
-            if items[g].decoders.cap()<end-start {items[g].decoders=Vec.with_capacity<OpusFixedDecoder>(end-start)}
+            if items[g].decoders.cap()<end-start {items[g].decoders=Vec.with_capacity<FixedDecodeTransaction>(end-start)}
             if items[g].pcm.len()<count*samples {items[g].pcm=Vec.filled(count*samples,0i32)}
             for stream in start..end {
-                let dec=decoders[stream].clone()
-                let got=opus_fixed_decode_packet(mut dec,mut items[g].scratch,packet[offsets[stream]..offsets[stream+1]],parsed[stream])
+                let tx=FixedDecodeTransaction {state:decoders[stream].state.clone()}
+                let got=opus_fixed_decode_packet_inner(mut tx.state,decoders[stream].mode,decoders[stream].mdct,mut tx.upgrade,mut items[g].scratch,packet[offsets[stream]..offsets[stream+1]],parsed[stream])
                 let ok=got is .Some(_)
-                items[g].decoders.push(move dec)
+                items[g].decoders.push(move tx)
                 if !ok {items[g].failed=true;break}
                 let ch=multi_channel(stream,coupled)-first
                 fixed_parallel_group_store(mut items[g],ch,samples,stream<coupled)
@@ -248,8 +248,9 @@ priv fn fixed_multi_commit_groups(mut d:OpusFixedMultiDecoder,mut groups:[FixedP
             let stream=start+groups[g].decoders.len()
             while stream>start {
                 stream-=1
-                let dec=try {groups[g].decoders.pop()?} catch { _ => return false }
-                d.decoders[stream]=dec
+                let tx=try {groups[g].decoders.pop()?} catch {_=>return false}
+                d.decoders[stream].state=tx.state
+                fixed_finish_upgrade(mut d.decoders[stream].mdct,mut tx.upgrade)
             }
             fixed_multi_copy(mut d.pcm[first..first+count],groups[g].pcm[..count])
             good=!groups[g].failed
@@ -269,7 +270,7 @@ pub fn OpusFixedMultiDecoder.decode_parallel(mut d:OpusFixedMultiDecoder,packet:
 priv fn opus_fixed_multi_sample(d:OpusFixedMultiDecoder,map:u64,i:u64) -> i16 {
     if map==255 {return 0}
     let stream=if map<2*d.coupled {map/2} else {map-d.coupled}
-    opus_fixed_res16(d.pcm[map*d.pcm_stride+i],d.decoders[stream].res24)
+    opus_fixed_res16(d.pcm[map*d.pcm_stride+i],d.decoders[stream].state.res24)
 }
 
 priv fn opus_fixed_multi_write(d:OpusFixedMultiDecoder,samples:u64,mut pcm:[i16]) {
@@ -283,7 +284,7 @@ priv fn opus_fixed_multi_write(d:OpusFixedMultiDecoder,samples:u64,mut pcm:[i16]
                 for i in at..end {pcm[i*d.channels+c]=0}
             } else {
                 let stream=if map<2*d.coupled {map/2} else {map-d.coupled}
-                let res24=d.decoders[stream].res24
+                let res24=d.decoders[stream].state.res24
                 let src=d.pcm[map*d.pcm_stride..map*d.pcm_stride+samples]
                 for i in at..end {
                     let x=src[i]

@@ -461,7 +461,7 @@ test "multistream output tiles preserve mapping and resolution" {
     let f=match OpusFixedMultiDecoder.new(19,3,2,map) {.Some(v)=>v,_=>{assert false;return}}
     multi_pcm_prepare(mut d,37)
     fixed_multi_pcm_prepare(mut f,37)
-    f.decoders[1].res24=true
+    f.decoders[1].state.res24=true
     let seed:u32=0x287156a3
     for i in 0..d.pcm.len() {
         seed=celt_rand(seed)

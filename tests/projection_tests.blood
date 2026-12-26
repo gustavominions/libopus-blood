@@ -310,7 +310,7 @@ test "fixed parallel projection preserves mixed pcm resolution" {
     let d=match OpusFixedProjectionDecoder.new_extended_res24(48000,64) {.Some(v)=>v,_=>{assert false;return}}
     fixed_multi_pcm_prepare(mut d.decoder,129)
     let seed:u32=0xbad4a329
-    for i in 0..d.decoder.streams {d.decoder.decoders[i].res24=i%2==0}
+    for i in 0..d.decoder.streams {d.decoder.decoders[i].state.res24=i%2==0}
     for i in 0..d.decoder.pcm.len() {seed=celt_rand(seed);d.decoder.pcm[i]=seed.to_i32()>>4}
     let a=Vec.filled(129*64,0i16)
     let b=Vec.filled(129*64,0i16)

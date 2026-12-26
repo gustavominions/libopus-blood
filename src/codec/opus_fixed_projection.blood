@@ -68,7 +68,7 @@ priv fn fixed_project_flags(d:OpusFixedProjectionDecoder)->[bool;255] {
     let flags=[false;255]
     for col in 0..d.matrix.rows {
         let stream=if col<2*d.decoder.coupled {col/2} else {col-d.decoder.coupled}
-        flags[col]=d.decoder.decoders[stream].res24
+        flags[col]=d.decoder.decoders[stream].state.res24
     }
     flags
 }

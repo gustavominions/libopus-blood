@@ -757,7 +757,7 @@ test "fixed res24 decode retains low bits" {
                 assert low
                 assert d.final_range()==e.final_range()
                 d.reset()
-                assert d.res24
+                assert d.state.res24
             } else {assert false}
         } else {assert false}
     } else {assert false}

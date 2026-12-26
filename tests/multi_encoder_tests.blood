@@ -370,15 +370,21 @@ test "fixed parallel stream commit stops at first decoder error" {
     let first=FixedParallelDecodeGroup {start:0,end:2,pcm:Vec.filled(240,25i32),successful:1,failed:true}
     let second=FixedParallelDecodeGroup {start:2,end:4,pcm:Vec.filled(240,75i32),successful:2}
     for i in 0..4u64 {
-        let dec=d.decoders[i].clone()
-        dec.last_duration=120*(i+1)
+        let dec=FixedDecodeTransaction {state:d.decoders[i].state.clone()}
+        dec.state.last_duration=120*(i+1)
+        if i>0 {
+            let plan=match celt_fixed_mdct_new_mode(d.decoders[i].mode,true) {.Some(v)=>v,_=>{assert false;return}}
+            dec.upgrade.push(move plan)
+        }
         if i<2 {first.decoders.push(move dec)} else {second.decoders.push(move dec)}
     }
     groups.push(move first)
     groups.push(move second)
     assert !fixed_multi_commit_groups(mut d,mut groups[..],120)
-    assert d.decoders[0].last_duration==120&&d.decoders[1].last_duration==240
-    assert d.decoders[2].last_duration==0&&d.decoders[3].last_duration==0
+    assert d.decoders[0].state.last_duration==120&&d.decoders[1].state.last_duration==240
+    assert d.decoders[2].state.last_duration==0&&d.decoders[3].state.last_duration==0
+    assert !d.decoders[0].mdct.qext&&d.decoders[1].mdct.qext
+    assert !d.decoders[2].mdct.qext&&!d.decoders[3].mdct.qext
     for i in 0..120u64 {assert d.pcm[i]==25}
     for i in 120..480u64 {assert d.pcm[i]==0}
 }
@@ -396,7 +402,7 @@ test "fixed parallel multistream decoding preserves output and recovery state" {
     let f=Vec.filled(ch*960,0f32)
     let g=Vec.filled(ch*960,0f32)
     for stream in 0..b.streams {
-        if stream%3==0 {a.decoders[stream].res24=true;b.decoders[stream].res24=true}
+        if stream%3==0 {a.decoders[stream].state.res24=true;b.decoders[stream].state.res24=true}
     }
     let seed:u32=0x25baf892
     assert b.parallel.is_empty()
@@ -433,6 +439,39 @@ test "fixed parallel multistream decoding preserves output and recovery state" {
                     assert !b.parallel.is_empty()
                     for group in b.parallel {assert group.decoders.is_empty()&&group.pcm.len()>0}
                 }
+            }
+        }
+    }
+}
+
+test "fixed parallel qext upgrades commit in stream order" {
+    let ch=32u64
+    let e=match OpusFixedMultiEncoder.new_surround_res24(48000,ch,255,.LowDelay) {.Some(v)=>v,_=>{assert false;return}}
+    assert e.configure_checked(OpusConfig {bitrate:(ch*320000).to_i32(),vbr:false,bandwidth:.Full})
+    let a=match OpusFixedMultiDecoder.new_surround_res24(48000,ch,255) {.Some(v)=>v,_=>{assert false;return}}
+    let b=match OpusFixedMultiDecoder.new_surround_res24(48000,ch,255) {.Some(v)=>v,_=>{assert false;return}}
+    let pcm=Vec.filled(ch*960,0i32)
+    let x=Vec.filled(ch*960,0i32)
+    let y=Vec.filled(ch*960,0i32)
+    let seed:u32=0x6d289a33
+    provide {std.tasks.PoolTasks} {
+        for i in 0..3u64 {
+            assert e.set_qext(i!=0)
+            assert a.set_gain((i*128).to_i32())&&b.set_gain((i*128).to_i32())
+            for j in 0..pcm.len() {seed=celt_rand(seed);pcm[j]=((seed>>8).to_i32()-8388608)/2}
+            let packet=match e.encode24(pcm) {.Some(v)=>v,_=>{assert false;return}}
+            let n=a.decode24(packet,mut x)
+            let m=b.decode24_parallel(packet,mut y)
+            assert n==.Some(960)&&n==m&&a.final_range()==b.final_range()
+            for j in 0..x.len() {assert x[j]==y[j]}
+            for j in 0..ch {
+                assert a.decoders[j].mdct.qext==b.decoders[j].mdct.qext
+                if i==0 {assert !b.decoders[j].mdct.qext}
+            }
+            if i!=0 {
+                let upgraded=0u64
+                for j in 0..ch {if b.decoders[j].mdct.qext {upgraded+=1}}
+                assert upgraded>0
             }
         }
     }
