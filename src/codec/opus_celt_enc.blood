@@ -23,6 +23,7 @@ pub struct CeltEncoder {
     lfe: bool = false
     signalling: bool = false
     qext:bool=false
+    qext_precision:bool=false
     has_mask: bool = false
     mask: [f32; 50] = [0.0; 50]
     /// 0: every frame on its own, 1: no prefilter, 2: everything.
@@ -139,7 +140,7 @@ priv fn enc_spectrum(s: CeltEncoder, mut k: CeltEncScratch, short: bool, coded: 
     let blocks = if short { 1u64 << lm } else { 1 }
     let half = n / blocks
     for c in 0..s.chans {
-        for b in 0..blocks { celt_mdct_mode(mut k.fft,k.x[c*ENC_IN+b*half..],half,mut k.freq,c*n+b,blocks,s.qext) }
+        for b in 0..blocks { celt_mdct_mode(mut k.fft,k.x[c*ENC_IN+b*half..],half,mut k.freq,c*n+b,blocks,s.qext||s.qext_precision) }
     }
     if s.chans == 2 && coded == 1 { for i in 0..n { k.freq[i] = 0.5 * k.freq[i] + 0.5 * k.freq[n + i] } }
     if s.upsample == 1 { return }
@@ -808,7 +809,7 @@ pub fn CeltEncoder.frame(
     }
     enc_fine_energy(mut r, mut s.s.energy, start, end, a.fine, chans)
     k.shape.band=CeltBand {intensity:a.intensity,spread:s.s.spread.spread,seed:s.s.rng,no_inversion:s.no_inversion}
-    let q=QextBandEnc {r:OpusRangeEnc.new(qext_bytes.to_u64()),enabled:s.qext,total:qext_bytes*64}
+    let q=QextBandEnc {r:OpusRangeEnc.new(qext_bytes.to_u64()),enabled:s.qext||s.qext_precision,total:qext_bytes*64}
     let backup=EncEnergy {old:s.s.energy.old,error:s.s.energy.error}
     if qext_bytes>0 {
         let high_end:u64=if end==21 {2} else {0}
@@ -847,7 +848,7 @@ pub fn CeltEncoder.frame(
             let dummy=QextBandEnc {r:OpusRangeEnc.new(0),enabled:true,highband:true}
             shape_all_bands_mode_ext(view,mut k.shape,mut q.r,0,high_end,chans,high_alloc,[0i32;21],short,q.total,lm,s.complexity,mut dummy,[],[])
         }
-    } else if s.qext {
+    } else if s.qext||s.qext_precision {
         let view=CeltBandView {bands:CELT_EBAND5MS,logn:CELT_LOGN400,cache_index:CELT_CACHE_INDEX50,cache_bits:CELT_CACHE_BITS50, standard_cache:true}
         shape_all_bands_mode_ext(view,mut k.shape,mut r,start,end,chans,a,tf,short,(bytes<<6)-anti,lm,s.complexity,mut q,[],cap)
     } else {shape_all_bands(mut k.shape,mut r,start,end,chans,a,tf,short,(bytes<<6)-anti,lm,s.complexity)}

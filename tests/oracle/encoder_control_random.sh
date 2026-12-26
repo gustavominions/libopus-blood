@@ -15,6 +15,7 @@ fixed=
 defs=
 if [ "${FIXED:-0}" = 1 ]; then flags=-DFIXED_POINT; fixed=FIXED_POINT=1; fi
 if [ "${RES24:-0}" = 1 ]; then test "${FIXED:-0}" = 1; defs=ENABLE_RES24; fi
+if [ "${QEXT:-0}" = 1 ]; then test "${FIXED:-0}" = 0; test "${RATE96:-0}" = 0; defs=ENABLE_QEXT; flags=-DENABLE_QEXT; fi
 if [ "${RATE96:-0}" = 1 ]; then defs="$defs ENABLE_QEXT"; flags="$flags -DORACLE_RATE96 -DENABLE_QEXT"; fi
 make -s -C "$tmp/opus" -f Makefile.unix -j"${JOBS:-4}" $fixed CDEFINES="$defs" libopus.a
 cc -O2 $flags -I"$tmp/opus/include" "$test_dir/encoder_control_random.c" "$tmp/opus/libopus.a" -lm -o "$tmp/encode"
@@ -29,6 +30,9 @@ if [ "${RES24:-0}" = 1 ]; then
 fi
 if [ "${RATE96:-0}" = 1 ]; then
     sed -i 's/\[8000u64,12000,16000,24000,48000\]/[96000u64]/;s/RANDOM_QEXT:bool=false/RANDOM_QEXT:bool=true/' "$tmp/blood/main.blood"
+fi
+if [ "${QEXT:-0}" = 1 ]; then
+    sed -i 's/RANDOM_QEXT:bool=false/RANDOM_QEXT:bool=true/;s/OpusEncoder.new(rate,ch,/OpusEncoder.new_qext(rate,ch,/;s/OpusDecoder.new_rate(rate,ch)/OpusDecoder.new_qext(rate,ch)/' "$tmp/blood/main.blood"
 fi
 cd "$tmp/blood"
 blood run --release opus.main > "$tmp/values"

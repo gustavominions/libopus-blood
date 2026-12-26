@@ -55,3 +55,4 @@ jobs:
             JOBS=4 BLOOD_THREADS=4 sh "tests/oracle/$test.sh" "$RUNNER_TEMP/opus"
           done
           JOBS=4 BLOOD_THREADS=4 RATE96=1 FIXED=1 RES24=1 sh tests/oracle/encoder_control_random.sh "$RUNNER_TEMP/opus"
+          JOBS=4 BLOOD_THREADS=4 QEXT=1 sh tests/oracle/encoder_control_random.sh "$RUNNER_TEMP/opus"

@@ -118,6 +118,17 @@ pub fn OpusDecoder.new_rate(rate: u64, channels: u64) -> Option<OpusDecoder> {
     .Some(opus_decoder_new(rate, channels))
 }
 
+pub fn OpusDecoder.new_qext(rate:u64,channels:u64)->Option<OpusDecoder> {
+    let d=OpusDecoder.new_rate(rate,channels)?
+    d.celt.qext_precision=true
+    .Some(d)
+}
+
+pub fn OpusDecoder.new_qext_checked(rate:u64,channels:u64)->OpusDecoder fails {OpusError} {
+    opus_check_config(rate,channels)?
+    match OpusDecoder.new_qext(rate,channels) {.Some(v)=>v,_=>fail .InternalError}
+}
+
 pub fn OpusDecoder.new_rate_checked(rate:u64,channels:u64)->OpusDecoder fails {OpusError} {
     opus_check_config(rate,channels)?
     match OpusDecoder.new_rate(rate,channels) {.Some(v)=>v,_=>fail .InternalError}

@@ -15,6 +15,7 @@ priv fn celt_float_history_prepare(mut mem:Vec<f32>,n:u64) {
 struct CeltDecoder {
     chans: u64
     downsample: u64 = 1
+    qext_precision:bool=false
     no_inversion: bool = false
     mem: Vec<f32>
     rng: u32 = 0
@@ -45,6 +46,7 @@ struct CeltDecoder {
 priv fn celt_decoder_copy_plain(mut dst:CeltDecoder,src:CeltDecoder) {
     dst.chans=src.chans
     dst.downsample=src.downsample
+    dst.qext_precision=src.qext_precision
     dst.no_inversion=src.no_inversion
     dst.rng=src.rng
     dst.lost=src.lost
@@ -205,10 +207,10 @@ pub fn CeltDecoder.frame_ext(mut s:CeltDecoder,mut k:CeltScratch,mut r:OpusRange
     celt_fine_energy(mut r, mut s.energy, start, end, a.fine, chans)
 
     let band = CeltBand { intensity: a.intensity, spread, seed: s.rng, no_inversion: s.no_inversion }
-    let q=QextBandDec {r:OpusRange.new(payload),enabled:!payload.is_empty(),total:(payload.len()*64).to_i32()}
+    let q=QextBandDec {r:OpusRange.new(payload),enabled:s.qext_precision||!payload.is_empty(),total:(payload.len()*64).to_i32()}
     let high_end:u64=0
     let masks=[0u8;42]
-    if q.enabled {
+    if !payload.is_empty() {
         let high_intensity:u64=0
         let high_dual=false
         if end==21 {
@@ -244,11 +246,15 @@ pub fn CeltDecoder.frame_ext(mut s:CeltDecoder,mut k:CeltScratch,mut r:OpusRange
                 }
             } else {let _=celt_all_bands_mode_ext(view,mut band,mut q.r,mut k.w,0,high_end,chans,alloc,[0i32;21],transient,q.total,lm,mut dummy,[],[])}
         }
+    } else if s.qext_precision {
+        let view=CeltBandView {bands:CELT_EBAND5MS,logn:CELT_LOGN400,cache_index:CELT_CACHE_INDEX50,cache_bits:CELT_CACHE_BITS50,standard_cache:true}
+        let m=celt_all_bands_mode_ext(view,mut band,mut r,mut k.w,start,end,chans,a,tf,transient,(total<<3)-anti,lm,mut q,[],cap)
+        for i in 0..42u64 {masks[i]=m[i]}
     } else {
         masks=celt_all_bands(mut band,mut r,mut k.w,start,end,chans,a,tf,transient,(total<<3)-anti,lm)
     }
     let refill = anti > 0 && r.bits(1) != 0
-    if q.enabled {
+    if !payload.is_empty() {
         let discard=s.energy
         celt_final_energy(mut r,mut discard,start,end,a,total-r.tell(),chans)
     } else {celt_final_energy(mut r,mut s.energy,start,end,a,total-r.tell(),chans)}
@@ -286,13 +292,13 @@ pub fn CeltDecoder.frame_ext(mut s:CeltDecoder,mut k:CeltScratch,mut r:OpusRange
             s.log2[c * CELT_BANDS + i] = -28.0
         }
     }
-    s.rng = if q.enabled {r.rng^q.r.rng} else {r.rng}
+    s.rng = if !payload.is_empty() {r.rng^q.r.rng} else {r.rng}
     celt_output(mut s, mut out0, mut out1, n)
     s.lost = 0
     s.plc_duration=0
     if !s.neural.is_empty() {s.neural[0].last=false;s.neural[0].state.blend=false}
     s.fold = false
-    r.tell() <= total&&(!q.enabled||q.r.tell()<=(payload.len()*8).to_i32())
+    r.tell() <= total&&(payload.is_empty()||q.r.tell()<=(payload.len()*8).to_i32())
 }
 
 @overflow(wrap)

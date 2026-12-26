@@ -132,6 +132,7 @@ priv fn enc_copy_plain(mut dst:OpusEncoder,src:OpusEncoder) {
     dst.celt.lfe=src.celt.lfe
     dst.celt.signalling=src.celt.signalling
     dst.celt.qext=src.celt.qext
+    dst.celt.qext_precision=src.celt.qext_precision
     dst.celt.has_mask=src.celt.has_mask
     dst.celt.mask=src.celt.mask
     dst.celt.prediction=src.celt.prediction
@@ -286,6 +287,18 @@ pub fn OpusEncoder.new(rate: u64, channels: u64, application: OpusApplication) -
     }
     e.celt.upsample = if rate==96000 {1} else {48000/rate}
     .Some(e)
+}
+
+pub fn OpusEncoder.new_qext(rate:u64,channels:u64,application:OpusApplication)->Option<OpusEncoder> {
+    let e=OpusEncoder.new(rate,channels,application)?
+    e.celt.qext_precision=true
+    e.qext=true
+    .Some(e)
+}
+
+pub fn OpusEncoder.new_qext_checked(rate:u64,channels:u64,application:OpusApplication)->OpusEncoder fails {OpusError} {
+    opus_check_config(rate,channels)?
+    match OpusEncoder.new_qext(rate,channels,application) {.Some(v)=>v,_=>fail .InternalError}
 }
 
 pub fn OpusEncoder.new_checked(rate:u64,channels:u64,application:OpusApplication)->OpusEncoder fails {OpusError} {

@@ -3989,3 +3989,25 @@ test "silk stereo reentry retains silent side history" {
         assert s.stereo.mid_only[0]&&s.stereo.silent==10000
     }
 }
+
+
+test "float qext precision survives payload toggles and resets" {
+    let e=match OpusEncoder.new_qext(16000,2,.LowDelay) {.Some(v)=>v,_=>{assert false;return}}
+    let d=match OpusDecoder.new_qext(16000,2) {.Some(v)=>v,_=>{assert false;return}}
+    let k=OpusEncScratch.new()
+    let dk=OpusScratch.new()
+    let pcm=[0i16;640]
+    let decoded=[0i16;640]
+    let packet=[0u8;3826]
+    let seed=0xbad54c3au32
+    for i in 0..640u64 {seed=celt_rand(seed);pcm[i]=(seed>>18).to_i16()}
+    e.configure(OpusConfig {bitrate:256000,vbr:false,complexity:10})
+    for i in 0..6u64 {
+        if i==3 {e.reset();d.reset()}
+        e.set_qext(i%2==0)
+        assert e.celt.qext_precision&&d.celt.qext_precision
+        let used=match e.encode(mut k,pcm,mut packet) {.Some(v)=>v,_=>{assert false;return}}
+        assert d.decode(mut dk,packet[..used],mut decoded)==.Some(320)
+        assert d.final_range()==e.final_range()
+    }
+}
