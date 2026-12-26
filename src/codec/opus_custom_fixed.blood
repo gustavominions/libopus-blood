@@ -115,6 +115,20 @@ pub fn OpusCustomFixedEncoder.set_qext(mut e:OpusCustomFixedEncoder,enabled:bool
 pub fn OpusCustomFixedEncoder.set_signalling(mut e:OpusCustomFixedEncoder,v:bool) {e.codec.signalling=v}
 pub fn OpusCustomFixedEncoder.final_range(e:OpusCustomFixedEncoder) -> u32 {e.codec.s.rng}
 pub fn OpusCustomFixedEncoder.lookahead(e:OpusCustomFixedEncoder) -> u64 {e.mode.overlap}
+pub fn OpusCustomFixedEncoder.set_lfe(mut e:OpusCustomFixedEncoder,value:bool) {e.codec.lfe=value}
+pub fn OpusCustomFixedEncoder.energy_mask_bands(e:OpusCustomFixedEncoder)->u64 {
+    celt_mode_view(e.mode,CELT_STATIC_MODE_TABLES).bands.len()-1
+}
+// mask values are q24 log energies.
+pub fn OpusCustomFixedEncoder.set_energy_mask(mut e:OpusCustomFixedEncoder,mask:[i32])->bool {
+    if mask.is_empty() {e.codec.has_mask=false;return true}
+    let bands=e.energy_mask_bands()
+    if bands>25||mask.len()!=bands*e.descriptor.channels {return false}
+    for i in 0..mask.len() {e.codec.mask[i]=mask[i]}
+    e.codec.has_mask=true
+    true
+}
+
 pub fn OpusCustomFixedEncoder.set_bitrate(mut e:OpusCustomFixedEncoder,v:i32) -> bool {
     if v<=500 && v!=-1 {return false}
     e.codec.bitrate=fix_min(v,750000*e.descriptor.channels.to_i32())

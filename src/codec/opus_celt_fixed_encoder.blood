@@ -42,7 +42,7 @@ priv struct CeltFixedEncoder {
     no_inversion:bool=false
     lfe:bool=false
     has_mask:bool=false
-    mask:[i32;42]=[0;42]
+    mask:[i32;50]=[0;50]
     silk_type:i32=0
     silk_offset:i32=0
     pf:CeltFixedPrefilter=CeltFixedPrefilter {}

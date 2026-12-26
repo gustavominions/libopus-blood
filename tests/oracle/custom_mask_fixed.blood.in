@@ -1,0 +1,43 @@
+namespace opus
+priv const RES24:bool=false
+@overflow(wrap)
+pub fn main()->u8 needs {std.sys.Stdio} fails {std.sys.IoError} {
+    let rates=[8000u64,12000,16000,22050,24000,32000,44100,48000,64000,96000,48000,96000,48000,96000]
+    let sizes=[160u64,240,320,480,480,640,960,960,960,960,360,720,960,1920]
+    let id:u64=0
+    for r in 0..rates.len() {for ch in 1..3u64 {for vbr in 0..2u64 {
+        let rate=rates[r];let n=sizes[r];let qext=r>=10
+        let mode=match OpusCustomMode.new_rate(rate,if qext {960} else {n},ch) {.Some(v)=>v,_=>return 1}
+        let e=if qext {match OpusCustomFixedEncoder.new_qext(rate,n,ch) {.Some(v)=>v,_=>return 2}} else {match OpusCustomFixedEncoder.new(mode) {.Some(v)=>v,_=>return 2}}
+        if !e.set_complexity(5)||!e.set_lsb_depth(16) {return 3}
+        e.set_vbr(vbr!=0);e.set_vbr_constraint(false)
+        let seed:u32=0x632cb618+id.to_u32();id+=1
+        let bands=e.energy_mask_bands()
+        let l=bands*ch
+        let mask=[0i32;50]
+        if l>50||e.set_energy_mask(mask[..l-1]) {return 4}
+        for t in 0..12u64 {
+            let pcm=[0i16;3840]
+            let pcm24=[0i32;3840]
+            let p=[0u8;3826]
+            for i in 0..n*ch {
+                seed=celt_rand(seed)
+                let x=(seed>>16).to_u16().to_i16().to_i32()/(1+2*(i%ch).to_i32())
+                pcm[i]=x.to_i16()
+                pcm24[i]=((seed>>8).to_i32()-8388608)/(1+2*(i%ch).to_i32())
+            }
+            if t==8 {e.reset()}
+            if !e.set_bitrate((if t<4 {16000} else if t<8 {64000} else {256000})*ch.to_i32()) {return 5}
+            e.set_lfe(t%4>=2)
+            for i in 0..l {mask[i]=(((i*17+t*5)%41).to_i32()-24)*(1<<20)}
+            if !e.set_energy_mask(if t%2==1 {mask[..l]} else {mask[..0]}) {return 6}
+            let len=match if RES24 {e.encode24(pcm24[..n*ch],mut p[..if qext {3826} else {1276}])} else {e.encode(pcm[..n*ch],mut p[..if qext {3826} else {1276}])} {.Some(v)=>v,_=>return 7}
+            let range=e.final_range()
+            let h:u64=14695981039346656037
+            for v in p[..len] {h=(h^v.to_u64())*1099511628211}
+            let q:u64=if qext {1} else {0}
+            std.sys.Stdio.write_out(std.bytes.of_str("$rate $n $ch $vbr $q $bands $t $len $range $h\n"))?
+        }
+    }}}
+    0
+}

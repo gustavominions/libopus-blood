@@ -134,7 +134,7 @@ priv fn celt_dynamic_encode_frame(
     tone.strength=std.f32.min(tone.strength,1.0-attack.estimate)
 
     let old = s.s.comb
-    let on=avail>12*ch && !hybrid && !silence && tell+16<=total && s.prediction==2
+    let on=(avail>12*ch || (s.lfe && avail>3)) && !hybrid && !silence && tell+16<=total && s.prediction==2
     let (comb, code) = enc_prefilter_mode(mut s,mut k.x,mut k.pre,mut k.t,mut k.t1,n,DYN_ENC_IN,mode.short,mode.window,on,avail,tone,attack.estimate,scale)
     let ratio = comb.period.to_f64()
     let pitch_change = (comb.gain > 0.4 || old.gain > 0.4)

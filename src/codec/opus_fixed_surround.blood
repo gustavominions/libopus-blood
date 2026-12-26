@@ -87,7 +87,9 @@ priv struct FixedSurroundRate {
 @overflow(wrap)
 priv fn fixed_surround_rate(mode:CeltModeView,mask:[i32],chans:u64,last:u64) -> FixedSurroundRate {
     let out=FixedSurroundRate {}
-    let end=std.num.max(2,last)
+    let stride=mode.bands.len()-1
+    if stride<2||stride>out.dynalloc.len()||stride*chans>mask.len() {return out}
+    let end=std.num.min(stride,std.num.max(2,last))
     let avg:i32=0
     let diff:i32=0
     let count:i32=0

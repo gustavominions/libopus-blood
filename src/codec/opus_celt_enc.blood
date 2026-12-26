@@ -23,7 +23,7 @@ pub struct CeltEncoder {
     signalling: bool = false
     qext:bool=false
     has_mask: bool = false
-    mask: [f32; 42] = [0.0; 42]
+    mask: [f32; 50] = [0.0; 50]
     /// 0: every frame on its own, 1: no prefilter, 2: everything.
     prediction: i32 = 2
     s: CeltEncState = CeltEncState {}
