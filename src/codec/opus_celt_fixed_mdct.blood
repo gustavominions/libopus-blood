@@ -34,13 +34,7 @@ priv fn celt_fixed_mdct_new_mode(mode: CeltMode,qext:bool) -> Option<CeltFixedMd
         qtrig:Vec.with_capacity<i32>(if qext&&!standard {2*maxn} else {0}),qwindow:Vec.with_capacity<i32>(if qext&&!standard {mode.overlap} else {0}),
         fft:Vec.with_capacity<CeltFixedFft>(mode.max_lm+1),trig:Vec.with_capacity<i16>(if !qext&&!standard {2*maxn} else {0}),window:Vec.with_capacity<i16>(if !qext&&!standard {mode.overlap} else {0}),
         short:mode.short,overlap:mode.overlap,max_lm:mode.max_lm }
-    if standard {
-        if qext {
-            m.qwindow=if mode.short==120 {QEXT_WINDOW120.to_vec()} else {QEXT_WINDOW240.to_vec()}
-        } else {
-            m.window=CELT_FIX_WINDOW120.to_vec()
-        }
-    } else {
+    if !standard {
         for i in 0..mode.overlap {
             let q=std.f64.sin(1.5707963267948966*(i.to_f64()+0.5)/mode.overlap.to_f64())
             let w=std.f64.sin(1.5707963267948966*q*q)
@@ -73,7 +67,7 @@ priv fn celt_fixed_mdct_new_mode(mode: CeltMode,qext:bool) -> Option<CeltFixedMd
 }
 
 @inline(always)
-priv fn celt_mdct_window(m:CeltFixedMdct,i:u64) -> i32 {if m.qext {m.qwindow[i]} else {m.window[i].to_i32()}}
+priv fn celt_mdct_window(qext:bool,qwindow:[i32],window:[i16],i:u64) -> i32 {if qext {qwindow[i]} else {window[i].to_i32()}}
 
 @inline(always)
 priv fn celt_mdct_trig(qext:bool,qtrig:[i32],trig:[i16],i:u64) -> i32 {if qext {qtrig[i]} else {trig[i].to_i32()}}
@@ -86,6 +80,8 @@ priv fn celt_fixed_mdct_forward(m: CeltFixedMdct,mut k: CeltFixedMdctScratch,x: 
     let ov=m.overlap
     if x.len()<n+ov || out.len()<n { return false }
     let f=m.fft[lm]
+    let window=if m.standard&&!m.qext {CELT_FIX_WINDOW120[..]} else {m.window[..]}
+    let qwindow=if m.standard&&m.qext {if m.short==120 {QEXT_WINDOW120[..]} else {QEXT_WINDOW240[..]}} else {m.qwindow[..]}
     let reverse=if f.reverse.is_empty() {match f.n {60=>CELT_FIX_REVERSE60[..],120=>CELT_FIX_REVERSE120[..],240=>CELT_FIX_REVERSE240[..],480=>CELT_FIX_REVERSE480[..],_=>CELT_FIX_REVERSE960[..]}} else {f.reverse[..]}
     let peak:i32=1
     let invalid:i32=0
@@ -102,14 +98,14 @@ priv fn celt_fixed_mdct_forward(m: CeltFixedMdct,mut k: CeltFixedMdctScratch,x: 
         let re=x[q]
         let im=x[p]
         if i<ov/4 {
-            let a=celt_mdct_window(m,ov/2+2*i)
-            let b=celt_mdct_window(m,ov/2-1-2*i)
+            let a=celt_mdct_window(m.qext,qwindow,window,ov/2+2*i)
+            let b=celt_mdct_window(m.qext,qwindow,window,ov/2-1-2*i)
             re=celt_ff_mult(b,x[p+n],m.qext)+celt_ff_mult(a,re,m.qext)
             im=celt_ff_mult(a,im,m.qext)-celt_ff_mult(b,x[q-n],m.qext)
         } else if i>=half-ov/4 {
             let at=2*(i+ov/4-half)
-            let a=celt_mdct_window(m,at)
-            let b=celt_mdct_window(m,ov-1-at)
+            let a=celt_mdct_window(m.qext,qwindow,window,at)
+            let b=celt_mdct_window(m.qext,qwindow,window,ov-1-at)
             re=celt_ff_mult(b,re,m.qext)-celt_ff_mult(a,x[p-n],m.qext)
             im=celt_ff_mult(b,im,m.qext)+celt_ff_mult(a,x[q+n],m.qext)
         }
@@ -243,6 +239,8 @@ priv fn celt_fixed_mdct_backward(m: CeltFixedMdct,mut k: CeltFixedMdctScratch,x:
     let ov=m.overlap
     if x.len()<n || out.len()<n+ov/2 { return false }
     let f=m.fft[lm]
+    let window=if m.standard&&!m.qext {CELT_FIX_WINDOW120[..]} else {m.window[..]}
+    let qwindow=if m.standard&&m.qext {if m.short==120 {QEXT_WINDOW120[..]} else {QEXT_WINDOW240[..]}} else {m.qwindow[..]}
     let reverse=if f.reverse.is_empty() {match f.n {60=>CELT_FIX_REVERSE60[..],120=>CELT_FIX_REVERSE120[..],240=>CELT_FIX_REVERSE240[..],480=>CELT_FIX_REVERSE480[..],_=>CELT_FIX_REVERSE960[..]}} else {f.reverse[..]}
     let t=m.offset[lm]
     let trig=if m.standard&&!m.qext {CELT_FIX_MDCT960[..]} else {m.trig[..]}
@@ -276,11 +274,11 @@ priv fn celt_fixed_mdct_backward(m: CeltFixedMdct,mut k: CeltFixedMdctScratch,x:
         out[ov/2+n-1-2*i]=celt_fix_pshr(celt_ff_mult(a,v.i,m.qext)-celt_ff_mult(b,v.r,m.qext),post)
     }
     i=0
-    if !m.qext {while i+4<=ov/2 {mdct_backward_overlap4(m.window,ov,i,mut out);i+=4}}
+    if !m.qext {while i+4<=ov/2 {mdct_backward_overlap4(window,ov,i,mut out);i+=4}}
     for i in i..ov/2 {
         let j=ov-1-i
-        let a=celt_mdct_window(m,i)
-        let b=celt_mdct_window(m,j)
+        let a=celt_mdct_window(m.qext,qwindow,window,i)
+        let b=celt_mdct_window(m.qext,qwindow,window,j)
         let p=out[j]
         let q=out[i]
         out[i]=celt_ff_mult(b,q,m.qext)-celt_ff_mult(a,p,m.qext)

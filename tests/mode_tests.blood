@@ -196,8 +196,8 @@ test "fixed celt synthesis and filters" {
             history[15]=1<<26
             let a=CeltFixedComb {}
             let b=CeltFixedComb { period:15,gain:16384,tapset:1 }
-            celt_fixed_comb_copy(mut copy,history,64,120,a,b,m.window)
-            celt_fixed_comb(mut history,64,120,a,b,m.window)
+            celt_fixed_comb_copy(mut copy,history,64,120,a,b,if m.standard {CELT_FIX_WINDOW120[..]} else {m.window[..]})
+            celt_fixed_comb(mut history,64,120,a,b,if m.standard {CELT_FIX_WINDOW120[..]} else {m.window[..]})
             assert copy[0]==history[64]
         } else { assert false }
     } else { assert false }
@@ -914,8 +914,9 @@ test "fixed qext band range" {
 test "qext fixed mdct uses q31 coefficients" {
     if celt_mode_new(48000,960) is .Some(mode) {
         if celt_fixed_mdct_new_mode(mode,true) is .Some(m) {
-            assert m.qwindow[0]==144497
-            assert m.qwindow[119]==2147483643
+            assert m.qwindow.is_empty()
+            assert QEXT_WINDOW120[0]==144497
+            assert QEXT_WINDOW120[119]==2147483643
             assert QEXT_FFT960[0][0]==2147483647
             for lm in 0..m.max_lm+1 {assert m.fft[lm].standard&&m.fft[lm].twiddle.is_empty()}
             assert m.qtrig.is_empty()
@@ -1057,8 +1058,10 @@ test "qext 96k mode has native transform dimensions" {
         if celt_fixed_mdct_new_mode(m,true) is .Some(mdct) {
             assert mdct.fft[3].n==960
             assert mdct.qscale==2
-            assert mdct.qwindow[0]==36124
-            assert mdct.qwindow.len()==240
+            assert mdct.qwindow.is_empty()
+            assert celt_plc_window(mdct,0)==(36124>>16)
+            assert QEXT_WINDOW240[0]==36124
+            assert QEXT_WINDOW240.len()==240
             let scratch=CeltFixedMdctScratch {}
             let x=[0i32;2160]
             let freq=[0i32;1920]

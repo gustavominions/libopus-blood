@@ -197,4 +197,7 @@ priv fn celt_fixed_periodic_plc(mut s:CeltFixedDecoder,mode:CeltMode,m:CeltFixed
 }
 
 @inline
-priv fn celt_plc_window(m:CeltFixedMdct,i:u64) -> i32 {if m.qext {m.qwindow[i]>>16} else {m.window[i].to_i32()}}
+priv fn celt_plc_window(m:CeltFixedMdct,i:u64) -> i32 {
+    if m.qext {let w=if m.standard&&m.qext {if m.short==120 {QEXT_WINDOW120[..]} else {QEXT_WINDOW240[..]}} else {m.qwindow[..]};w[i]>>16}
+    else {let w=if m.standard&&!m.qext {CELT_FIX_WINDOW120[..]} else {m.window[..]};w[i].to_i32()}
+}

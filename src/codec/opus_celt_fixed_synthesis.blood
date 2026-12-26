@@ -333,15 +333,16 @@ priv fn celt_qext_comb_tap(x:[i32],at:u64,t:u64,g:[i32;3],scale:u64) -> i32 {
 
 @overflow(wrap)
 priv fn celt_fixed_comb_mode(mut x:[i32],at:u64,n:u64,a:CeltFixedComb,b:CeltFixedComb,m:CeltFixedMdct) {
-    if !m.qext {celt_fixed_comb(mut x,at,n,a,b,m.window);return}
+    if !m.qext {celt_fixed_comb(mut x,at,n,a,b,if m.standard {CELT_FIX_WINDOW120[..]} else {m.window[..]});return}
     if a.gain==0&&b.gain==0 {return}
     let t0=std.num.max(a.period,15)
     let t1=std.num.max(b.period,15)
     let g0=celt_qext_comb_gains(a)
     let g1=celt_qext_comb_gains(b)
-    let fade=if t0==t1&&a.gain==b.gain&&a.tapset==b.tapset {0} else {m.qwindow.len()}
+    let qwindow=if m.standard&&m.qext {if m.short==120 {QEXT_WINDOW120[..]} else {QEXT_WINDOW240[..]}} else {m.qwindow[..]}
+    let fade=if t0==t1&&a.gain==b.gain&&a.tapset==b.tapset {0} else {qwindow.len()}
     for i in 0..fade {
-        let f=celt_fix_q31(m.qwindow[i],m.qwindow[i])
+        let f=celt_fix_q31(qwindow[i],qwindow[i])
         let g=[celt_fix_q31(2147483647-f,g0[0]),celt_fix_q31(2147483647-f,g0[1]),celt_fix_q31(2147483647-f,g0[2])]
         let h=[celt_fix_q31(f,g1[0]),celt_fix_q31(f,g1[1]),celt_fix_q31(f,g1[2])]
         x[at+i]=celt_fixed_sig_sat(x[at+i]+celt_qext_comb_tap(x,at+i,t0,g,m.qscale)+celt_qext_comb_tap(x,at+i,t1,h,m.qscale)-3)
@@ -355,7 +356,7 @@ priv fn celt_fixed_comb_mode(mut x:[i32],at:u64,n:u64,a:CeltFixedComb,b:CeltFixe
 @overflow(wrap)
 priv fn celt_fixed_comb_copy_mode(mut y:[i32],x:[i32],at:u64,n:u64,a:CeltFixedComb,b:CeltFixedComb,m:CeltFixedMdct,window:bool) {
     if !m.qext {
-        celt_fixed_comb_copy(mut y,x,at,n,a,b,if window {m.window[0..m.window.len()]} else {m.window[..0]})
+        celt_fixed_comb_copy(mut y,x,at,n,a,b,if window {if m.standard {CELT_FIX_WINDOW120[..]} else {m.window[..]}} else {m.window[..0]})
         return
     }
     if a.gain==0&&b.gain==0 {for i in 0..n {y[i]=x[at+i]};return}
@@ -363,9 +364,10 @@ priv fn celt_fixed_comb_copy_mode(mut y:[i32],x:[i32],at:u64,n:u64,a:CeltFixedCo
     let t1=std.num.max(b.period,15)
     let g0=celt_qext_comb_gains(a)
     let g1=celt_qext_comb_gains(b)
-    let fade=if !window||(t0==t1&&a.gain==b.gain&&a.tapset==b.tapset) {0} else {m.qwindow.len()}
+    let qwindow=if m.standard&&m.qext {if m.short==120 {QEXT_WINDOW120[..]} else {QEXT_WINDOW240[..]}} else {m.qwindow[..]}
+    let fade=if !window||(t0==t1&&a.gain==b.gain&&a.tapset==b.tapset) {0} else {qwindow.len()}
     for i in 0..fade {
-        let f=celt_fix_q31(m.qwindow[i],m.qwindow[i])
+        let f=celt_fix_q31(qwindow[i],qwindow[i])
         let g=[celt_fix_q31(2147483647-f,g0[0]),celt_fix_q31(2147483647-f,g0[1]),celt_fix_q31(2147483647-f,g0[2])]
         let h=[celt_fix_q31(f,g1[0]),celt_fix_q31(f,g1[1]),celt_fix_q31(f,g1[2])]
         y[i]=celt_fixed_sig_sat(x[at+i]+celt_qext_comb_tap(x,at+i,t0,g,m.qscale)+celt_qext_comb_tap(x,at+i,t1,h,m.qscale)-3)

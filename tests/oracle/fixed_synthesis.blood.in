@@ -66,9 +66,9 @@ pub fn main() -> u8 needs { std.sys.Stdio } fails { std.sys.IoError } {
                                             }
                                             let a=CeltFixedComb {period:if trial==0 {0} else {17+2*down},gain:if trial==0 {0} else {(-1i32<<14)+(coded.to_i32()<<10)},tapset:coded-1}
                                             let b=CeltFixedComb {period:if trial==1 {a.period} else {127+lm},gain:if trial==2 {0} else if trial==1 {a.gain} else {16384},tapset:if trial==1 {a.tapset} else {2}}
-                                            celt_fixed_comb_copy(mut copy[..n],history,1024,n,a,b,m.window)
+                                            celt_fixed_comb_copy(mut copy[..n],history,1024,n,a,b,if m.standard {CELT_FIX_WINDOW120[..]} else {m.window[..]})
                                             h=fixed_synthesis_digest(copy[..n],h)
-                                            celt_fixed_comb(mut history,1024,n,a,b,m.window)
+                                            celt_fixed_comb(mut history,1024,n,a,b,if m.standard {CELT_FIX_WINDOW120[..]} else {m.window[..]})
                                             h=fixed_synthesis_digest(history[1024..1024+n],h)
                                             out0.copy_within(0,n,m.overlap/2)
                                             out1.copy_within(0,n,m.overlap/2)
