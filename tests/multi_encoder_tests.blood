@@ -464,6 +464,10 @@ test "fixed parallel qext upgrades commit in stream order" {
             let m=b.decode24_parallel(packet,mut y)
             assert n==.Some(960)&&n==m&&a.final_range()==b.final_range()
             for j in 0..x.len() {assert x[j]==y[j]}
+            assert a.decode_fec24([],960,mut x)==.Some(960)&&b.decode_fec24_parallel([],960,mut y)==.Some(960)
+            for j in 0..x.len() {assert x[j]==y[j]}
+            assert a.decode_fec24(packet,960,mut x)==.Some(960)&&b.decode_fec24_parallel(packet,960,mut y)==.Some(960)
+            for j in 0..x.len() {assert x[j]==y[j]}
             for j in 0..ch {
                 assert a.decoders[j].mdct.qext==b.decoders[j].mdct.qext
                 if i==0 {assert !b.decoders[j].mdct.qext}
@@ -718,4 +722,125 @@ test "stream callbacks invalidate dormant snapshot slots" {
     assert f.with_stream(3,{(mut s:OpusFixedDecoder)->u32=>s.final_range()}).is_some()
     assert !e.parallel[0].valid[3]&&!d.parallel[0].valid[3]&&!f.parallel[0].valid[3]
     assert e.parallel[0].valid[0]&&d.parallel[0].valid[0]&&f.parallel[0].valid[0]
+}
+
+test "parallel fec and concealment matches ordered decoding" {
+    let ch=32u64
+    let n=320u64
+    let e=match OpusEncoder.new(16000,1,.Voip) {.Some(v)=>v,_=>{assert false;return}}
+    let a=match OpusMultiDecoder.new_surround(16000,ch,255) {.Some(v)=>v,_=>{assert false;return}}
+    let b=match OpusMultiDecoder.new_surround(16000,ch,255) {.Some(v)=>v,_=>{assert false;return}}
+    assert e.configure_checked(OpusConfig {bitrate:24000,signal:.Voice,loss:30,vbr:false,complexity:5})
+    assert e.set_inband_fec(1)
+    let input=Vec.filled(n,0i16)
+    let scratch=OpusEncScratch.new()
+    let packed=[0u8;1276]
+    let x=Vec.filled(ch*n,0i16)
+    let y=Vec.filled(ch*n,0i16)
+    let r=Vec.filled(ch*n,0i32)
+    let s=Vec.filled(ch*n,0i32)
+    let f=Vec.filled(ch*n,0f32)
+    let g=Vec.filled(ch*n,0f32)
+    let seed=0x43531312u32
+    let filtered=0i32
+    let lbrr=false
+    provide {std.tasks.PoolTasks} {
+        for frame in 0..8u64 {
+            for i in 0..n {
+                seed^=seed<<13
+                seed^=seed>>17
+                seed^=seed<<5
+                let v=(seed&65535).to_i32()-32768
+                filtered=(3*filtered+v)/4
+                input[i]=(filtered/2).to_i16()
+            }
+            let size=match e.encode(mut scratch,input,mut packed) {.Some(v)=>v,_=>{assert false;return}}
+            let parsed=match opus_parse_packet(packed[..size]) {.Some(v)=>v,_=>{assert false;return}}
+            if opus_packet_has_lbrr(packed[..size])==.Some(true) {lbrr=true}
+            let packet=Vec.with_capacity<u8>(ch*(size+2))
+            for stream in 0..ch {
+                if stream+1<ch {
+                    packet.push_bytes(packed[..parsed.offset])
+                    write_self_delimited_size(mut packet,parsed.size[parsed.count-1].to_u64())
+                    packet.push_bytes(packed[parsed.offset..size])
+                } else {packet.push_bytes(packed[..size])}
+            }
+            assert a.decode(packet,mut x)==b.decode_parallel(packet,mut y)
+            for i in 0..x.len() {assert x[i]==y[i]}
+            for trial in 0..3u64 {
+                let data=if trial==0 {packet[..]} else if trial==1 {packet[..0]} else {packet[..packet.len()-1]}
+                let got=a.decode_fec(data,n,mut x)
+                let par=b.decode_fec_parallel(data,n,mut y)
+                assert got==par&&a.final_range()==b.final_range()
+                if got is .Some(v) {for i in 0..v*ch {assert x[i]==y[i]}}
+                let got=a.decode_fec24(data,n,mut r)
+                let par=b.decode_fec24_parallel(data,n,mut s)
+                assert got==par&&a.final_range()==b.final_range()
+                if got is .Some(v) {for i in 0..v*ch {assert r[i]==s[i]}}
+                let got=a.decode_fec_float(data,n,mut f)
+                let par=b.decode_fec_float_parallel(data,n,mut g)
+                assert got==par&&a.final_range()==b.final_range()
+                if got is .Some(v) {for i in 0..v*ch {assert f[i].to_bits()==g[i].to_bits()}}
+            }
+        }
+        assert a.decode_fec([],n-1,mut x)==b.decode_fec_parallel([],n-1,mut y)
+        if std.tasks.Tasks.width()>1 {assert !b.parallel.is_empty()}
+    }
+    assert lbrr
+}
+
+test "fixed parallel fec and concealment matches ordered decoding" {
+    let ch=32u64
+    let n=320u64
+    let e=match OpusFixedMultiEncoder.new_surround_res24(16000,ch,255,.Voip) {.Some(v)=>v,_=>{assert false;return}}
+    let a=match OpusFixedMultiDecoder.new_surround_res24(16000,ch,255) {.Some(v)=>v,_=>{assert false;return}}
+    let b=match OpusFixedMultiDecoder.new_surround_res24(16000,ch,255) {.Some(v)=>v,_=>{assert false;return}}
+    assert e.configure_checked(OpusConfig {bitrate:(ch*24000).to_i32(),signal:.Voice,loss:30,vbr:false,complexity:5})
+    assert e.set_inband_fec(1)
+    let input=Vec.filled(ch*n,0i16)
+    let x=Vec.filled(ch*n,0i16)
+    let y=Vec.filled(ch*n,0i16)
+    let r=Vec.filled(ch*n,0i32)
+    let s=Vec.filled(ch*n,0i32)
+    let f=Vec.filled(ch*n,0f32)
+    let g=Vec.filled(ch*n,0f32)
+    let seed=0x43531312u32
+    let filtered=0i32
+    let lbrr=false
+    provide {std.tasks.PoolTasks} {
+        for frame in 0..8u64 {
+            for i in 0..n {
+                seed=celt_rand(seed)
+                filtered=(3*filtered+seed.to_i16().to_i32())/4
+                for c in 0..ch {input[i*ch+c]=(filtered/2).to_i16()}
+            }
+            let packet=match e.encode(input) {.Some(v)=>v,_=>{assert false;return}}
+            let at=0u64
+            for stream in 0..ch-1 {
+                let p=match opus_parse_framed_packet(packet[at..],true) {.Some(v)=>v,_=>{assert false;return}}
+                at+=p.consumed
+            }
+            if opus_packet_has_lbrr(packet[at..])==.Some(true) {lbrr=true}
+            assert a.decode(packet,mut x)==b.decode_parallel(packet,mut y)
+            for i in 0..x.len() {assert x[i]==y[i]}
+            for trial in 0..3u64 {
+                let data=if trial==0 {packet[..]} else if trial==1 {packet[..0]} else {packet[..packet.len()-1]}
+                let got=a.decode_fec(data,n,mut x)
+                let par=b.decode_fec_parallel(data,n,mut y)
+                assert got==par&&a.final_range()==b.final_range()
+                if got is .Some(v) {for i in 0..v*ch {assert x[i]==y[i]}}
+                let got=a.decode_fec24(data,n,mut r)
+                let par=b.decode_fec24_parallel(data,n,mut s)
+                assert got==par&&a.final_range()==b.final_range()
+                if got is .Some(v) {for i in 0..v*ch {assert r[i]==s[i]}}
+                let got=a.decode_fec_float(data,n,mut f)
+                let par=b.decode_fec_float_parallel(data,n,mut g)
+                assert got==par&&a.final_range()==b.final_range()
+                if got is .Some(v) {for i in 0..v*ch {assert f[i].to_bits()==g[i].to_bits()}}
+            }
+        }
+        assert a.decode_fec([],n-1,mut x)==b.decode_fec_parallel([],n-1,mut y)
+        if std.tasks.Tasks.width()>1 {assert !b.parallel.is_empty()}
+    }
+    assert lbrr
 }

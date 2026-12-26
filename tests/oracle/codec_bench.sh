@@ -19,6 +19,7 @@ case "$bench" in
     projection) defs=OPUS_AMBISONICS_MAX_ORDER=12 ;;
     *) echo "bench must be codec, projection or multistream" >&2; exit 1 ;;
 esac
+if [ "${RECOVERY:-0}" = 1 ]; then test "$bench" = projection; fi
 fixture="$bench"
 if [ "${QEXT96:-0}" = 1 ]; then
     test "$bench" = codec
@@ -72,7 +73,7 @@ if [ "${FIXED:-0}" = 1 ]; then
 fi
 if [ "${BLOOD_PARALLEL:-0}" = 1 ]; then
     test "$bench" = projection || test "$bench" = multistream
-    sed -i 's/pub fn main()/priv fn run()/;s/std.sys.Env}/std.sys.Env,std.tasks.Tasks}/;s/dec.decode_float(/dec.decode_float_parallel(/;s/dec.decode24(/dec.decode24_parallel(/;s/dec.decode(/dec.decode_parallel(/;s/enc.encode_float(/enc.encode_float_parallel(/;s/enc.encode24(/enc.encode24_parallel(/;s/enc.encode(/enc.encode_parallel(/' "$tmp/blood/main.blood"
+    sed -i 's/pub fn main()/priv fn run()/;s/std.sys.Env}/std.sys.Env,std.tasks.Tasks}/;s/dec.decode_float(/dec.decode_float_parallel(/;s/dec.decode24(/dec.decode24_parallel(/;s/dec.decode(/dec.decode_parallel(/;s/dec.decode_fec_float(/dec.decode_fec_float_parallel(/;s/dec.decode_fec24(/dec.decode_fec24_parallel(/;s/dec.decode_fec(/dec.decode_fec_parallel(/;s/enc.encode_float(/enc.encode_float_parallel(/;s/enc.encode24(/enc.encode24_parallel(/;s/enc.encode(/enc.encode_parallel(/' "$tmp/blood/main.blood"
     printf '\npub fn main()->u8 needs {std.sys.Stdio,std.sys.Env} fails {std.sys.IoError} {provide {std.tasks.PoolTasks} {run()?}}\n' >> "$tmp/blood/main.blood"
 fi
 if [ "${BLOOD_PGO:-0}" = 1 ]; then
@@ -114,14 +115,15 @@ repeats = int(os.environ.get("REPEATS", "5"))
 if repeats < 3:
     raise SystemExit("use at least three repeats")
 
-print(f"native build: {native_mode}, fixed: {os.environ.get('FIXED', '0')}, blood parallel: {os.environ.get('BLOOD_PARALLEL', '0')}, vbr: {os.environ.get('VBR', '0')}, qext96: {os.environ.get('QEXT96', '0')}, blood pgo: {os.environ.get('BLOOD_PGO', '0')}, blood cpu: {os.environ.get('BLOOD_CPU', 'default')}", flush=True)
+print(f"native build: {native_mode}, fixed: {os.environ.get('FIXED', '0')}, blood parallel: {os.environ.get('BLOOD_PARALLEL', '0')}, vbr: {os.environ.get('VBR', '0')}, qext96: {os.environ.get('QEXT96', '0')}, blood pgo: {os.environ.get('BLOOD_PGO', '0')}, blood cpu: {os.environ.get('BLOOD_CPU', 'default')}, recovery: {os.environ.get('RECOVERY', '0')}", flush=True)
 print("mode action format frames native_ms blood_ms blood/native checksum native_cpu_ms blood_cpu_ms cpu_ratio", flush=True)
 if bench == "codec" and os.environ.get("QEXT96") == "1":
     cases = [("celt96", a, d + "/" + s) for a in ("encode", "decode") for d, s in (("2.5", "noise"), ("10", "impulse"), ("20", "noise"), ("20", "ramp"))]
 elif bench == "codec":
     cases = [(p, a, "-") for p in ("silk", "hybrid", "celt") for a in ("encode", "decode")]
 else:
-    cases = [(p, a, f) for p in ("small", "medium", "large") for a in ("encode", "decode") for f in ("16", "24", "float")]
+    actions = ("loss", "fec_fallback") if os.environ.get("RECOVERY") == "1" else ("encode", "decode")
+    cases = [(p, a, f) for p in ("small", "medium", "large") for a in actions for f in ("16", "24", "float")]
 for profile, action, fmt in cases:
     values = {"native": [], "port": []}
     cpu_values = {"native": [], "port": []}

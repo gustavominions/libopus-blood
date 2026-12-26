@@ -1039,23 +1039,35 @@ priv fn multi_channel(stream:u64,coupled:u64)->u64 {
 
 @overflow(wrap)
 priv fn opus_multi_run_parallel(mut d:OpusMultiDecoder,packet:[u8],capacity:u64,clip:bool)->Option<u64> needs {std.tasks.Tasks} {
+    opus_multi_run_parallel_mode(mut d,packet,capacity,0,clip)
+}
+
+@overflow(wrap)
+priv fn opus_multi_run_parallel_mode(mut d:OpusMultiDecoder,packet:[u8],capacity:u64,fec:u64,clip:bool)->Option<u64> needs {std.tasks.Tasks} {
     let width=std.tasks.Tasks.width()
-    if d.streams<32||width<=1||packet.is_empty() {return opus_multi_run(mut d,packet,capacity,0,clip)}
+    if d.streams<32||width<=1 {return opus_multi_run(mut d,packet,capacity,fec,clip)}
+    if fec!=0&&(fec>OPUS_MAX_SAMPLES*d.scale/d.downsample||fec%(120*d.scale/d.downsample)!=0) {return .None}
     let at=0u64
     let samples=0u64
     let offsets=[0u64;256]
     d.packets.clear()
-    for stream in 0..d.streams {
-        if at>=packet.len() {return .None}
-        let p=opus_parse_framed_packet(packet[at..],stream+1<d.streams)?
-        let count=p.count*p.frame*d.scale/d.downsample
-        if samples!=0&&count!=samples {return .None}
-        samples=count
-        at+=p.consumed
-        offsets[stream+1]=at
-        d.packets.push(p)
+    if packet.is_empty() {
+        if fec==0 {return .None}
+        samples=fec
+    } else {
+        for stream in 0..d.streams {
+            if at>=packet.len() {return .None}
+            let p=opus_parse_framed_packet(packet[at..],stream+1<d.streams)?
+            let count=p.count*p.frame*d.scale/d.downsample
+            if samples!=0&&count!=samples {return .None}
+            samples=count
+            at+=p.consumed
+            offsets[stream+1]=at
+            d.packets.push(p)
+        }
+        if at!=packet.len()||samples>capacity {return .None}
+        if fec!=0 {samples=fec}
     }
-    if at!=packet.len()||samples>capacity {return .None}
     multi_pcm_prepare(mut d,samples)
     let chunk=(d.streams+width-1)/width
     let count=(d.streams+chunk-1)/chunk
@@ -1090,7 +1102,13 @@ priv fn opus_multi_run_parallel(mut d:OpusMultiDecoder,packet:[u8],capacity:u64,
                     else {items[g].decoders[slot]=decoders[stream].clone()}
                 } else {items[g].decoders.push(decoders[stream].clone())}
                 items[g].valid[slot]=true
-                let ok=opus_run_packet(mut items[g].decoders[slot],mut scratch[0],packet[offsets[stream]..offsets[stream+1]],parsed[stream],clip)
+                let ok=if packet.is_empty() {
+                    opus_run_fec(mut items[g].decoders[slot],mut scratch[0],packet,fec)
+                } else if fec!=0 {
+                    opus_run_fec_packet(mut items[g].decoders[slot],mut scratch[0],packet[offsets[stream]..offsets[stream+1]],parsed[stream],fec)
+                } else {
+                    opus_run_packet(mut items[g].decoders[slot],mut scratch[0],packet[offsets[stream]..offsets[stream+1]],parsed[stream],clip)
+                }
                 items[g].done+=1
                 if !ok {items[g].failed=true;break}
                 let ch=multi_channel(stream,coupled)-first
@@ -1144,6 +1162,27 @@ pub fn OpusMultiDecoder.decode_float_parallel(mut d:OpusMultiDecoder,packet:[u8]
     let samples=opus_multi_run_parallel(mut d,packet,pcm.len()/d.channels,false)?
     opus_multi_write_float(d,samples,mut pcm)
     .Some(samples)
+}
+
+pub fn OpusMultiDecoder.decode_fec_parallel(mut d:OpusMultiDecoder,packet:[u8],samples:u64,mut pcm:[i16])->Option<u64> needs {std.tasks.Tasks} {
+    if samples==0||samples>pcm.len()/d.channels {return .None}
+    let n=opus_multi_run_parallel_mode(mut d,packet,samples,samples,true)?
+    opus_multi_write(d,n,mut pcm)
+    .Some(n)
+}
+
+pub fn OpusMultiDecoder.decode_fec24_parallel(mut d:OpusMultiDecoder,packet:[u8],samples:u64,mut pcm:[i32])->Option<u64> needs {std.tasks.Tasks} {
+    if samples==0||samples>pcm.len()/d.channels {return .None}
+    let n=opus_multi_run_parallel_mode(mut d,packet,samples,samples,false)?
+    opus_multi_write24(d,n,mut pcm)
+    .Some(n)
+}
+
+pub fn OpusMultiDecoder.decode_fec_float_parallel(mut d:OpusMultiDecoder,packet:[u8],samples:u64,mut pcm:[f32])->Option<u64> needs {std.tasks.Tasks} {
+    if samples==0||samples>pcm.len()/d.channels {return .None}
+    let n=opus_multi_run_parallel_mode(mut d,packet,samples,samples,false)?
+    opus_multi_write_float(d,n,mut pcm)
+    .Some(n)
 }
 
 @inline(always)

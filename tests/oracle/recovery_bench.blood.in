@@ -1,0 +1,60 @@
+namespace opus
+@overflow(wrap)
+priv fn run()->u8 needs {std.sys.Stdio,std.sys.Env,std.tasks.Tasks} fails {std.sys.IoError} {
+    let args=std.os.args()
+    if args.len()!=3 {return 1}
+    if args[0]!="large"&&args[0]!="medium" {return 1}
+    if args[1]!="fec"&&args[1]!="loss" {return 1}
+    if args[2]!="parallel"&&args[2]!="serial" {return 1}
+    let parallel=args[2]=="parallel"
+    let ch=if args[0]=="large" {169u64} else {64}
+    let fec=args[1]=="fec"
+    let n=320u64
+    let e=match OpusEncoder.new(16000,1,.Voip) {.Some(v)=>v,_=>return 2}
+    if !e.configure_checked(OpusConfig {bitrate:24000,signal:.Voice,loss:30,vbr:false,complexity:5})||!e.set_inband_fec(1) {return 3}
+    let k=OpusEncScratch.new()
+    let input=[0i16;320]
+    let packed=[0u8;1276]
+    let packet=Vec.new<u8>()
+    let seed=0x43531312u32
+    let filtered=0i32
+    for frame in 0..8u64 {
+        for i in 0..n {
+            seed^=seed<<13;seed^=seed>>17;seed^=seed<<5
+            filtered=(3*filtered+(seed&65535).to_i32()-32768)/4
+            input[i]=(filtered/2).to_i16()
+        }
+        let size=match e.encode(mut k,input,mut packed) {.Some(v)=>v,_=>return 4}
+        if opus_packet_has_lbrr(packed[..size])==.Some(true) {
+            let p=match opus_parse_packet(packed[..size]) {.Some(v)=>v,_=>return 5}
+            packet.clear()
+            for stream in 0..ch {
+                if stream+1<ch {
+                    packet.push_bytes(packed[..p.offset])
+                    write_self_delimited_size(mut packet,p.size[p.count-1].to_u64())
+                    packet.push_bytes(packed[p.offset..size])
+                } else {packet.push_bytes(packed[..size])}
+            }
+        }
+    }
+    if packet.is_empty() {return 6}
+    let d=match OpusMultiDecoder.new_surround(16000,ch,255) {.Some(v)=>v,_=>return 7}
+    let pcm=Vec.filled(n*ch,0i16)
+    let h=0u64
+    let reps=if ch==169 {128u64} else {256}
+    for i in 0..reps {
+        let data=if fec {packet[..]} else {packet[..0]}
+        let got=if i%4==0 {d.decode_parallel(packet,mut pcm)}
+            else if parallel {d.decode_fec_parallel(data,n,mut pcm)}
+            else {d.decode_fec(data,n,mut pcm)}
+        if got!=.Some(n) {return 8}
+        h+=d.final_range().to_u64()
+        for j in 0..ch {h+=pcm[j].to_u16().to_u64()}
+    }
+    let final=14695981039346656037u64
+    for v in pcm {final=(final^v.to_u16().to_u64())*1099511628211}
+    h+=final
+    std.sys.Stdio.write_out(std.bytes.of_str("$h\n"))?
+    0
+}
+pub fn main()->u8 needs {std.sys.Stdio,std.sys.Env} fails {std.sys.IoError} {provide {std.tasks.PoolTasks} {run()?}}

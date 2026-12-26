@@ -736,7 +736,7 @@ pub fn OpusProjectionDecoder.decode_parallel(mut d:OpusProjectionDecoder,packet:
 
 pub fn OpusProjectionDecoder.decode_fec_parallel(mut d:OpusProjectionDecoder,packet:[u8],samples:u64,mut pcm:[i16]) -> Option<u64> needs {std.tasks.Tasks} {
     if samples==0||samples>pcm.len()/d.matrix.rows {return .None}
-    let n=opus_multi_run(mut d.decoder,packet,samples,samples,true)?
+    let n=opus_multi_run_parallel_mode(mut d.decoder,packet,samples,samples,true)?
     project_write16_parallel(d,n,mut pcm)
     .Some(n)
 }
@@ -765,7 +765,7 @@ pub fn OpusProjectionDecoder.decode24_parallel(mut d:OpusProjectionDecoder,packe
 
 pub fn OpusProjectionDecoder.decode_fec24_parallel(mut d:OpusProjectionDecoder,packet:[u8],samples:u64,mut pcm:[i32]) -> Option<u64> needs {std.tasks.Tasks} {
     if samples==0||samples>pcm.len()/d.matrix.rows {return .None}
-    let n=opus_multi_run(mut d.decoder,packet,samples,samples,false)?
+    let n=opus_multi_run_parallel_mode(mut d.decoder,packet,samples,samples,false)?
     project_write24_parallel(d,n,mut pcm)
     .Some(n)
 }
@@ -794,7 +794,7 @@ pub fn OpusProjectionDecoder.decode_float_parallel(mut d:OpusProjectionDecoder,p
 
 pub fn OpusProjectionDecoder.decode_fec_float_parallel(mut d:OpusProjectionDecoder,packet:[u8],samples:u64,mut pcm:[f32]) -> Option<u64> needs {std.tasks.Tasks} {
     if samples==0||samples>pcm.len()/d.matrix.rows {return .None}
-    let n=opus_multi_run(mut d.decoder,packet,samples,samples,false)?
+    let n=opus_multi_run_parallel_mode(mut d.decoder,packet,samples,samples,false)?
     project_write_float_parallel(d,n,mut pcm)
     .Some(n)
 }

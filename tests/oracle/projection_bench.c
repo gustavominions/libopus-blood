@@ -9,10 +9,11 @@ int main(int argc,char **argv)
 {
     if(argc!=4)return 1;
     if(strcmp(argv[1],"large")&&strcmp(argv[1],"medium")&&strcmp(argv[1],"small"))return 1;
-    if(strcmp(argv[2],"encode")&&strcmp(argv[2],"decode"))return 1;
+    if(strcmp(argv[2],"encode")&&strcmp(argv[2],"decode")&&strcmp(argv[2],"loss")&&strcmp(argv[2],"fec_fallback"))return 1;
     if(strcmp(argv[3],"16")&&strcmp(argv[3],"24")&&strcmp(argv[3],"float"))return 1;
     int ch=!strcmp(argv[1],"large")?169:!strcmp(argv[1],"medium")?36:4;
-    int decode=!strcmp(argv[2],"decode"),is_float=!strcmp(argv[3],"float"),is24=!strcmp(argv[3],"24");
+    int decode=strcmp(argv[2],"encode")!=0,is_float=!strcmp(argv[3],"float"),is24=!strcmp(argv[3],"24");
+    int recovery=!strcmp(argv[2],"loss")||!strcmp(argv[2],"fec_fallback");
     int streams,coupled,err,size,sz=ch*960,cap=ch*1276;
     OpusProjectionEncoder *e=opus_projection_ambisonics_encoder_create(48000,ch,3,&streams,&coupled,OPUS_APPLICATION_RESTRICTED_LOWDELAY,&err);
     if(!e||err)return 2;
@@ -42,8 +43,11 @@ int main(int argc,char **argv)
     int reps=ch==169?32:ch==36?128:512;
     for(int i=0;i<reps;i++){
         if(decode){
-            int used=is_float?opus_projection_decode_float(d,packet,len,fout,960,0):
-                is24?opus_projection_decode24(d,packet,len,rout,960,0):opus_projection_decode(d,packet,len,pcmout,960,0);
+            int fec=recovery&&i%4!=0;
+            const unsigned char *data=fec&&!strcmp(argv[2],"loss")?NULL:packet;
+            int bytes=data?len:0;
+            int used=is_float?opus_projection_decode_float(d,data,bytes,fout,960,fec):
+                is24?opus_projection_decode24(d,data,bytes,rout,960,fec):opus_projection_decode(d,data,bytes,pcmout,960,fec);
             if(used!=960||opus_projection_decoder_ctl(d,OPUS_GET_FINAL_RANGE(&range)))return 4;
             h+=(uint64_t)used+range;
             for(int j=0;j<ch;j++){

@@ -125,7 +125,7 @@ pub fn OpusFixedProjectionDecoder.decode_parallel(mut d:OpusFixedProjectionDecod
 
 pub fn OpusFixedProjectionDecoder.decode_fec_parallel(mut d:OpusFixedProjectionDecoder,packet:[u8],samples:u64,mut pcm:[i16]) -> Option<u64> needs {std.tasks.Tasks} {
     if samples==0||samples>pcm.len()/d.matrix.rows {return .None}
-    let n=opus_fixed_multi_run(mut d.decoder,packet,samples,samples)?
+    let n=opus_fixed_multi_run_parallel_mode(mut d.decoder,packet,samples,samples)?
     fixed_project_write_parallel(d,n,mut pcm)
     .Some(n)
 }

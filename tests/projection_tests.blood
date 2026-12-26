@@ -560,3 +560,45 @@ test "fixed parallel encoding preserves first analysis failure" {
         assert x==y&&x is .Some(_)&&a.final_range()==b.final_range()
     }
 }
+
+test "parallel 96 khz projection recovery preserves state" {
+    let rows=64u64
+    let n=240u64
+    let e=match OpusProjectionEncoder.new_extended(96000,rows,.LowDelay) {.Some(v)=>v,_=>{assert false;return}}
+    let fe=match OpusFixedProjectionEncoder.new_extended_res24(96000,rows,.LowDelay) {.Some(v)=>v,_=>{assert false;return}}
+    let a=match OpusProjectionDecoder.new_extended(96000,rows) {.Some(v)=>v,_=>{assert false;return}}
+    let b=match OpusProjectionDecoder.new_extended(96000,rows) {.Some(v)=>v,_=>{assert false;return}}
+    let fa=match OpusFixedProjectionDecoder.new_extended_res24(96000,rows) {.Some(v)=>v,_=>{assert false;return}}
+    let fb=match OpusFixedProjectionDecoder.new_extended_res24(96000,rows) {.Some(v)=>v,_=>{assert false;return}}
+    e.set_qext(true)
+    assert fe.set_qext(true)
+    assert e.configure_checked(OpusConfig {bitrate:(rows*256000).to_i32(),vbr:false,bandwidth:.Full})
+    assert fe.configure_checked(OpusConfig {bitrate:(rows*256000).to_i32(),vbr:false,bandwidth:.Full})
+    let pcm=Vec.filled(rows*n,0i16)
+    let x=Vec.filled(rows*n,0i32)
+    let y=Vec.filled(rows*n,0i32)
+    let seed=0x14c2f9bdu32
+    provide {std.tasks.PoolTasks} {
+        for i in 0..2u64 {
+            for j in 0..pcm.len() {seed=celt_rand(seed);pcm[j]=seed.to_i16()>>3}
+            let p=match e.encode(pcm) {.Some(v)=>v,_=>{assert false;return}}
+            let q=match fe.encode(pcm) {.Some(v)=>v,_=>{assert false;return}}
+            assert a.decode24(p,mut x)==.Some(n)&&b.decode24_parallel(p,mut y)==.Some(n)
+            assert a.final_range()==b.final_range()
+            for j in 0..x.len() {assert x[j]==y[j]}
+            assert fa.decode24(q,mut x)==.Some(n)&&fb.decode24_parallel(q,mut y)==.Some(n)
+            assert fa.final_range()==fb.final_range()
+            for j in 0..x.len() {assert x[j]==y[j]}
+            for loss in [false,true] {
+                let pd=if loss {p[..0]} else {p[..]}
+                let qd=if loss {q[..0]} else {q[..]}
+                assert a.decode_fec24(pd,n,mut x)==.Some(n)&&b.decode_fec24_parallel(pd,n,mut y)==.Some(n)
+                assert a.final_range()==b.final_range()
+                for j in 0..x.len() {assert x[j]==y[j]}
+                assert fa.decode_fec24(qd,n,mut x)==.Some(n)&&fb.decode_fec24_parallel(qd,n,mut y)==.Some(n)
+                assert fa.final_range()==fb.final_range()
+                for j in 0..x.len() {assert x[j]==y[j]}
+            }
+        }
+    }
+}
