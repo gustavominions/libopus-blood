@@ -400,3 +400,22 @@ priv fn celt_deemphasis_mode(mode: CeltModeView, x: [f32], mut pcm: [f32], mem: 
     }
     m
 }
+
+@overflow(wrap)
+priv fn celt_deemphasis_stereo_mode(mode:CeltModeView,x0:[f32],x1:[f32],mut out0:[f32],mut out1:[f32],mem:[f32;2])->[f32;2] {
+    let c=mode.preemph
+    let c0=std.simd.f32x2.splat(c[0])
+    let c1=std.simd.f32x2.splat(c[1])
+    let c3=std.simd.f32x2.splat(c[3])
+    let tiny=std.simd.f32x2.splat(1.0e-30)
+    let scale=std.simd.f32x2.splat(1.0/32768.0)
+    let m=std.simd.f32x2.from_array(mem)
+    for i in 0..x0.len() {
+        let x=std.simd.f32x2.from_array([x0[i],x1[i]])
+        let y=x+tiny+m
+        m=c0*y-c1*x
+        let v=std.simd.f32x2.to_array(y*c3*scale)
+        out0[i]=v[0];out1[i]=v[1]
+    }
+    std.simd.f32x2.to_array(m)
+}

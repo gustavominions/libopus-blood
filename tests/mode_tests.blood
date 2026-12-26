@@ -3873,3 +3873,23 @@ test "silk float autocorrelation vector lag groups preserve summation order" {
         }
     }}
 }
+
+test "stereo wide deemphasis matches scalar states" {
+    let mode=match celt_mode_new_qext(96000,1920) {.Some(v)=>v,_=>{assert false;return}}
+    let v=celt_mode_view(mode,CELT_STATIC_MODE_TABLES)
+    let seed=21831u32
+    let x0=[0f32;1920];let x1=[0f32;1920]
+    let a=[0f32;1920];let b=[0f32;1920];let c=[0f32;1920];let d=[0f32;1920]
+    for n in [1u64,17,240,480,960,1920] {
+        for i in 0..n {
+            seed=celt_rand(seed);x0[i]=if i%31==0 {f32.from_bits(0x80000000)} else {seed.to_i16().to_f32()}
+            seed=celt_rand(seed);x1[i]=if i%37==0 {0.0} else {seed.to_i16().to_f32()}
+        }
+        let mem=[12.5f32,-3.25]
+        let m=celt_deemphasis_stereo_mode(v,x0[..n],x1[..n],mut a[..n],mut b[..n],mem)
+        let m0=celt_deemphasis_mode(v,x0[..n],mut c[..n],mem[0])
+        let m1=celt_deemphasis_mode(v,x1[..n],mut d[..n],mem[1])
+        assert m[0].to_bits()==m0.to_bits()&&m[1].to_bits()==m1.to_bits()
+        for i in 0..n {assert a[i].to_bits()==c[i].to_bits()&&b[i].to_bits()==d[i].to_bits()}
+    }
+}

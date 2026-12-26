@@ -459,8 +459,11 @@ priv fn celt_dynamic_synthesis_ext(mut s:CeltDynamicDecoder,mode:CeltModeView,mu
 priv fn celt_dynamic_output(mut s: CeltDynamicDecoder,mode: CeltModeView,mut out0: [f32],mut out1: [f32],n: u64) {
     let size=celt_view_history(mode)+mode.overlap
     let at=celt_view_history(mode)-n
-    s.preemph[0]=celt_deemphasis_mode(mode,s.mem[at..celt_view_history(mode)],mut out0[..n],s.preemph[0])
-    if s.chans==2 { s.preemph[1]=celt_deemphasis_mode(mode,s.mem[size+at..size+celt_view_history(mode)],mut out1[..n],s.preemph[1]) }
+    if s.chans==2 {
+        s.preemph=celt_deemphasis_stereo_mode(mode,s.mem[at..at+n],s.mem[size+at..size+at+n],mut out0[..n],mut out1[..n],s.preemph)
+    } else {
+        s.preemph[0]=celt_deemphasis_mode(mode,s.mem[at..at+n],mut out0[..n],s.preemph[0])
+    }
 }
 
 @overflow(wrap)
