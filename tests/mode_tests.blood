@@ -1935,3 +1935,33 @@ test "standard fixed fft reversal uses exact static plans" {
         for i in 0..n {assert reverse[i]==b.reverse[i]}
     }
 }
+
+@overflow(wrap)
+priv fn fixed_pitch_coarse_reference()->bool {
+    let seed:u32=0x418bd721
+    let a=[0i16;60]
+    let b=[0i16;220]
+    let corr=[0i32;160]
+    for n in [1u64,7,15,30,31,59,60] {
+        for lags in [1u64,7,8,9,31,65,147,160] {
+            for trial in 0..8u64 {
+                for i in 0..n {seed=celt_rand(seed);a[i]=if trial==0 {-32768} else {seed.to_i16()}}
+                for i in 0..n+lags {seed=celt_rand(seed);b[i]=if trial==0 {-32768} else {seed.to_i16()}}
+                let peak=celt_fixed_pitch_coarse8(a[..n],b[..n+lags],mut corr[..lags])
+                let ref:i32=1
+                for i in 0..lags {
+                    let sum:i32=0
+                    for j in 0..n {sum+=a[j].to_i32()*b[i+j].to_i32()}
+                    if sum!=corr[i] {return false}
+                    ref=fix_max(ref,sum)
+                }
+                if peak!=ref {return false}
+            }
+        }
+    }
+    true
+}
+
+test "fixed short pitch correlation matches scalar" {
+    assert fixed_pitch_coarse_reference()
+}
