@@ -128,6 +128,7 @@ pub fn OpusCustomFixedEncoder.set_silk_info(mut e:OpusCustomFixedEncoder,signal_
     e.codec.silk_offset=offset
     true
 }
+pub fn OpusCustomFixedEncoder.set_input_clipping(mut e:OpusCustomFixedEncoder,value:bool) {e.codec.clip=value}
 pub fn OpusCustomFixedEncoder.set_lfe(mut e:OpusCustomFixedEncoder,value:bool) {e.codec.lfe=value}
 pub fn OpusCustomFixedEncoder.energy_mask_bands(e:OpusCustomFixedEncoder)->u64 {
     celt_mode_view(e.mode,CELT_STATIC_MODE_TABLES).bands.len()-1
@@ -189,7 +190,7 @@ pub fn OpusCustomFixedEncoder.encode(mut e:OpusCustomFixedEncoder,pcm:[i16],mut 
 }
 
 pub fn OpusCustomFixedEncoder.encode24(mut e:OpusCustomFixedEncoder,pcm:[i32],mut output:[u8]) -> Option<u64> {
-    for v in pcm {if v < -16777216||v>16777216 {return .None}}
+    for v in pcm {if v < -134217727||v>134217727 {return .None}}
     custom_fixed_encode_input(mut e,[],pcm,pcm.len(),mut output)
 }
 
@@ -303,7 +304,7 @@ pub fn OpusCustomFixedEncoder.encode_checked(mut e:OpusCustomFixedEncoder,pcm:[i
 
 pub fn OpusCustomFixedEncoder.encode24_checked(mut e:OpusCustomFixedEncoder,pcm:[i32],mut output:[u8])->u64 fails {OpusError} {
     if e.encode24(pcm,mut output) is .Some(v) {return v}
-    for v in pcm {if v < -16777216||v>16777216 {fail .BadArgument}}
+    for v in pcm {if v < -134217727||v>134217727 {fail .BadArgument}}
     fail opus_custom_encode_error(e.descriptor,e.codec.signalling,e.codec.qext,e.codec.end,e.mode.qext||e.mode.rate==48000&&e.mode.short==120,pcm.len(),output.len(),[])
 }
 

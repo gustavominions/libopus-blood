@@ -1,0 +1,29 @@
+namespace opus
+@overflow(wrap)
+pub fn main()->u8 needs {std.sys.Stdio} fails {std.sys.IoError} {
+    let rates=[8000u64,12000,44100,48000,96000]
+    let sizes=[160u64,240,960,960,1920]
+    for r in 0..rates.len() {for ch in 1..3u64 {for clip in 0..2u64 {
+        let rate=rates[r];let n=sizes[r];let qext=r>=4
+        let mode=match OpusCustomMode.new_rate(rate,if qext {960} else {n},ch) {.Some(v)=>v,_=>return 1}
+        let e=if qext {match OpusCustomFixedEncoder.new_qext(rate,n,ch) {.Some(v)=>v,_=>return 1}} else {match OpusCustomFixedEncoder.new(mode) {.Some(v)=>v,_=>return 1}}
+        if !e.set_bitrate(64000*ch.to_i32())||!e.set_complexity(5) {return 2}
+        e.set_input_clipping(clip!=0)
+        let seed=0xa6cf5437u32+(r*100+ch*10+clip).to_u32()
+        for t in 0..6u64 {
+            let pcm=[0i32;3840];let p=[0u8;3826]
+            if t==4 {e.reset()}
+            for i in 0..n*ch {seed=celt_rand(seed);pcm[i]=(seed>>16).to_u16().to_i16().to_i32()*256}
+            if t==1 {pcm[(n-1)*ch]=20000000}
+            if t==3 {pcm[0]=-23000000}
+            if t==4 {pcm[n*ch/2]=24000000}
+            if t==5 {pcm[(n/3)*ch]=1<<24}
+            let got=e.encode24(pcm[..n*ch],mut p[..if qext {3826} else {1276}])
+            let bytes=match got {.Some(v)=>v.to_i32(),_=>-1}
+            let h=14695981039346656037u64
+            if bytes>0 {for v in p[..bytes.to_u64()] {h=(h^v.to_u64())*1099511628211}}
+            std.sys.Stdio.write_out(std.bytes.of_str("$r $ch $clip $t $bytes ${e.final_range()} $h\n"))?
+        }
+    }}}
+    0
+}

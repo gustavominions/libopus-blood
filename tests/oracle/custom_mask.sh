@@ -50,6 +50,9 @@ for mode in float fixed16 fixed24; do
         if [ "$mode" = float ]; then
             cc -O2 $qflags -I"$dir/include" -I"$dir/celt" "$test_dir/custom_clip.c" "$dir/libopus.a" -lm -o "$tmp/oracle"
             "$tmp/oracle" >> "$tmp/clip"
+        elif [ "$mode" = fixed24 ]; then
+            cc -O2 $qflags -I"$dir/include" -I"$dir/celt" "$test_dir/custom_clip_fixed.c" "$dir/libopus.a" -lm -o "$tmp/oracle"
+            "$tmp/oracle" >> "$tmp/clip"
         fi
         rm -rf "$dir"
     done
@@ -86,5 +89,11 @@ for mode in float fixed16 fixed24; do
         diff -u "$tmp/clip" "$tmp/actual"
         test "$(wc -l < "$tmp/actual")" = 120
         echo "120 custom input clipping packets match native"
+    elif [ "$mode" = fixed24 ]; then
+        cp "$test_dir/custom_clip_fixed.blood.in" "$tmp/blood/main.blood"
+        (cd "$tmp/blood" && blood run --release opus.main) > "$tmp/actual"
+        diff -u "$tmp/clip" "$tmp/actual"
+        test "$(wc -l < "$tmp/actual")" = 120
+        echo "120 custom fixed24 input clipping packets match native"
     fi
 done

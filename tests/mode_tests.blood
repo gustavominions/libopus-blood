@@ -3370,3 +3370,24 @@ test "custom analysis controls validate and reset" {
     assert !e.codec.s.info.valid&&!f.codec.s.info.valid
     assert !e.codec.s.silk_voiced&&e.codec.s.silk_offset==0&&f.codec.silk_type==0&&f.codec.silk_offset==0
 }
+
+test "custom fixed input clipping persists and bounds signal conversion" {
+    let m=match OpusCustomMode.new(960,1) {.Some(v)=>v,_=>{assert false;return}}
+    let e=match OpusCustomFixedEncoder.new(m) {.Some(v)=>v,_=>{assert false;return}}
+    let f=match OpusCustomFixedEncoder.new(m) {.Some(v)=>v,_=>{assert false;return}}
+    let pcm=[0i32;960]
+    let a=[0u8;1276];let b=[0u8;1276]
+    let seed=0x831b962au32
+    for i in 0..960u64 {seed=celt_rand(seed);pcm[i]=seed.to_i16().to_i32()*256}
+    pcm[0]=24000000;pcm[959]=-23000000
+    f.set_input_clipping(false)
+    let na=match e.encode24(pcm,mut a) {.Some(v)=>v,_=>{assert false;return}}
+    let nb=match f.encode24(pcm,mut b) {.Some(v)=>v,_=>{assert false;return}}
+    assert na!=nb||a[..na]!=b[..nb]
+    f.reset()
+    assert !f.codec.clip
+    pcm[0]=134217728
+    assert f.encode24(pcm,mut b) is .None
+    pcm[0]=-134217728
+    assert f.encode24(pcm,mut b) is .None
+}

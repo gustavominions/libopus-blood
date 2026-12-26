@@ -40,6 +40,7 @@ priv struct CeltFixedEncoder {
     loss:i32=0
     lsb:i32=24
     no_inversion:bool=false
+    clip:bool=true
     lfe:bool=false
     has_mask:bool=false
     mask:[i32;50]=[0;50]
@@ -65,6 +66,7 @@ priv fn celt_fixed_encoder_copy_plain(mut dst:CeltFixedEncoder,src:CeltFixedEnco
     dst.loss=src.loss
     dst.lsb=src.lsb
     dst.no_inversion=src.no_inversion
+    dst.clip=src.clip
     dst.lfe=src.lfe
     dst.has_mask=src.has_mask
     dst.mask=src.mask.clone()
@@ -194,7 +196,8 @@ priv fn celt_fixed_encode_input(mut e:CeltFixedEncoder,mode:CeltModeView,m:CeltF
         r.s.total_bits+=(tell-r.tell()).to_u32()
     }
     celt_fixed_prefilter_prepare(mut e.pf,mode,cc)
-    if cc==2&&e.upsample==1&&mode.rate==96000&&mode.qext {
+    let raw=!e.clip&&!res.is_empty()&&fix_max(peak,e.s.overlap_max)>16777216
+    if cc==2&&e.upsample==1&&mode.rate==96000&&mode.qext&&!raw {
         e.s.preemph=celt_fixed_preemphasis96_stereo(pcm,res,mut k.input,n,span,ov,e.s.preemph)
         for c in 0..cc {
             let at=c*span
@@ -205,7 +208,8 @@ priv fn celt_fixed_encode_input(mut e:CeltFixedEncoder,mode:CeltModeView,m:CeltF
             let at=c*span
             e.s.preemph[c]=if res.is_empty() {
                 celt_fixed_preemphasis_mode(mode.rate,mode.qext,pcm[c..],mut k.input[at+ov..at+span],cc,e.upsample,e.s.preemph[c])
-            } else {celt_fixed_preemphasis24_mode(mode.rate,mode.qext,res[c..],mut k.input[at+ov..at+span],cc,e.upsample,e.s.preemph[c])}
+            } else if raw {celt_fixed_preemphasis24_raw(mode.rate,mode.qext,res[c..],mut k.input[at+ov..at+span],cc,e.upsample,e.s.preemph[c])}
+            else {celt_fixed_preemphasis24_mode(mode.rate,mode.qext,res[c..],mut k.input[at+ov..at+span],cc,e.upsample,e.s.preemph[c])}
             fixed_multi_copy(mut k.input[at..at+ov],e.pf.mem[(c+1)*1024*scale-ov..(c+1)*1024*scale])
         }
     }
