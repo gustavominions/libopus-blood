@@ -136,11 +136,13 @@ pub fn DredLatentPacket.from_packet(packet:[u8],max_features:u64) -> Option<Dred
 
 @overflow(wrap)
 pub fn DredLatentPacket.encode_payload(p:DredLatentPacket,q:DredQuantizer,capacity:u64) -> Option<Vec<u8>> {
-    dred_encode_active(p,q,capacity,[true;26],false)
+    let out=[0u8;1000]
+    let bytes=dred_encode_active_into(p,q,capacity,[true;26],false,mut out)?
+    .Some(out[..bytes].to_vec())
 }
 
 @overflow(wrap)
-priv fn dred_encode_active(p:DredLatentPacket,q:DredQuantizer,capacity:u64,active:[bool;26],extra:bool) -> Option<Vec<u8>> {
+priv fn dred_encode_active_into(p:DredLatentPacket,q:DredQuantizer,capacity:u64,active:[bool;26],extra:bool,mut out:[u8]) -> Option<u64> {
     if capacity==0||capacity>1000||p.count==0||p.count>DRED_LATENTS||q.initial<0||q.initial>15||q.increase>7||q.maximum<q.initial||q.maximum>15 {return .None}
     if q.increase>0&&((q.initial<14&&q.maximum==q.initial)||(q.initial==14&&q.maximum!=15)) {return .None}
     for v in p.state {if !v.is_finite()||v.abs()>1024.0 {return .None}}
@@ -179,5 +181,7 @@ priv fn dred_encode_active(p:DredLatentPacket,q:DredQuantizer,capacity:u64,activ
     r.shrink(bytes)
     r.finish()
     if r.s.error {return .None}
-    .Some(r.buf[..bytes].to_vec())
+    if out.len()<bytes {return .None}
+    opus_copy_bytes(mut out[..bytes],r.buf[..bytes])
+    .Some(bytes)
 }
