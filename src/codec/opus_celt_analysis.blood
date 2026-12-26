@@ -109,54 +109,117 @@ priv struct EncTransient {
 }
 
 @overflow(wrap)
+priv fn enc_transient_stereo(x:[f32],half:u64,stride:u64,decay:f32,mut t:[f32])->(i32,u64) {
+    let zero=std.simd.f32x2.splat(0.0)
+    let h=std.simd.f32x2.splat(0.5)
+    let dc=std.simd.f32x2.splat(decay)
+    let leak=std.simd.f32x2.splat(1.0-decay)
+    let m0=zero
+    let m1=zero
+    let mean=zero
+    let smooth=zero
+    for i in 0..half {
+        let v0=std.simd.f32x2.from_array([x[2*i],x[stride+2*i]])
+        let y0=m0+v0
+        let prev0=m0
+        m0=m0-v0+h*m1
+        m1=v0-prev0
+        let v1=std.simd.f32x2.from_array([x[2*i+1],x[stride+2*i+1]])
+        let y1=m0+v1
+        let prev1=m0
+        m0=m0-v1+h*m1
+        m1=v1-prev1
+        let e=if i<6 {zero} else {y0*y0+y1*y1}
+        mean+=e
+        smooth=e+leak*smooth
+        std.simd.f32x2.store_slice(dc*smooth,mut t,2*i)
+    }
+    m0=zero
+    let top=zero
+    let i=half
+    let a=std.simd.f32x2.splat(0.875)
+    let b=std.simd.f32x2.splat(0.125)
+    while i>0 {
+        i-=1
+        m0=std.simd.f32x2.load_slice(t,2*i)+a*m0
+        let v=b*m0
+        std.simd.f32x2.store_slice(v,mut t,2*i)
+        top=std.simd.f32x2.select(v>top,v,top)
+    }
+    let means=std.simd.f32x2.to_array(mean)
+    let tops=std.simd.f32x2.to_array(top)
+    let metric=0i32
+    let channel=0u64
+    for c in 0..2u64 {
+        let norm=half.to_f32()/(1.0e-15+(means[c]*tops[c]*0.5*half.to_f32()).sqrt())
+        let unmask=0i32
+        let j=12u64
+        while j<half-5 {
+            let v=(64.0*norm*(t[2*j+c]+1.0e-15)).floor()
+            unmask+=ENC_INV_TABLE[if v<127.0 {if v>0.0 {v.to_u64()} else {0}} else {127}].to_i32()
+            j+=4
+        }
+        unmask=64*unmask*4/(6*(half.to_i32()-17))
+        if unmask>metric {metric=unmask;channel=c}
+    }
+    (metric,channel)
+}
+
+@overflow(wrap)
 priv fn enc_transient_mode(x: [f32],len: u64,stride: u64,chans: u64,allow_weak: bool,tone: CeltTone,mut t: [f32]) -> EncTransient {
     let out = EncTransient {}
     if len/2<=17 { return out }
     let decay: f32 = if allow_weak { 0.03125 } else { 0.0625 }
     let half = len / 2
     let metric: i32 = 0
-    for c in 0..chans {
-        let m0: f32 = 0.0
-        let m1: f32 = 0.0
-        let mean: f32 = 0.0
-        let smooth: f32 = 0.0
-        for i in 0..half {
-            let v0=x[c*stride+2*i]
-            let y0=m0+v0
-            let prev0=m0
-            m0=m0-v0+0.5*m1
-            m1=v0-prev0
-            let v1=x[c*stride+2*i+1]
-            let y1=m0+v1
-            let prev1=m0
-            m0=m0-v1+0.5*m1
-            m1=v1-prev1
-            let e=if i<6 {0.0} else {y0*y0+y1*y1}
-            mean+=e
-            smooth=e+(1.0-decay)*smooth
-            t[i]=decay*smooth
-        }
-        m0 = 0.0
-        let top: f32 = 0.0
-        let i = half
-        while i > 0 {
-            i -= 1
-            m0 = t[i] + 0.875 * m0
-            t[i] = 0.125 * m0
-            top = std.f32.max(top, t[i])
-        }
-        let norm = half.to_f32() / (1.0e-15 + (mean * top * 0.5 * half.to_f32()).sqrt())
-        let unmask: i32 = 0
-        let j: u64 = 12
-        while j < half - 5 {
-            let v = (64.0 * norm * (t[j] + 1.0e-15)).floor()
-            unmask += ENC_INV_TABLE[if v < 127.0 { if v > 0.0 { v.to_u64() } else { 0 } } else { 127 }].to_i32()
-            j += 4
-        }
-        unmask = 64 * unmask * 4 / (6 * (half.to_i32() - 17))
-        if unmask > metric {
-            out.channel = c
-            metric = unmask
+    if chans==2&&t.len()>=2*half {
+        let (v,c)=enc_transient_stereo(x,half,stride,decay,mut t)
+        metric=v
+        out.channel=c
+    } else {
+        for c in 0..chans {
+            let m0: f32 = 0.0
+            let m1: f32 = 0.0
+            let mean: f32 = 0.0
+            let smooth: f32 = 0.0
+            for i in 0..half {
+                let v0=x[c*stride+2*i]
+                let y0=m0+v0
+                let prev0=m0
+                m0=m0-v0+0.5*m1
+                m1=v0-prev0
+                let v1=x[c*stride+2*i+1]
+                let y1=m0+v1
+                let prev1=m0
+                m0=m0-v1+0.5*m1
+                m1=v1-prev1
+                let e=if i<6 {0.0} else {y0*y0+y1*y1}
+                mean+=e
+                smooth=e+(1.0-decay)*smooth
+                t[i]=decay*smooth
+            }
+            m0 = 0.0
+            let top: f32 = 0.0
+            let i = half
+            while i > 0 {
+                i -= 1
+                m0 = t[i] + 0.875 * m0
+                t[i] = 0.125 * m0
+                top = std.f32.max(top, t[i])
+            }
+            let norm = half.to_f32() / (1.0e-15 + (mean * top * 0.5 * half.to_f32()).sqrt())
+            let unmask: i32 = 0
+            let j: u64 = 12
+            while j < half - 5 {
+                let v = (64.0 * norm * (t[j] + 1.0e-15)).floor()
+                unmask += ENC_INV_TABLE[if v < 127.0 { if v > 0.0 { v.to_u64() } else { 0 } } else { 127 }].to_i32()
+                j += 4
+            }
+            unmask = 64 * unmask * 4 / (6 * (half.to_i32() - 17))
+            if unmask > metric {
+                out.channel = c
+                metric = unmask
+            }
         }
     }
     if tone.strength>0.98 && tone.frequency<0.026 { metric=0 }

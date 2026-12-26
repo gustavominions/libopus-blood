@@ -212,7 +212,7 @@ priv fn celt_fixed_encode_input(mut e:CeltFixedEncoder,mode:CeltMode,m:CeltFixed
     let tone=celt_fixed_tone_detect(k.input,span,cc,mode.rate,mut k.t)
     let tr=CeltFixedTransient {}
     if e.complexity>=1 && !e.lfe {
-        tr=celt_fixed_transient(k.input,span,cc,hybrid && effective<15 && e.silk_type!=2,tone.frequency,tone.strength,mut k.t)
+        tr=if cc==2 {celt_fixed_transient_pair(k.input,span,hybrid && effective<15 && e.silk_type!=2,tone.frequency,tone.strength,mut k.t,mut k.freq)} else {celt_fixed_transient(k.input,span,cc,hybrid && effective<15 && e.silk_type!=2,tone.frequency,tone.strength,mut k.t)}
     }
     tone.strength=fix_min(tone.strength,536870912-(tr.estimate<<15))
     let enabled=((e.lfe && avail>3)||avail>12*ch)&&!hybrid&&!silence&&tell+16<=total&&e.prediction>1

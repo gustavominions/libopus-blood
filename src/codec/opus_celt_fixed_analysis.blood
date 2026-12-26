@@ -166,6 +166,104 @@ priv struct CeltFixedTransient {
 }
 
 @overflow(wrap)
+priv fn celt_fixed_transient_pair(x:[i32],len:u64,allow_weak:bool,tone_freq:i32,toneishness:i32,mut t:[i16],mut t2:[i32])->CeltFixedTransient {
+    let half=len/2
+    if half<=17 {return CeltFixedTransient {}}
+    let (peak,_)=celt_fixed_headroom_stats(x[..2*len],true)
+    let input_shift=std.simd.i32x4.splat(fix_max(0,celt_fix_logi(1+peak)-14))
+    let zero=std.simd.i32x4.splat(0)
+    let two=std.simd.i32x4.splat(2)
+    let one=std.simd.i32x4.splat(1)
+    let four=std.simd.i32x4.splat(4)
+    let twelve=std.simd.i32x4.splat(12)
+    let m0=zero
+    let m1=zero
+    let peaks=zero
+    let top16=std.simd.i32x4.splat(32767)
+    let low16=std.simd.i32x4.splat(-32767)
+    for i in 0..len {
+        let v=std.simd.i32x4.from_array([x[i],x[len+i],0,0])>>input_shift
+        let y=m0+v
+        m0=m1+y-two*v
+        m1=v-(y>>one)
+        let q=if i<12 {zero} else {(y+two)>>two}
+        q=std.simd.i32x4.select(q>top16,top16,q)
+        q=std.simd.i32x4.select(q<low16,low16,q)
+        let abs=std.simd.i32x4.select(q<zero,zero-q,q)
+        peaks=std.simd.i32x4.select(abs>peaks,abs,peaks)
+        let v=std.simd.i32x4.to_array(q)
+        t[i]=v[0].to_i16()
+        t2[i]=v[1]
+    }
+    let pk=std.simd.i32x4.to_array(peaks)
+    let shift=std.simd.i32x4.from_array([14-celt_fix_logi(fix_max(1,pk[0])),14-celt_fix_logi(fix_max(1,pk[1])),0,0])
+    let decay=if allow_weak {5} else {4}
+    let ds=std.simd.i32x4.splat(decay)
+    let dr=std.simd.i32x4.splat(1<<(decay-1))
+    let r12=std.simd.i32x4.splat(2048)
+    let round4=std.simd.i32x4.splat(8)
+    let mean=zero
+    m0=zero
+    for i in 0..half {
+        let a=std.simd.i32x4.from_array([t[2*i].to_i32(),t2[2*i],0,0])<<shift
+        let b=std.simd.i32x4.from_array([t[2*i+1].to_i32(),t2[2*i+1],0,0])<<shift
+        let p=(a*a+b*b+round4)>>four
+        mean+=(p+r12)>>twelve
+        m0+=(p-m0+dr)>>ds
+        let y=std.simd.i32x4.to_array((m0+r12)>>twelve)
+        t[i]=y[0].to_i16()
+        t2[i]=y[1].to_i16().to_i32()
+    }
+    m0=zero
+    let tops=zero
+    let i=half
+    let three=std.simd.i32x4.splat(3)
+    let r3=std.simd.i32x4.splat(4)
+    while i>0 {
+        i-=1
+        let v=std.simd.i32x4.from_array([t[i].to_i32(),t2[i],0,0])
+        m0+=((v<<four)-m0+r3)>>three
+        let q=(m0+round4)>>four
+        let y=std.simd.i32x4.to_array(q)
+        t[i]=y[0].to_i16()
+        t2[i]=y[1].to_i16().to_i32()
+        let v=std.simd.i32x4.from_array([t[i].to_i32(),t2[i],0,0])
+        tops=std.simd.i32x4.select(v>tops,v,tops)
+    }
+    let means=std.simd.i32x4.to_array(mean)
+    let top=std.simd.i32x4.to_array(tops)
+    let metric=0i32
+    let channel=0u64
+    for c in 0..2u64 {
+        let m=celt_fix_sqrt(means[c])*celt_fix_sqrt(top[c]*(half.to_i32()>>1))
+        let norm=(half.to_i32()<<20)/(1+(m>>1))
+        let unmask=0i32
+        let j=12u64
+        while j<half-5 {
+            let v=if c==0 {t[j].to_i32()} else {t2[j]}
+            let q=fix_max(0,fix_min(127,celt_fix_mul16(v+1,norm)))
+            unmask+=ENC_INV_TABLE[q.to_u64()].to_i32()
+            j+=4
+        }
+        unmask=256*unmask/(6*(half.to_i32()-17))
+        if unmask>metric {metric=unmask;channel=c}
+    }
+    celt_fixed_transient_finish(metric,channel,allow_weak,tone_freq,toneishness)
+}
+
+@overflow(wrap)
+priv fn celt_fixed_transient_finish(metric0:i32,channel:u64,allow_weak:bool,tone_freq:i32,toneishness:i32)->CeltFixedTransient {
+    let metric=metric0
+    let out=CeltFixedTransient {channel}
+    if toneishness>526133504 && tone_freq<213 {metric=0}
+    out.on=metric>200
+    if allow_weak && out.on && metric<600 {out.on=false;out.weak=true}
+    let top=fix_max(0,celt_fix_sqrt(27*metric)-42)
+    out.estimate=celt_fix_sqrt(fix_max(0,(113*fix_min(163,top)<<14)-37312528))
+    out
+}
+
+@overflow(wrap)
 priv fn celt_fixed_transient(x:[i32],len:u64,chans:u64,allow_weak:bool,tone_freq:i32,toneishness:i32,mut t:[i16]) -> CeltFixedTransient {
     let out=CeltFixedTransient {}
     let half=len/2
@@ -218,12 +316,7 @@ priv fn celt_fixed_transient(x:[i32],len:u64,chans:u64,allow_weak:bool,tone_freq
         unmask=256*unmask/(6*(half.to_i32()-17))
         if unmask>metric {metric=unmask;out.channel=c}
     }
-    if toneishness>526133504 && tone_freq<213 {metric=0}
-    out.on=metric>200
-    if allow_weak && out.on && metric<600 {out.on=false;out.weak=true}
-    let top=fix_max(0,celt_fix_sqrt(27*metric)-42)
-    out.estimate=celt_fix_sqrt(fix_max(0,(113*fix_min(163,top)<<14)-37312528))
-    out
+    celt_fixed_transient_finish(metric,out.channel,allow_weak,tone_freq,toneishness)
 }
 
 @overflow(wrap)

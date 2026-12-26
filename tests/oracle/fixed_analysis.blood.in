@@ -46,6 +46,11 @@ pub fn main() -> u8 needs {std.sys.Stdio} fails {std.sys.IoError} {
                         let tone=if trial%4==0 {530000000} else {0}
                         let freq=if trial%8==0 {100} else {400}
                         let tr=celt_fixed_transient(input,len,ch,trial%2!=0,freq,tone,mut tmp)
+                        if ch==2 {
+                            let other=[0i32;1536]
+                            let paired=celt_fixed_transient_pair(input,len,trial%2!=0,freq,tone,mut tmp,mut other)
+                            if tr.on!=paired.on||tr.weak!=paired.weak||tr.estimate!=paired.estimate||tr.channel!=paired.channel {return 3}
+                        }
                         let out=[0i32;25]
                         let t=[0i32;208]
                         let t1=[0i32;208]

@@ -2447,22 +2447,23 @@ priv fn transient_reference(x: [f32],len: u64,stride: u64,chans: u64,allow_weak:
 
 @overflow(wrap)
 priv fn transient_fusion_cases()->bool {
-    let x=[0f32;4096]
-    let a=[0f32;2048]
-    let b=[0f32;2048]
+    let x=[0f32;4400]
+    let a=[0f32;2200]
+    let b=[0f32;2200]
     let seed:u32=0x49be23af
-    for n in [33u64,36,37,60,120,240,480,960,1920] {
+    for n in [33u64,36,37,60,120,240,480,960,1920,2160] {
         for ch in [1u64,2] {
             for k in 0..12u64 {
-                for i in 0..n*ch {
+                let stride=n+k
+                for i in 0..stride*ch {
                     seed=celt_rand(seed)
-                    let amp=if i%n<k*n/12 {1.0} else {0.01}
+                    let amp=if i%stride<k*n/12 {1.0} else {0.01}
                     x[i]=if k==0 {0.0} else {amp*seed.to_i16().to_f32()/1024.0}
                 }
                 let tone=CeltTone {frequency:if k%3==0 {0.01} else {0.5},strength:if k%2==0 {0.99} else {0.5}}
                 for weak in [false,true] {
-                    let p=transient_reference(x,n,n,ch,weak,tone,mut a)
-                    let q=enc_transient_mode(x,n,n,ch,weak,tone,mut b)
+                    let p=transient_reference(x,n,stride,ch,weak,tone,mut a)
+                    let q=enc_transient_mode(x,n,stride,ch,weak,tone,mut b)
                     if p.on!=q.on || p.weak!=q.weak || p.estimate.to_bits()!=q.estimate.to_bits() || p.channel!=q.channel {return false}
                 }
             }
@@ -2609,4 +2610,28 @@ test "deferred dred and decoder packet duration helpers" {
     assert fd.packet_samples([3u8]).is_none()
     assert DredLatentPacket.parse([],100,48000).is_none()
     assert DredLatentPacket.parse([],100,0).is_none()
+}
+
+test "fixed stereo transient matches scalar channels" {
+    let seed=0x673fc921u32
+    let x=[0i32;4320]
+    let t=[0i16;2160]
+    let other=[0i32;2160]
+    for n in [36u64,37,120,540,1080,2160] {
+        for variant in 0..16u64 {
+            for i in 0..2*n {
+                seed=celt_rand(seed)
+                x[i]=match variant%4 {
+                    0=>seed.to_i32()>>7,
+                    1=>seed.to_i16().to_i32(),
+                    2=>if i%17==0 {536870911} else if i%19==0 {-536870912} else {0},
+                    _=>seed.to_i32()>>2,
+                }
+            }
+            let weak=variant%2==0
+            let a=celt_fixed_transient(x,n,2,weak,400,0,mut t)
+            let b=celt_fixed_transient_pair(x,n,weak,400,0,mut t,mut other)
+            assert a.on==b.on&&a.weak==b.weak&&a.channel==b.channel&&a.estimate==b.estimate
+        }
+    }
 }
