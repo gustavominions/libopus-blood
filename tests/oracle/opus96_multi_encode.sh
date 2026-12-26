@@ -30,6 +30,6 @@ blood run --release opus.main > "$tmp/packets"
 "$tmp/oracle" < "$tmp/packets"
 sed -e 's/\[8000u64,12000,16000,24000,48000\]/[96000u64]/' \
     -e 's/celt_mode_new(48000,960)/celt_mode_new_qext(96000,1920)/' \
-    -e 's/celt_fixed_mdct_new(mode)/celt_fixed_mdct_new_mode(mode,true)/' "$test_dir/$mask.blood.in" > main.blood
+    -e 's/celt_fixed_mdct_new(celt_mode_view(mode,CELT_STATIC_MODE_TABLES))/celt_fixed_mdct_new_mode(celt_mode_view(mode,CELT_STATIC_MODE_TABLES),true)/' "$test_dir/$mask.blood.in" > main.blood
 blood run --release opus.main > "$tmp/masks"
 "$tmp/mask" < "$tmp/masks"

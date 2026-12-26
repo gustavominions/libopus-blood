@@ -919,3 +919,50 @@ test "bundled short frames use total decode duration" {
         }
     }
 }
+
+test "fixed qext multistream constructors preserve precision" {
+    let ch=16u64
+    let mapping=Vec.filled(ch,0u8)
+    for i in 0..ch {mapping[i]=i.to_u8()}
+    let enc=match OpusFixedMultiEncoder.new_qext(48000,ch,12,4,mapping,.LowDelay,true) {.Some(v)=>v,_=>{assert false;return}}
+    let a=match OpusFixedMultiDecoder.new_qext(48000,ch,12,4,mapping,true) {.Some(v)=>v,_=>{assert false;return}}
+    let b=match OpusFixedMultiDecoder.new_qext(48000,ch,12,4,mapping,true) {.Some(v)=>v,_=>{assert false;return}}
+    let se=match OpusFixedMultiEncoder.new_surround_qext(48000,4,255,.LowDelay,false) {.Some(v)=>v,_=>{assert false;return}}
+    let sd=match OpusFixedMultiDecoder.new_surround_qext(48000,4,255,false) {.Some(v)=>v,_=>{assert false;return}}
+    assert se.encoders[0].mdct.qext&&!se.res24&&sd.decoders[0].mdct.qext&&!sd.decoders[0].state.res24
+    assert enc.res24&&enc.qext()
+    for i in 0..12u64 {
+        assert enc.encoders[i].mdct.qext&&enc.encoders[i].state.res24
+        assert a.decoders[i].mdct.qext&&b.decoders[i].mdct.qext&&a.decoders[i].state.res24
+    }
+    let pcm=Vec.filled(ch*960,0i32)
+    let x=Vec.filled(ch*960,0i32)
+    let y=Vec.filled(ch*960,0i32)
+    let seed=0x2baf1e39u32
+    provide {std.tasks.PoolTasks} {
+        for active in [false,true,false] {
+            assert enc.set_qext(active)
+            assert enc.qext()==active
+            assert enc.configure_checked(OpusConfig {bitrate:(ch*128000).to_i32(),vbr:active,complexity:5})
+            for i in 0..pcm.len() {seed=celt_rand(seed);pcm[i]=seed.to_i32()>>10}
+            let p=match enc.encode24_parallel(pcm) {.Some(v)=>v,_=>{assert false;return}}
+            if active {
+                let at=0u64
+                let count=0u64
+                for stream in 0..12u64 {
+                    let packet=match opus_parse_framed_packet(p[at..],stream+1<12) {.Some(v)=>v,_=>{assert false;return}}
+                    let padding=p[at+packet.consumed-packet.padding..at+packet.consumed]
+                    if opus.packet.ExtensionIterator.new(packet.padding,packet.count) is .Some(it) {
+                        while it.find(padding,124) is .Some(ext) {if ext.len>0 {count+=1}}
+                    }
+                    at+=packet.consumed
+                }
+                assert at==p.len()&&count>0
+            }
+            assert a.decode24(p,mut x)==.Some(960)&&b.decode24_parallel(p,mut y)==.Some(960)
+            assert a.final_range()==b.final_range()&&a.final_range()==enc.final_range()
+            for i in 0..x.len() {assert x[i]==y[i]}
+            for i in 0..12u64 {assert enc.encoders[i].mdct.qext&&a.decoders[i].mdct.qext}
+        }
+    }
+}

@@ -17,8 +17,13 @@ int main(int argc,char **argv)
     int streams,coupled,err,size,sz=ch*960,cap=ch*1276;
     OpusProjectionEncoder *e=opus_projection_ambisonics_encoder_create(48000,ch,3,&streams,&coupled,OPUS_APPLICATION_RESTRICTED_LOWDELAY,&err);
     if(!e||err)return 2;
+    int bitrate=ch*32000;
+#ifdef ORACLE_QEXT_ACTIVE
+    bitrate=ch*128000;
+    if(opus_projection_encoder_ctl(e,OPUS_SET_QEXT(1)))return 2;
+#endif
     if(opus_projection_encoder_ctl(e,OPUS_SET_COMPLEXITY(6))||
-       opus_projection_encoder_ctl(e,OPUS_SET_BITRATE(ch*32000))||
+       opus_projection_encoder_ctl(e,OPUS_SET_BITRATE(bitrate))||
        opus_projection_encoder_ctl(e,OPUS_SET_VBR(0))||
        opus_projection_encoder_ctl(e,OPUS_PROJECTION_GET_DEMIXING_MATRIX_SIZE(&size)))return 2;
     unsigned char *matrix=malloc(size),*packet=malloc(cap),*out=malloc(cap);

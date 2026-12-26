@@ -23,8 +23,13 @@ int main(int argc,char **argv)
     streams=ch-coupled;
     OpusMSEncoder *e=opus_multistream_encoder_create(48000,ch,streams,coupled,mapping,OPUS_APPLICATION_RESTRICTED_LOWDELAY,&err);
     if(!e||err)return 2;
+    int bitrate=ch*32000;
+#ifdef ORACLE_QEXT_ACTIVE
+    bitrate=ch*128000;
+    if(opus_multistream_encoder_ctl(e,OPUS_SET_QEXT(1)))return 2;
+#endif
     if(opus_multistream_encoder_ctl(e,OPUS_SET_COMPLEXITY(6))||
-       opus_multistream_encoder_ctl(e,OPUS_SET_BITRATE(ch*32000))||
+       opus_multistream_encoder_ctl(e,OPUS_SET_BITRATE(bitrate))||
        opus_multistream_encoder_ctl(e,OPUS_SET_VBR(0)))return 2;
     unsigned char *packet=malloc(cap),*out=malloc(cap);
     if(!packet||!out)return 2;

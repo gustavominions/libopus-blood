@@ -28,6 +28,15 @@ if [ "${QEXT96:-0}" = 1 ]; then
     defs="$defs ENABLE_QEXT"
     if [ "$bench" = codec ]; then fixture=qext96; fi
 fi
+if [ "${QEXT48:-0}" = 1 ]; then
+    test "$bench" = multistream || test "$bench" = projection
+    test "${FIXED:-0}" = 1
+    test "${QEXT96:-0}" = 0
+    defs="$defs ENABLE_QEXT"
+fi
+if [ "${QEXT_ACTIVE:-0}" = 1 ]; then
+    test "${QEXT48:-0}" = 1
+fi
 case "$native" in
     scalar) ;;
     tuned|avx2)
@@ -65,6 +74,7 @@ if [ "${MIXED:-0}" = 1 ]; then
     test "$bench" = multistream
     flags="$flags -DORACLE_MIXED"
 fi
+if [ "${QEXT_ACTIVE:-0}" = 1 ]; then flags="$flags -DORACLE_QEXT_ACTIVE"; fi
 cc $flags -I"$tmp/opus/include" -I"$tmp/opus/src" -I"$tmp/opus/celt" -I"$tmp/opus/silk" "$source" "$tmp/opus/libopus.a" -lm -o "$tmp/native"
 cp "$root/package.blood" "$tmp/blood/"
 cp -R "$root/src" "$tmp/blood/"
@@ -77,6 +87,15 @@ if [ "${FIXED:-0}" = 1 ]; then
         multistream) sed -i 's/OpusMultiEncoder.new(/OpusFixedMultiEncoder.new_res24(/;s/OpusMultiDecoder.new_rate(/OpusFixedMultiDecoder.new_res24(/' "$tmp/blood/main.blood" ;;
         projection) sed -i 's/OpusProjectionEncoder.new_extended/OpusFixedProjectionEncoder.new_extended_res24/;s/OpusProjectionDecoder.new_extended/OpusFixedProjectionDecoder.new_extended_res24/' "$tmp/blood/main.blood" ;;
     esac
+fi
+if [ "${QEXT48:-0}" = 1 ]; then
+    case "$bench" in
+        multistream) sed -i 's/OpusFixedMultiEncoder.new_res24(48000,channels,channels-coupled,coupled,mapping,.LowDelay)/OpusFixedMultiEncoder.new_qext(48000,channels,channels-coupled,coupled,mapping,.LowDelay,true)/;s/OpusFixedMultiDecoder.new_res24(48000,channels,channels-coupled,coupled,mapping)/OpusFixedMultiDecoder.new_qext(48000,channels,channels-coupled,coupled,mapping,true)/' "$tmp/blood/main.blood" ;;
+        projection) sed -i 's/OpusFixedProjectionEncoder.new_extended_res24(48000,channels,.LowDelay)/OpusFixedProjectionEncoder.new_extended_qext(48000,channels,.LowDelay,true)/;s/OpusFixedProjectionDecoder.new_extended_res24(48000,channels)/OpusFixedProjectionDecoder.new_extended_qext(48000,channels,true)/' "$tmp/blood/main.blood" ;;
+    esac
+    if [ "${QEXT_ACTIVE:-0}" = 1 ]; then sed -i 's/channels\*32000/channels*128000/' "$tmp/blood/main.blood"
+    else sed -i '/let dec=match/a\    if !enc.set_qext(false) {return 2}' "$tmp/blood/main.blood"
+    fi
 fi
 if [ "${BLOOD_PARALLEL:-0}" = 1 ]; then
     test "$bench" = projection || test "$bench" = multistream || test "$bench" = bundled
@@ -123,7 +142,7 @@ repeats = int(os.environ.get("REPEATS", "5"))
 if repeats < 3:
     raise SystemExit("use at least three repeats")
 
-print(f"native build: {native_mode}, fixed: {os.environ.get('FIXED', '0')}, blood parallel: {os.environ.get('BLOOD_PARALLEL', '0')}, vbr: {os.environ.get('VBR', '0')}, qext96: {os.environ.get('QEXT96', '0')}, blood pgo: {os.environ.get('BLOOD_PGO', '0')}, blood cpu: {os.environ.get('BLOOD_CPU', 'default')}, recovery: {os.environ.get('RECOVERY', '0')}, mixed: {os.environ.get('MIXED', '0')}", flush=True)
+print(f"native build: {native_mode}, fixed: {os.environ.get('FIXED', '0')}, blood parallel: {os.environ.get('BLOOD_PARALLEL', '0')}, vbr: {os.environ.get('VBR', '0')}, qext96: {os.environ.get('QEXT96', '0')}, qext48: {os.environ.get('QEXT48', '0')}, qext active: {os.environ.get('QEXT_ACTIVE', '0')}, blood pgo: {os.environ.get('BLOOD_PGO', '0')}, blood cpu: {os.environ.get('BLOOD_CPU', 'default')}, recovery: {os.environ.get('RECOVERY', '0')}, mixed: {os.environ.get('MIXED', '0')}", flush=True)
 print("mode action format frames native_ms blood_ms blood/native checksum native_cpu_ms blood_cpu_ms cpu_ratio", flush=True)
 if bench == "codec" and os.environ.get("QEXT96") == "1":
     cases = [("celt96", a, d + "/" + s) for a in ("encode", "decode") for d, s in (("2.5", "noise"), ("10", "impulse"), ("20", "noise"), ("20", "ramp"))]

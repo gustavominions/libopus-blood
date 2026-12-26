@@ -24,7 +24,7 @@ mkdir -p "$tmp/blood"
 cp "$root/package.blood" "$tmp/blood/"
 cp -R "$root/src" "$tmp/blood/"
 if [ "${QEXT:-0}" = 1 ]; then
-    sed 's/celt_fixed_mdct_new(mode)/celt_fixed_mdct_new_mode(mode,true)/' "$test_dir/fixed_mdct.blood.in" > "$tmp/blood/main.blood"
+    sed 's/celt_fixed_mdct_new(celt_mode_view(mode,CELT_STATIC_MODE_TABLES))/celt_fixed_mdct_new_mode(celt_mode_view(mode,CELT_STATIC_MODE_TABLES),true)/' "$test_dir/fixed_mdct.blood.in" > "$tmp/blood/main.blood"
 else
     cp "$test_dir/fixed_mdct.blood.in" "$tmp/blood/main.blood"
 fi

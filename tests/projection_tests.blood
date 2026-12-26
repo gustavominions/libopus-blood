@@ -731,3 +731,28 @@ test "medium projection parallel encoders keep packet bytes" {
         }
     }
 }
+
+test "fixed qext projection constructors preserve precision" {
+    let enc=match OpusFixedProjectionEncoder.new_extended_qext(48000,16,.LowDelay,true) {.Some(v)=>v,_=>{assert false;return}}
+    let matrix=enc.demixing_matrix()
+    let a=match OpusFixedProjectionDecoder.new_qext(48000,16,8,8,matrix,true) {.Some(v)=>v,_=>{assert false;return}}
+    let b=match OpusFixedProjectionDecoder.new_extended_qext(48000,16,true) {.Some(v)=>v,_=>{assert false;return}}
+    let small=match OpusFixedProjectionEncoder.new_qext(48000,4,.LowDelay,false) {.Some(v)=>v,_=>{assert false;return}}
+    assert small.multistream.encoders[0].mdct.qext&&!small.multistream.res24
+    let pcm=Vec.filled(16*960,0i32)
+    let x=Vec.filled(16*960,0i32)
+    let y=Vec.filled(16*960,0i32)
+    let seed=0xf5182b37u32
+    provide {std.tasks.PoolTasks} {
+        for active in [false,true,false] {
+            assert enc.set_qext(active)
+            assert enc.configure_checked(OpusConfig {bitrate:16*128000,vbr:active,complexity:5})
+            for i in 0..pcm.len() {seed=celt_rand(seed);pcm[i]=seed.to_i32()>>10}
+            let packet=match enc.encode24_parallel(pcm) {.Some(v)=>v,_=>{assert false;return}}
+            assert a.decode24(packet,mut x)==.Some(960)&&b.decode24_parallel(packet,mut y)==.Some(960)
+            assert a.final_range()==b.final_range()&&a.final_range()==enc.final_range()
+            for i in 0..x.len() {assert x[i]==y[i]}
+            for i in 0..8u64 {assert enc.multistream.encoders[i].mdct.qext&&a.decoder.decoders[i].mdct.qext}
+        }
+    }
+}

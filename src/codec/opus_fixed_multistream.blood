@@ -25,11 +25,24 @@ pub fn OpusFixedMultiDecoder.new(channels: u64, streams: u64, coupled: u64, mapp
 }
 
 pub fn OpusFixedMultiDecoder.new_rate(rate: u64, channels: u64, streams: u64, coupled: u64, mapping: [u8]) -> Option<OpusFixedMultiDecoder> {
+    opus_fixed_multi_decoder_new(rate,channels,streams,coupled,mapping,false,false)
+}
+
+pub fn OpusFixedMultiDecoder.new_qext(rate:u64,channels:u64,streams:u64,coupled:u64,mapping:[u8],res24:bool)->Option<OpusFixedMultiDecoder> {
+    opus_fixed_multi_decoder_new(rate,channels,streams,coupled,mapping,res24,true)
+}
+
+pub fn OpusFixedMultiDecoder.new_surround_qext(rate:u64,channels:u64,family:u64,res24:bool)->Option<OpusFixedMultiDecoder> {
+    let layout=opus_multistream_layout(channels,family)?
+    OpusFixedMultiDecoder.new_qext(rate,channels,layout.streams,layout.coupled,layout.mapping,res24)
+}
+
+priv fn opus_fixed_multi_decoder_new(rate:u64,channels:u64,streams:u64,coupled:u64,mapping:[u8],res24:bool,qext:bool)->Option<OpusFixedMultiDecoder> {
     if channels == 0 || channels > 255 || streams == 0 || streams > 255 || coupled > streams { return .None }
     if mapping.len() != channels || streams + coupled > 255 { return .None }
     let decoders = Vec.with_capacity<OpusFixedDecoder>(streams)
     for i in 0..streams {
-        let d=if i==0||i==coupled {OpusFixedDecoder.new_rate(rate,if i<coupled {2} else {1})?} else {decoders[if i<coupled {0} else {coupled}].clone()}
+        let d=if i==0||i==coupled {opus_fixed_decoder_new(rate,if i<coupled {2} else {1},res24,qext)?} else {decoders[if i<coupled {0} else {coupled}].clone()}
         decoders.push(move d)
     }
     for channel in mapping {
@@ -369,8 +382,16 @@ pub struct OpusFixedMultiEncoder {
 }
 
 pub fn OpusFixedMultiEncoder.new_surround(rate: u64, channels: u64, family: u64, application: OpusApplication) -> Option<OpusFixedMultiEncoder> {
+    opus_fixed_multi_surround_new(rate,channels,family,application,false,false)
+}
+
+pub fn OpusFixedMultiEncoder.new_surround_qext(rate:u64,channels:u64,family:u64,application:OpusApplication,res24:bool)->Option<OpusFixedMultiEncoder> {
+    opus_fixed_multi_surround_new(rate,channels,family,application,res24,true)
+}
+
+priv fn opus_fixed_multi_surround_new(rate:u64,channels:u64,family:u64,application:OpusApplication,res24:bool,qext:bool)->Option<OpusFixedMultiEncoder> {
     let layout = opus_multistream_layout(channels, family)?
-    let e = OpusFixedMultiEncoder.new(rate, channels, layout.streams, layout.coupled, layout.mapping, application)?
+    let e=opus_fixed_multi_encoder_new(rate,channels,layout.streams,layout.coupled,layout.mapping,application,res24,qext)?
     e.family = family
     if family == 1 && channels >= 6 { e.lfe = (e.streams - 1).to_i32() }
     .Some(e)
@@ -380,6 +401,14 @@ pub fn OpusFixedMultiEncoder.streams(e: OpusFixedMultiEncoder) -> u64 { e.stream
 pub fn OpusFixedMultiEncoder.coupled_streams(e: OpusFixedMultiEncoder) -> u64 { e.coupled }
 
 pub fn OpusFixedMultiEncoder.new(rate: u64, channels: u64, streams: u64, coupled: u64, mapping: [u8], application: OpusApplication) -> Option<OpusFixedMultiEncoder> {
+    opus_fixed_multi_encoder_new(rate,channels,streams,coupled,mapping,application,false,false)
+}
+
+pub fn OpusFixedMultiEncoder.new_qext(rate:u64,channels:u64,streams:u64,coupled:u64,mapping:[u8],application:OpusApplication,res24:bool)->Option<OpusFixedMultiEncoder> {
+    opus_fixed_multi_encoder_new(rate,channels,streams,coupled,mapping,application,res24,true)
+}
+
+priv fn opus_fixed_multi_encoder_new(rate:u64,channels:u64,streams:u64,coupled:u64,mapping:[u8],application:OpusApplication,res24:bool,qext:bool)->Option<OpusFixedMultiEncoder> {
     if channels == 0 || channels > 255 || streams == 0 || streams > 255 || coupled > streams { return .None }
     if mapping.len() != channels || streams + coupled > 255 { return .None }
     let sources = Vec.filled(streams + coupled, channels)
@@ -394,24 +423,18 @@ pub fn OpusFixedMultiEncoder.new(rate: u64, channels: u64, streams: u64, coupled
     }
     let encoders = Vec.with_capacity<OpusFixedEncoder>(streams)
     for i in 0..streams {
-        let e=if i==0||i==coupled {OpusFixedEncoder.new(rate,if i<coupled {2} else {1},application)?} else {encoders[if i<coupled {0} else {coupled}].clone()}
+        let e=if i==0||i==coupled {opus_fixed_encoder_new(rate,if i<coupled {2} else {1},application,res24,qext)?} else {encoders[if i<coupled {0} else {coupled}].clone()}
         encoders.push(move e)
     }
-    .Some(OpusFixedMultiEncoder { rate, channels, streams, coupled, sources, encoders, application })
+    .Some(OpusFixedMultiEncoder { rate, channels, streams, coupled, sources, encoders, application, res24 })
 }
 
 pub fn OpusFixedMultiEncoder.new_res24(rate:u64,channels:u64,streams:u64,coupled:u64,mapping:[u8],application:OpusApplication) -> Option<OpusFixedMultiEncoder> {
-    let e=OpusFixedMultiEncoder.new(rate,channels,streams,coupled,mapping,application)?
-    e.res24=true
-    for i in 0..streams {e.encoders[i].state.res24=true}
-    .Some(e)
+    opus_fixed_multi_encoder_new(rate,channels,streams,coupled,mapping,application,true,false)
 }
 
 pub fn OpusFixedMultiEncoder.new_surround_res24(rate:u64,channels:u64,family:u64,application:OpusApplication) -> Option<OpusFixedMultiEncoder> {
-    let e=OpusFixedMultiEncoder.new_surround(rate,channels,family,application)?
-    e.res24=true
-    for i in 0..e.streams {e.encoders[i].state.res24=true}
-    .Some(e)
+    opus_fixed_multi_surround_new(rate,channels,family,application,true,false)
 }
 
 pub fn OpusFixedMultiEncoder.sample_rate(e: OpusFixedMultiEncoder) -> u64 { e.rate }

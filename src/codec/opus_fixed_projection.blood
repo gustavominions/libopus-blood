@@ -11,6 +11,14 @@ pub fn OpusFixedProjectionDecoder.new(channels: u64) -> Option<OpusFixedProjecti
 }
 
 pub fn OpusFixedProjectionDecoder.new_extended(rate: u64, channels: u64) -> Option<OpusFixedProjectionDecoder> {
+    opus_fixed_projection_decoder_extended_new(rate,channels,false,false)
+}
+
+pub fn OpusFixedProjectionDecoder.new_extended_qext(rate:u64,channels:u64,res24:bool)->Option<OpusFixedProjectionDecoder> {
+    opus_fixed_projection_decoder_extended_new(rate,channels,res24,true)
+}
+
+priv fn opus_fixed_projection_decoder_extended_new(rate:u64,channels:u64,res24:bool,qext:bool)->Option<OpusFixedProjectionDecoder> {
     let source = projection_matrix(channels)?
     let dim = projection_dimension(channels)
     let data = Vec.with_capacity<i16>(channels*channels)
@@ -18,16 +26,24 @@ pub fn OpusFixedProjectionDecoder.new_extended(rate: u64, channels: u64) -> Opti
         for row in 0..channels { data.push(source[row*dim+col]) }
     }
     let matrix = OpusMappingMatrix.new(channels, channels, data)?
-    OpusFixedProjectionDecoder.new_rate(rate, channels, (channels+1)/2, channels/2, matrix.bytes())
+    opus_fixed_projection_decoder_new(rate,channels,(channels+1)/2,channels/2,matrix.bytes(),res24,qext)
 }
 
 pub fn OpusFixedProjectionDecoder.new_rate(rate: u64, channels: u64, streams: u64, coupled: u64, demixing: [u8]) -> Option<OpusFixedProjectionDecoder> {
+    opus_fixed_projection_decoder_new(rate,channels,streams,coupled,demixing,false,false)
+}
+
+pub fn OpusFixedProjectionDecoder.new_qext(rate:u64,channels:u64,streams:u64,coupled:u64,demixing:[u8],res24:bool)->Option<OpusFixedProjectionDecoder> {
+    opus_fixed_projection_decoder_new(rate,channels,streams,coupled,demixing,res24,true)
+}
+
+priv fn opus_fixed_projection_decoder_new(rate:u64,channels:u64,streams:u64,coupled:u64,demixing:[u8],res24:bool,qext:bool)->Option<OpusFixedProjectionDecoder> {
     if channels == 0 || channels > 255 || streams == 0 || streams > 255 || coupled > streams { return .None }
     if streams + coupled > 255 || channels > streams + coupled { return .None }
     let matrix = OpusMappingMatrix.from_bytes(channels, streams + coupled, demixing)?
     let mapping = Vec.with_capacity<u8>(channels)
     for i in 0..channels { mapping.push(i.to_u8()) }
-    let decoder = OpusFixedMultiDecoder.new_rate(rate, channels, streams, coupled, mapping)?
+    let decoder=opus_fixed_multi_decoder_new(rate,channels,streams,coupled,mapping,res24,qext)?
     .Some(OpusFixedProjectionDecoder { matrix, decoder })
 }
 
@@ -143,10 +159,23 @@ pub fn OpusFixedProjectionEncoder.new(rate: u64, channels: u64, application: Opu
 }
 
 pub fn OpusFixedProjectionEncoder.new_extended(rate: u64, channels: u64, application: OpusApplication) -> Option<OpusFixedProjectionEncoder> {
+    opus_fixed_projection_encoder_new(rate,channels,application,false,false)
+}
+
+pub fn OpusFixedProjectionEncoder.new_qext(rate:u64,channels:u64,application:OpusApplication,res24:bool)->Option<OpusFixedProjectionEncoder> {
+    if projection_dimension(channels)>38 {return .None}
+    OpusFixedProjectionEncoder.new_extended_qext(rate,channels,application,res24)
+}
+
+pub fn OpusFixedProjectionEncoder.new_extended_qext(rate:u64,channels:u64,application:OpusApplication,res24:bool)->Option<OpusFixedProjectionEncoder> {
+    opus_fixed_projection_encoder_new(rate,channels,application,res24,true)
+}
+
+priv fn opus_fixed_projection_encoder_new(rate:u64,channels:u64,application:OpusApplication,res24:bool,qext:bool)->Option<OpusFixedProjectionEncoder> {
     let matrix = projection_matrix(channels)?
     let mapping = Vec.new<u8>()
     for i in 0..channels { mapping.push(i.to_u8()) }
-    let multi = OpusFixedMultiEncoder.new(rate, channels, (channels + 1) / 2, channels / 2, mapping, application)?
+    let multi=opus_fixed_multi_encoder_new(rate,channels,(channels+1)/2,channels/2,mapping,application,res24,qext)?
     .Some(OpusFixedProjectionEncoder { channels, dimension: projection_dimension(channels), matrix, multistream: multi })
 }
 
@@ -190,10 +219,7 @@ pub fn OpusFixedProjectionEncoder.new_res24(rate:u64,channels:u64,application:Op
 }
 
 pub fn OpusFixedProjectionEncoder.new_extended_res24(rate:u64,channels:u64,application:OpusApplication) -> Option<OpusFixedProjectionEncoder> {
-    let e=OpusFixedProjectionEncoder.new_extended(rate,channels,application)?
-    e.multistream.res24=true
-    for i in 0..e.multistream.streams {e.multistream.encoders[i].state.res24=true}
-    .Some(e)
+    opus_fixed_projection_encoder_new(rate,channels,application,true,false)
 }
 
 pub fn OpusFixedProjectionEncoder.encode24(mut e:OpusFixedProjectionEncoder,pcm:[i32]) -> Option<Vec<u8>> {

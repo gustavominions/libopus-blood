@@ -187,9 +187,7 @@ pub fn OpusFixedDecoder.conceal_float(mut d:OpusFixedDecoder,mut k:OpusFixedScra
 }
 
 pub fn OpusFixedMultiDecoder.new_res24(rate:u64,channels:u64,streams:u64,coupled:u64,mapping:[u8]) -> Option<OpusFixedMultiDecoder> {
-    let d=OpusFixedMultiDecoder.new_rate(rate,channels,streams,coupled,mapping)?
-    for i in 0..d.streams {d.decoders[i].state.res24=true}
-    .Some(d)
+    opus_fixed_multi_decoder_new(rate,channels,streams,coupled,mapping,true,false)
 }
 
 pub fn OpusFixedMultiDecoder.new_surround_res24(rate:u64,channels:u64,family:u64) -> Option<OpusFixedMultiDecoder> {
@@ -312,15 +310,11 @@ pub fn OpusFixedMultiDecoder.conceal_float(mut d:OpusFixedMultiDecoder,samples:u
 }
 
 pub fn OpusFixedProjectionDecoder.new_res24(rate:u64,channels:u64,streams:u64,coupled:u64,demixing:[u8]) -> Option<OpusFixedProjectionDecoder> {
-    let d=OpusFixedProjectionDecoder.new_rate(rate,channels,streams,coupled,demixing)?
-    for i in 0..d.decoder.streams {d.decoder.decoders[i].state.res24=true}
-    .Some(d)
+    opus_fixed_projection_decoder_new(rate,channels,streams,coupled,demixing,true,false)
 }
 
 pub fn OpusFixedProjectionDecoder.new_extended_res24(rate:u64,channels:u64) -> Option<OpusFixedProjectionDecoder> {
-    let d=OpusFixedProjectionDecoder.new_extended(rate,channels)?
-    for i in 0..d.decoder.streams {d.decoder.decoders[i].state.res24=true}
-    .Some(d)
+    opus_fixed_projection_decoder_extended_new(rate,channels,true,false)
 }
 
 @overflow(wrap)
