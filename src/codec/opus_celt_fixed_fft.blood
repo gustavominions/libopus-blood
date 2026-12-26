@@ -203,6 +203,38 @@ priv fn celt_ff_store4(mut x:[CeltFixedComplex],at:u64,v:CeltFixedComplex4) {
 
 @inline(always)
 @overflow(wrap)
+priv fn celt_ff_radix4_first(mut x:[CeltFixedComplex],at:u64) {
+    let a=celt_ff_load4(x,at,4)
+    let b=celt_ff_load4(x,at+1,4)
+    let c=celt_ff_load4(x,at+2,4)
+    let d=celt_ff_load4(x,at+3,4)
+    let s0r=a.r-c.r
+    let s0i=a.i-c.i
+    let s1r=a.r+c.r
+    let s1i=a.i+c.i
+    let s2r=b.r+d.r
+    let s2i=b.i+d.i
+    let s3r=b.r-d.r
+    let s3i=b.i-d.i
+    let ar=std.simd.i32x4.to_array(s1r+s2r)
+    let ai=std.simd.i32x4.to_array(s1i+s2i)
+    let br=std.simd.i32x4.to_array(s0r+s3i)
+    let bi=std.simd.i32x4.to_array(s0i-s3r)
+    let cr=std.simd.i32x4.to_array(s1r-s2r)
+    let ci=std.simd.i32x4.to_array(s1i-s2i)
+    let dr=std.simd.i32x4.to_array(s0r-s3i)
+    let di=std.simd.i32x4.to_array(s0i+s3r)
+    for j in 0..4u64 {
+        let k=at+4*j
+        x[k]=CeltFixedComplex {r:ar[j],i:ai[j]}
+        x[k+1]=CeltFixedComplex {r:br[j],i:bi[j]}
+        x[k+2]=CeltFixedComplex {r:cr[j],i:ci[j]}
+        x[k+3]=CeltFixedComplex {r:dr[j],i:di[j]}
+    }
+}
+
+@inline(always)
+@overflow(wrap)
 priv fn celt_ff_mul4(a:CeltFixedComplex4,b:CeltFixedComplex4)->CeltFixedComplex4 {
     CeltFixedComplex4 {r:celt_ff_mulq15x4(b.r,a.r)-celt_ff_mulq15x4(b.i,a.i),
         i:celt_ff_mulq15x4(b.i,a.r)+celt_ff_mulq15x4(b.r,a.i)}
@@ -364,7 +396,9 @@ priv fn celt_fixed_fft_impl(f: CeltFixedFft,twiddle:[CeltFixedComplex],mut x: [C
             },
             4=>{
                 if m==1 {
-                    for at in 0..f.n/group {celt_ff_radix4(mut x,at*group,1,0,f,twiddle,step)}
+                    let at=0u64
+                    while at+16<=f.n {celt_ff_radix4_first(mut x,at);at+=16}
+                    while at<f.n {celt_ff_radix4(mut x,at,1,0,f,twiddle,step);at+=4}
                 } else if !f.qext&&m>=4 {
                     for at in 0..f.n/group {
                         let j=0u64
