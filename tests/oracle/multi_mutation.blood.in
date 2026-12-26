@@ -1,0 +1,115 @@
+namespace opus
+
+@overflow(wrap)
+priv fn run()->u8 needs {std.sys.Stdio,std.tasks.Tasks} fails {std.sys.IoError} {
+    let seed=0x138f5e27u32
+    let id=0u64
+    let index=0u64
+    let extensions=0u64
+    for rate in [48000u64,96000] {
+        for ch in [4u64,8,16,36] {
+            let coupled=if ch==8 {4u64} else {ch/4}
+            let streams=ch-coupled
+            let mapping=Vec.filled(ch,0u8)
+            for i in 0..ch {mapping[i]=i.to_u8()}
+            for units in [1u64,4,8,16,48] {
+                id+=1
+                let e=match OpusMultiEncoder.new(rate,ch,streams,coupled,mapping,.LowDelay) {.Some(v)=>v,_=>return 1}
+                let qext=rate==96000||units%2==0
+                e.set_qext(qext)
+                let bitrate=if qext {128000i32} else {32000i32}
+                if !e.configure_checked(OpusConfig {bitrate:bitrate*ch.to_i32(),complexity:5,vbr:id%2==0,bandwidth:.Full}) {return 2}
+                let a=match OpusMultiDecoder.new_rate(rate,ch,streams,coupled,mapping) {.Some(v)=>v,_=>return 3}
+                let b=match OpusMultiDecoder.new_rate(rate,ch,streams,coupled,mapping) {.Some(v)=>v,_=>return 3}
+                let max=rate*120/1000
+                let n=rate*units/400
+                let pcm=Vec.filled(n*ch,0f32)
+                let x=Vec.filled(max*ch,0f32)
+                let y=Vec.filled(max*ch,0f32)
+                for _ in 0..2u64 {
+                    for i in 0..pcm.len() {seed=celt_rand(seed);pcm[i]=((seed>>16).to_i32()-32768).to_f32()/65536.0}
+                    let output=match e.encode_float(pcm) {.Some(v)=>v,_=>return 4}
+                    let size=output.len()
+                    let offsets=[0u64;256]
+                    let at=0u64
+                    let ext_at=0u64
+                    for stream in 0..streams {
+                        offsets[stream]=at
+                        let p=match opus_parse_framed_packet(output[at..],stream+1<streams) {.Some(v)=>v,_=>return 5}
+                        if p.padding>0 {
+                            ext_at=at+p.consumed-p.padding
+                            extensions+=1
+                        }
+                        at+=p.consumed
+                    }
+                    if at!=size||size>262144 {return 6}
+                    for trial in 0..16u64 {
+                        let packet=output.clone()
+                        let len=size
+                        let reset=trial<8
+                        if reset {a.reset();b.reset()}
+                        let fec=trial==8||trial==9
+                        if trial==1 {len=size-1}
+                        if trial==2 {len=std.num.max(1,size/2)}
+                        if trial==3 {packet[0]^=3}
+                        if trial==4 {packet[1]^=0xff}
+                        if trial==5 {packet[offsets[streams/2]]^=3}
+                        if trial==6 {packet[offsets[streams-1]]^=0x80}
+                        if trial==7 {packet[size-1]^=0xff}
+                        if trial==9 {len=0}
+                        if trial==10 {packet[offsets[streams/2]+1]^=0xff}
+                        if trial==11 {
+                            for _ in 0..3u64 {
+                                seed=celt_rand(seed)
+                                let pos=seed.to_u64()%size
+                                seed=celt_rand(seed)
+                                packet[pos]^=(seed>>24).to_u8()
+                            }
+                        }
+                        if trial==12 {len=offsets[streams/2]}
+                        if trial==13 {packet.push(0xa5);len+=1}
+                        if trial==14&&ext_at>0 {packet[ext_at]^=0xff}
+                        if trial==15&&size>2 {packet[2]^=0x7f}
+                        let ignore=trial%4==3
+                        a.set_ignore_extensions(ignore);b.set_ignore_extensions(ignore)
+                        for i in 0..x.len() {x[i]=-12345.0;y[i]=-12345.0}
+                        let got=if fec {a.decode_fec_float(packet[..len],n,mut x)} else {a.decode_float(packet[..len],mut x)}
+                        let par=if fec {b.decode_fec_float_parallel(packet[..len],n,mut y)} else {b.decode_float_parallel(packet[..len],mut y)}
+                        index+=1
+                        if got!=par {
+                            std.sys.Stdio.write_err_bytes(std.bytes.of_str("parallel status $index id $id trial $trial\n"))?
+                            return 7
+                        }
+                        let result=match got {.Some(v)=>v.to_i32(),_=>-1}
+                        let range=if result>0 {a.final_range()} else {0u32}
+                        if result>0 {
+                            if range!=b.final_range() {return 8}
+                            let end=result.to_u64()*ch
+                            if end>x.len() {return 9}
+                            for i in 0..end {
+                                if !x[i].is_finite()||x[i].to_bits()!=y[i].to_bits() {
+                                    std.sys.Stdio.write_err_bytes(std.bytes.of_str("parallel pcm $index id $id trial $trial at $i\n"))?
+                                    return 10
+                                }
+                            }
+                            if end<x.len()&&(x[end]!= -12345.0||y[end]!= -12345.0) {return 11}
+                        }
+                        let hex=std.bytes.Bytes.with_capacity(2*len)
+                        for v in packet[..len] {hex.push_hex(v.to_u64(),2,.Lower)}
+                        let rr=if reset {1u64} else {0u64}
+                        let ii=if ignore {1u64} else {0u64}
+                        let ff=if fec {n} else {0u64}
+                        std.sys.Stdio.write_out(std.bytes.of_str("$index $id $rate $ch $coupled $rr $ii $ff $len $result $range "))?
+                        if len==0 {std.sys.Stdio.write_out(std.bytes.of_str("-"))?}
+                        else {std.sys.Stdio.write_out(std.bytes.of_str(std.text.from_utf8_lossy(hex.view_of())))?}
+                        std.sys.Stdio.write_out(std.bytes.of_str("\n"))?
+                    }
+                }
+            }
+        }
+    }
+    if index!=1280||extensions==0 {return 12}
+    0
+}
+
+pub fn main()->u8 needs {std.sys.Stdio} fails {std.sys.IoError} {provide {std.tasks.PoolTasks} {run()?}}
