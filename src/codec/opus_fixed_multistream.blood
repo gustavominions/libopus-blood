@@ -234,8 +234,11 @@ priv fn opus_fixed_multi_run_parallel(mut d:OpusFixedMultiDecoder,packet:[u8],ca
 @overflow(wrap)
 priv fn opus_fixed_multi_run_parallel_mode(mut d:OpusFixedMultiDecoder,packet:[u8],capacity:u64,fec:u64)->Option<u64> needs {std.tasks.Tasks} {
     let workers=std.tasks.Tasks.width()
-    if workers<=1||d.streams<8 {return opus_fixed_multi_run(mut d,packet,capacity,fec)}
-    if d.streams<32 {
+    if workers<=1||d.streams<3 {return opus_fixed_multi_run(mut d,packet,capacity,fec)}
+    if d.streams<8 {
+        let frame=if fec!=0 {fec*d.downsample/d.scale} else if packet.is_empty() {0u64} else {try {opus.packet.samples_at(packet,48000)?} catch {_=>0u64}}
+        if frame<if d.streams>=5 {if workers>=4 {480u64} else {960u64}} else {1920u64} {return opus_fixed_multi_run(mut d,packet,capacity,fec)}
+    } else if d.streams<32 {
         let frame=if packet.is_empty()||fec!=0 {0u64} else {try {opus.packet.samples_at(packet,48000)?} catch {_=>0u64}}
         let minimum=if fec>=960*d.scale/d.downsample||frame>=960 {8u64} else if fec>=480*d.scale/d.downsample||frame>=480 {16u64} else {32u64}
         if d.streams<minimum {return opus_fixed_multi_run(mut d,packet,capacity,fec)}

@@ -1,0 +1,58 @@
+namespace opus
+@overflow(wrap)
+pub fn main()->u8 needs {std.sys.Stdio,std.sys.Env} fails {std.sys.IoError} {
+    let args=std.os.args()
+    if args.len()!=5 {return 1}
+    let ch=std.num.parse_u64(args[0])??0
+    let rate=std.num.parse_u64(args[1])??0
+    let ms=std.num.parse_u64(args[2])??0
+    let loss=args[3]=="loss"
+    let fmt=args[4]
+    if (ch!=6&&ch!=8)||(rate!=48000&&rate!=96000)||(ms!=10&&ms!=20&&ms!=60&&ms!=120) {return 1}
+    let n=rate*ms/1000
+    let sz=n*ch
+    let dec=match OpusMultiDecoder.new_surround(rate,ch,1) {.Some(v)=>v,_=>return 2}
+    let data=std.sys.Stdio.read_all_bytes(16*(8*22956+4))?
+    let b=data.view_of()
+    let offsets=[0u64;16];let lengths=[0u64;16]
+    let at=0u64
+    for i in 0..16u64 {
+        if at+4>b.len() {return 3}
+        let len=b[at].to_u64()|(b[at+1].to_u64()<<8)|(b[at+2].to_u64()<<16)|(b[at+3].to_u64()<<24)
+        at+=4
+        if len==0||len>b.len()-at {return 3}
+        offsets[i]=at;lengths[i]=len;at+=len
+    }
+    if at!=b.len() {return 3}
+    let pcm=Vec.filled(sz,0i16)
+    let pcm24=Vec.filled(sz,0i32)
+    let fp=Vec.filled(sz,0f32)
+    let h=14695981039346656037u64
+    let rh=h
+    for t in 0..if ms<=20 {2048u64} else {512u64} {
+        let fec=loss&&t%4!=0
+        let off=offsets[t%16]
+        let p=if fec {b[..0]} else {b[off..off+lengths[t%16]]}
+        let got=if fmt=="float" {
+            if fec {dec.decode_fec_float(p,n,mut fp)} else {dec.decode_float(p,mut fp)}
+        } else if fmt=="24" {
+            if fec {dec.decode_fec24(p,n,mut pcm24)} else {dec.decode24(p,mut pcm24)}
+        } else {
+            if fec {dec.decode_fec(p,n,mut pcm)} else {dec.decode(p,mut pcm)}
+        }
+        if got!=.Some(n) {return 4}
+        let range=dec.final_range().to_u64()
+        rh=(rh^n)*1099511628211;rh=(rh^range)*1099511628211
+        h=(h^range)*1099511628211
+        for i in 0..ch {
+            let v=if fmt=="float" {fp[i].to_bits().to_u64()} else if fmt=="24" {pcm24[i].to_u32().to_u64()} else {pcm[i].to_u16().to_u64()}
+            h=(h^v)*1099511628211
+        }
+    }
+    for i in 0..sz {
+        let v=if fmt=="float" {fp[i].to_bits().to_u64()} else if fmt=="24" {pcm24[i].to_u32().to_u64()} else {pcm[i].to_u16().to_u64()}
+        h=(h^v)*1099511628211
+    }
+    std.sys.Stdio.write_out(std.bytes.of_str("$h $rh\n"))?
+    0
+}

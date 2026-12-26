@@ -966,3 +966,67 @@ test "fixed qext multistream constructors preserve precision" {
         }
     }
 }
+
+test "surround parallel decoding and concealment preserve mapped pcm" {
+    provide {std.tasks.PoolTasks} {
+        for rate in [48000u64,96000] {for ch in [6u64,8] {for ms in [10u64,20,60,120] {
+            let n=rate*ms/1000
+            let e=match OpusMultiEncoder.new_surround(rate,ch,1,.LowDelay) {.Some(v)=>v,_=>{assert false;return}}
+            assert e.configure_checked(OpusConfig {bitrate:64000*ch.to_i32(),vbr:true,complexity:5,signal:.Music})
+            e.set_qext(rate==96000)
+            let a=match OpusMultiDecoder.new_surround(rate,ch,1) {.Some(v)=>v,_=>{assert false;return}}
+            let b=match OpusMultiDecoder.new_surround(rate,ch,1) {.Some(v)=>v,_=>{assert false;return}}
+            let pcm=Vec.filled(n*ch,0i16)
+            let x=Vec.filled(n*ch,0f32);let y=Vec.filled(n*ch,0f32)
+            let seed=0x9136ce18u32
+            for t in 0..4u64 {
+                for i in 0..pcm.len() {seed=celt_rand(seed);pcm[i]=(seed>>16).to_u16().to_i16()/2}
+                let p=match e.encode(pcm) {.Some(v)=>v,_=>{assert false;return}}
+                let got=a.decode_float(p,mut x)
+                assert got==.Some(n)&&got==b.decode_float_parallel(p,mut y)&&a.final_range()==b.final_range()
+                for i in 0..x.len() {assert x[i].to_bits()==y[i].to_bits()}
+                let got=a.decode_fec_float([],n,mut x)
+                assert got==.Some(n)&&got==b.decode_fec_float_parallel([],n,mut y)&&a.final_range()==b.final_range()
+                for i in 0..x.len() {assert x[i].to_bits()==y[i].to_bits()}
+                if t==2 {
+                    let got=a.decode_float(p[..p.len()-1],mut x)
+                    assert got==b.decode_float_parallel(p[..p.len()-1],mut y)
+                    if got is .Some(v) {for i in 0..v*ch {assert x[i].to_bits()==y[i].to_bits()}}
+                }
+            }
+            if std.tasks.Tasks.width()>1&&(ch==8&&(ms>=20||std.tasks.Tasks.width()>=4)||ms>=60) {assert !b.parallel.is_empty()}
+        }}}
+    }
+}
+
+test "fixed surround parallel decoding and concealment preserve mapped pcm" {
+    provide {std.tasks.PoolTasks} {
+        for rate in [48000u64,96000] {for ch in [6u64,8] {for ms in [10u64,20,60,120] {for res24 in [false,true] {
+            let n=rate*ms/1000
+            let e=match if res24 {OpusFixedMultiEncoder.new_surround_res24(rate,ch,1,.LowDelay)} else {OpusFixedMultiEncoder.new_surround(rate,ch,1,.LowDelay)} {.Some(v)=>v,_=>{assert false;return}}
+            assert e.configure_checked(OpusConfig {bitrate:64000*ch.to_i32(),vbr:true,complexity:5,signal:.Music})
+            e.set_qext(rate==96000)
+            let a=match OpusFixedMultiDecoder.new_surround_qext(rate,ch,1,res24) {.Some(v)=>v,_=>{assert false;return}}
+            let b=match OpusFixedMultiDecoder.new_surround_qext(rate,ch,1,res24) {.Some(v)=>v,_=>{assert false;return}}
+            let pcm=Vec.filled(n*ch,0i32)
+            let x=Vec.filled(n*ch,0i32);let y=Vec.filled(n*ch,0i32)
+            let seed=0x9136ce18u32
+            for t in 0..4u64 {
+                for i in 0..pcm.len() {seed=celt_rand(seed);pcm[i]=((seed>>8).to_i32()-8388608)/2}
+                let p=match e.encode24(pcm) {.Some(v)=>v,_=>{assert false;return}}
+                let got=a.decode24(p,mut x)
+                assert got==.Some(n)&&got==b.decode24_parallel(p,mut y)&&a.final_range()==b.final_range()
+                for i in 0..x.len() {assert x[i]==y[i]}
+                let got=a.decode_fec24([],n,mut x)
+                assert got==.Some(n)&&got==b.decode_fec24_parallel([],n,mut y)&&a.final_range()==b.final_range()
+                for i in 0..x.len() {assert x[i]==y[i]}
+                if t==2 {
+                    let got=a.decode24(p[..p.len()-1],mut x)
+                    assert got==b.decode24_parallel(p[..p.len()-1],mut y)
+                    if got is .Some(v) {for i in 0..v*ch {assert x[i]==y[i]}}
+                }
+            }
+            if std.tasks.Tasks.width()>1&&(ch==8&&(ms>=20||std.tasks.Tasks.width()>=4)||ms>=60) {assert !b.parallel.is_empty()}
+        }}}}
+    }
+}
