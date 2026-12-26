@@ -18,7 +18,7 @@ static uint64_t floats(uint64_t h,const float *x,int n) {
     return h;
 }
 int main(void) {
-    int err,index,rate,max,found,first,last,n=0,present=0,absent=0;
+    int err,index,rate,max,found,first,last,n=0,present=0,absent=0,invalid=0;
     uint64_t want;
     char hex[2801];
     unsigned char packet[1400];
@@ -32,6 +32,7 @@ int main(void) {
         int end=-1;
         int start=opus_dred_parse(dd,&d,packet,len,max,rate,&end,1);
         int have=d.process_stage==1;
+        int status=start<0?start:have;
         uint64_t h=0;
         if(have) {
             if(start<0||d.nb_latents<0||d.nb_latents>DRED_NUM_REDUNDANCY_FRAMES/2)return 2;
@@ -40,14 +41,14 @@ int main(void) {
             h=floats(h,d.state,DRED_STATE_DIM);
             h=floats(h,d.latents,d.nb_latents*(DRED_LATENT_DIM+1));
             present++;
-        } else {absent++;start=end=0;}
-        if(have!=found||first!=start||last!=end||h!=want) {
-            fprintf(stderr,"dred mutation %d rate=%d len=%d found=%d/%d start=%d/%d end=%d/%d hash=%" PRIu64 "/%" PRIu64 "\n",index,rate,len,have,found,start,first,end,last,h,want);
+        } else {if(status<0)invalid++;else absent++;start=end=0;}
+        if(status!=found||first!=start||last!=end||h!=want) {
+            fprintf(stderr,"dred mutation %d rate=%d len=%d found=%d/%d start=%d/%d end=%d/%d hash=%" PRIu64 "/%" PRIu64 "\n",index,rate,len,status,found,start,first,end,last,h,want);
             return 3;
         }
         n++;
     }
     opus_dred_decoder_destroy(dd);
-    printf("%d DRED framing cases, %d present, %d absent, exact latent state and extent\n",n,present,absent);
-    return n!=3584||!present||!absent;
+    printf("%d DRED framing cases, %d present, %d absent, %d invalid, exact status, latent state and extent\n",n,present,absent,invalid);
+    return n!=3584||!present||!absent||!invalid;
 }

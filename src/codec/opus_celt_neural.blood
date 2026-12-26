@@ -123,6 +123,11 @@ pub fn DredLatentPacket.parse(packet:[u8],max_samples:u64,rate:u64)->Option<Dred
     DredLatentPacket.from_packet(packet,(100*max_samples+rate-1)/rate)
 }
 
+pub fn DredLatentPacket.parse_checked(packet:[u8],max_samples:u64,rate:u64)->Option<DredLatentPacket> fails {OpusError} {
+    if rate==0||rate>96000||max_samples>rate*10 {fail .BadArgument}
+    DredLatentPacket.from_packet_checked(packet,(100*max_samples+rate-1)/rate)?
+}
+
 pub fn DredLatentPacket.start(p:DredLatentPacket,rate:u64)->u64 {
     if rate>96000||p.count>26||p.offset < -8191||p.offset>64 {return 0}
     fix_max(0,(p.count*rate/25).to_i32()-p.offset*rate.to_i32()/400).to_u64()
@@ -158,6 +163,27 @@ pub fn DredNeuralDecoder.parse_into(m:DredNeuralDecoder,packet:[u8],max_samples:
 
 pub fn DredNeuralDecoder.parse(m:DredNeuralDecoder,packet:[u8],max_samples:u64,rate:u64) -> Option<DredFeatures> {
     m.process(DredLatentPacket.parse(packet,max_samples,rate)?)
+}
+
+pub fn DredNeuralDecoder.process_into_checked(m:DredNeuralDecoder,p:DredLatentPacket,mut out:DredFeatures) fails {OpusError} {
+    if !m.process_into(p,mut out) {fail .BadArgument}
+}
+
+pub fn DredNeuralDecoder.parse_into_checked(m:DredNeuralDecoder,packet:[u8],max_samples:u64,rate:u64,mut out:DredFeatures)->bool fails {OpusError} {
+    if DredLatentPacket.parse_checked(packet,max_samples,rate)? is .Some(p) {
+        m.process_into_checked(p,mut out)?
+        return true
+    }
+    false
+}
+
+pub fn DredNeuralDecoder.process_checked(m:DredNeuralDecoder,p:DredLatentPacket)->DredFeatures fails {OpusError} {
+    match m.process(p) {.Some(v)=>v,_=>fail .BadArgument}
+}
+
+pub fn DredNeuralDecoder.parse_checked(m:DredNeuralDecoder,packet:[u8],max_samples:u64,rate:u64)->Option<DredFeatures> fails {OpusError} {
+    if DredLatentPacket.parse_checked(packet,max_samples,rate)? is .Some(p) {return .Some(m.process_checked(p)?)}
+    .None
 }
 
 pub fn DredFeatures.start(f:DredFeatures,rate:u64) -> u64 {
@@ -228,4 +254,27 @@ pub fn OpusDecoder.decode_dred24(mut d:OpusDecoder,mut k:OpusScratch,f:DredFeatu
     if samples>pcm.len()/d.channels||!opus_run_dred(mut d,mut k,f,offset,samples) {return .None}
     opus_write_pcm24(d,k,samples,mut pcm)
     .Some(samples)
+}
+
+priv fn opus_dred_decode_error(d:OpusDecoder,offset:i32,samples:u64,capacity:u64)->OpusError {
+    if d.scale==2 {return .Unimplemented}
+    if offset<0||offset>d.rate.to_i32()*10 {return .BadArgument}
+    try {opus_check_recovery(samples,120/d.downsample,capacity)?} catch {e=>return e}
+    if d.celt.neural.is_empty() {return .InvalidState}
+    .BadArgument
+}
+
+pub fn OpusDecoder.decode_dred_checked(mut d:OpusDecoder,mut k:OpusScratch,f:DredFeatures,offset:i32,samples:u64,mut pcm:[i16])->u64 fails {OpusError} {
+    if d.decode_dred(mut k,f,offset,samples,mut pcm) is .Some(v) {return v}
+    fail opus_dred_decode_error(d,offset,samples,pcm.len()/d.channels)
+}
+
+pub fn OpusDecoder.decode_dred_float_checked(mut d:OpusDecoder,mut k:OpusScratch,f:DredFeatures,offset:i32,samples:u64,mut pcm:[f32])->u64 fails {OpusError} {
+    if d.decode_dred_float(mut k,f,offset,samples,mut pcm) is .Some(v) {return v}
+    fail opus_dred_decode_error(d,offset,samples,pcm.len()/d.channels)
+}
+
+pub fn OpusDecoder.decode_dred24_checked(mut d:OpusDecoder,mut k:OpusScratch,f:DredFeatures,offset:i32,samples:u64,mut pcm:[i32])->u64 fails {OpusError} {
+    if d.decode_dred24(mut k,f,offset,samples,mut pcm) is .Some(v) {return v}
+    fail opus_dred_decode_error(d,offset,samples,pcm.len()/d.channels)
 }

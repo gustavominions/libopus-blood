@@ -50,8 +50,9 @@ pub fn main()->u8 needs {std.sys.Stdio} fails {std.sys.IoError} {
                             }
                         }
                         let max=match trial%4 {0=>rate*104/100,1=>0,2=>rate/100,_=>rate*10}
-                        let got=DredLatentPacket.parse(packet[..n],max,rate)
-                        let found=0u64
+                        let status=0i32
+                        let got=try {DredLatentPacket.parse_checked(packet[..n],max,rate)?} catch {err=>{status=err.code();.None}}
+                        let found=status
                         let first=0u64
                         let last=0u64
                         let hash=0u64

@@ -172,3 +172,17 @@ test "checked custom codec errors and recovery" {
     assert d.conceal_checked(960,mut x)?==960
     assert g.conceal24_checked(960,mut res)?==960
 }
+
+test "checked dred distinguishes absence and errors" {
+    assert DredLatentPacket.parse_checked([0x80u8],48000,48000)? is .None
+    assert try {let _=DredLatentPacket.parse_checked([],48000,48000)?;false} catch {OpusError.InvalidPacket=>true,_=>false}
+    assert try {let _=DredLatentPacket.parse_checked([0x80u8],0,0)?;false} catch {OpusError.BadArgument=>true,_=>false}
+    let d=OpusDecoder.new(1)
+    let k=OpusScratch.new()
+    let f=DredFeatures.new()
+    let out=[123i16;120]
+    assert try {let _=d.decode_dred_checked(mut k,f,0,120,mut out)?;false} catch {OpusError.InvalidState=>true,_=>false}
+    assert try {let _=d.decode_dred_checked(mut k,f,0,240,mut out)?;false} catch {OpusError.BufferTooSmall=>true,_=>false}
+    assert try {let _=d.decode_dred_checked(mut k,f,-1,120,mut out)?;false} catch {OpusError.BadArgument=>true,_=>false}
+    for v in out {assert v==123}
+}

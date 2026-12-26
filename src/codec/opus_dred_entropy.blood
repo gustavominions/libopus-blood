@@ -134,6 +134,23 @@ pub fn DredLatentPacket.from_packet(packet:[u8],max_features:u64) -> Option<Dred
     .None
 }
 
+pub fn DredLatentPacket.from_packet_checked(packet:[u8],max_features:u64)->Option<DredLatentPacket> fails {OpusError} {
+    if max_features>100000 {fail .BadArgument}
+    let p=match opus_parse_packet(packet) {.Some(v)=>v,_=>fail .InvalidPacket}
+    let data=packet[p.consumed-p.padding..p.consumed]
+    let it=match opus.packet.ExtensionIterator.new(data.len(),p.count) {.Some(v)=>v,_=>fail .InvalidPacket}
+    while it.find(data,DRED_EXTENSION_ID) is .Some(ext) {
+        if ext.len>2&&data[ext.offset]==68&&data[ext.offset+1]==DRED_VERSION {
+            return match DredLatentPacket.decode_payload(data[ext.offset+2..ext.offset+ext.len],max_features,(ext.frame*p.frame/120).to_i32()) {
+                .Some(v)=>.Some(v),
+                _=>fail .InvalidPacket,
+            }
+        }
+    }
+    if !it.valid() {fail .InvalidPacket}
+    .None
+}
+
 @overflow(wrap)
 pub fn DredLatentPacket.encode_payload(p:DredLatentPacket,q:DredQuantizer,capacity:u64) -> Option<Vec<u8>> {
     let out=[0u8;1000]
