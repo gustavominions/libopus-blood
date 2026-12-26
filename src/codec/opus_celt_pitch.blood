@@ -11,11 +11,35 @@ priv fn pitch_halve(left: [f32], right: [f32], mut out: [f32]) {
 priv fn pitch_downsample_mode(left:[f32],right:[f32],mut out:[f32],factor:u64) {
     let offset=factor/2
     let n = out.len()
-    out[0] = 0.5 * left[0] + 0.25 * left[offset]
-    for i in 1..n { out[i] = 0.25 * left[factor*i-offset] + 0.25 * left[factor*i+offset] + 0.5 * left[factor*i] }
-    if right.len() > 0 {
-        out[0] += 0.5 * right[0] + 0.25 * right[offset]
-        for i in 1..n { out[i] += 0.25 * right[factor*i-offset] + 0.25 * right[factor*i+offset] + 0.5 * right[factor*i] }
+    out[0]=0.5*left[0]+0.25*left[offset]
+    if right.len()>0 {
+        out[0]+=0.5*right[0]+0.25*right[offset]
+        if factor==2 {
+            let l=left[1]
+            let r=right[1]
+            for i in 1..n {
+                let ln=left[2*i+1]
+                let rn=right[2*i+1]
+                out[i]=(0.25*l+0.25*ln+0.5*left[2*i])+(0.25*r+0.25*rn+0.5*right[2*i])
+                l=ln;r=rn
+            }
+        } else {
+            for i in 1..n {
+                out[i]=(0.25*left[factor*i-offset]+0.25*left[factor*i+offset]+0.5*left[factor*i])
+                    +(0.25*right[factor*i-offset]+0.25*right[factor*i+offset]+0.5*right[factor*i])
+            }
+        }
+    } else {
+        if factor==2 {
+            let l=left[1]
+            for i in 1..n {
+                let ln=left[2*i+1]
+                out[i]=0.25*l+0.25*ln+0.5*left[2*i]
+                l=ln
+            }
+        } else {
+            for i in 1..n {out[i]=0.25*left[factor*i-offset]+0.25*left[factor*i+offset]+0.5*left[factor*i]}
+        }
     }
     let ac = [0.0f32; 5]
     plc_autocorr(out[..n],mut ac)
@@ -100,10 +124,14 @@ priv fn pitch_fine8(x:[f32],y:[f32],half:u64,a:u64,b:u64,mut t:[f32])->u64 {
     let hi=[end,std.num.min(half,second+3)]
     let limit=hi[1]
     for i in 0..half {t[i]=0.0}
+    let base=half
+    let sums=[0.0f32;8]
     for j in 0..2u64 {
         if lo[j]>=hi[j] {continue}
-        let base=std.num.min(lo[j],half-8)
-        let sums=std.simd.f32x8.to_array(plc_xcorr8(x,y,base))
+        if lo[j]<base||hi[j]>base+8 {
+            base=std.num.min(lo[j],half-8)
+            sums=std.simd.f32x8.to_array(plc_xcorr8(x,y,base))
+        }
         for i in lo[j]..hi[j] {t[i]=std.f32.max(-1.0,sums[i-base])}
     }
     limit
@@ -112,8 +140,38 @@ priv fn pitch_fine8(x:[f32],y:[f32],half:u64,a:u64,b:u64,mut t:[f32])->u64 {
 /// The offset in `y`, below `most`, that matches `len` samples of `x` best; both are at half the sample rate, the result and the limits are at the full one.
 @inline(never)
 @overflow(wrap)
-priv fn pitch_coarse32(mut t:[f32],nx:u64,lags:u64,c:u64)->u64 {
+priv fn pitch_coarse_wide(mut t:[f32],nx:u64,lags:u64,c:u64)->u64 {
     let i=0u64
+    while i+64<=lags {
+        let s0=std.simd.f32x8.splat(0.0)
+        let s1=std.simd.f32x8.splat(0.0)
+        let s2=std.simd.f32x8.splat(0.0)
+        let s3=std.simd.f32x8.splat(0.0)
+        let s4=std.simd.f32x8.splat(0.0)
+        let s5=std.simd.f32x8.splat(0.0)
+        let s6=std.simd.f32x8.splat(0.0)
+        let s7=std.simd.f32x8.splat(0.0)
+        for j in 0..nx {
+            let v=std.simd.f32x8.splat(t[j])
+            s0+=v*std.simd.f32x8.load_slice(t,nx+i+j+0)
+            s1+=v*std.simd.f32x8.load_slice(t,nx+i+j+8)
+            s2+=v*std.simd.f32x8.load_slice(t,nx+i+j+16)
+            s3+=v*std.simd.f32x8.load_slice(t,nx+i+j+24)
+            s4+=v*std.simd.f32x8.load_slice(t,nx+i+j+32)
+            s5+=v*std.simd.f32x8.load_slice(t,nx+i+j+40)
+            s6+=v*std.simd.f32x8.load_slice(t,nx+i+j+48)
+            s7+=v*std.simd.f32x8.load_slice(t,nx+i+j+56)
+        }
+        std.simd.f32x8.store_slice(s0,mut t,c+i+0)
+        std.simd.f32x8.store_slice(s1,mut t,c+i+8)
+        std.simd.f32x8.store_slice(s2,mut t,c+i+16)
+        std.simd.f32x8.store_slice(s3,mut t,c+i+24)
+        std.simd.f32x8.store_slice(s4,mut t,c+i+32)
+        std.simd.f32x8.store_slice(s5,mut t,c+i+40)
+        std.simd.f32x8.store_slice(s6,mut t,c+i+48)
+        std.simd.f32x8.store_slice(s7,mut t,c+i+56)
+        i+=64
+    }
     while i+32<=lags {
         let s0=std.simd.f32x8.splat(0.0)
         let s1=std.simd.f32x8.splat(0.0)
@@ -144,7 +202,7 @@ priv fn pitch_search(x: [f32], y: [f32], len: u64, most: u64, mut t: [f32]) -> u
     let c = nx + ny
     for i in 0..nx { t[i] = x[2 * i] }
     for i in 0..ny { t[nx + i] = y[2 * i] }
-    let i=if most>979&&len>=960 {pitch_coarse32(mut t,nx,lags,c)} else {0}
+    let i=if most>979&&len>=960 {pitch_coarse_wide(mut t,nx,lags,c)} else {0}
     while i+8<=lags {
         let sum=plc_xcorr8(t[..nx],t[nx..c],i)
         std.simd.f32x8.store_slice(sum,mut t,c+i)
@@ -187,6 +245,31 @@ priv fn pitch_dot_pair(x:[f32],a:[f32],b:[f32])->(f32,f32) {
     (p,q)
 }
 
+@inline(always)
+@overflow(wrap)
+priv fn pitch_dot_quad(x:[f32],a:[f32],b:[f32],c:[f32],d:[f32])->(f32,f32,f32,f32) {
+    let p=0.0f32
+    let q=0.0f32
+    let r=0.0f32
+    let t=0.0f32
+    for i in 0..x.len() {
+        let v=x[i]
+        p+=v*a[i]
+        q+=v*b[i]
+        r+=v*c[i]
+        t+=v*d[i]
+    }
+    (p,q,r,t)
+}
+
+@inline(always)
+@overflow(wrap)
+priv fn pitch_subperiod(t0:u64,k:u64,at:u64)->(u64,u64) {
+    let t1=(2*t0+k)/(2*k)
+    let t1b=if k==2 {if t1+t0>at {t0} else {t0+t1}} else {(2*PITCH_SECOND_CHECK[k].to_u64()*t0+k)/(2*k)}
+    (t1,t1b)
+}
+
 /// Checks whether the true period is a fraction of `lag0`. `x[at..at + len]` is the frame at half rate with the past before it; `t` is scratch space.
 /// Returns the period at the full rate and its gain.
 @overflow(wrap)
@@ -213,12 +296,21 @@ priv fn pitch_undouble_mode(x:[f32],at:u64,len:u64,lag0:u64,old_period:u64,old_g
     let g0 = pitch_gain(xy, xx, yy)
     let g = g0
     let lag = t0
+    let cached=[0.0f32;2]
     for k in 2..16u64 {
-        let t1 = (2 * t0 + k) / (2 * k)
-        if t1 < least { break }
-        let t1b = (2 * PITCH_SECOND_CHECK[k].to_u64() * t0 + k) / (2 * k)
-        if k == 2 { t1b = if t1 + t0 > at { t0 } else { t0 + t1 } }
-        let (p,q)=pitch_dot_pair(x[at..at+len],x[at-t1..at-t1+len],x[at-t1b..at-t1b+len])
+        let (t1,t1b)=pitch_subperiod(t0,k,at)
+        if t1<least {break}
+        let here=x[at..at+len]
+        let (p,q)=if k%2==0 {
+            let (a,b)=pitch_subperiod(t0,k+1,at)
+            if a>=least {
+                let (p,q,r,t)=pitch_dot_quad(here,x[at-t1..at-t1+len],x[at-t1b..at-t1b+len],x[at-a..at-a+len],x[at-b..at-b+len])
+                cached[0]=r;cached[1]=t
+                (p,q)
+            } else {
+                pitch_dot_pair(here,x[at-t1..at-t1+len],x[at-t1b..at-t1b+len])
+            }
+        } else {(cached[0],cached[1])}
         xy=0.5*(p+q)
         yy = 0.5 * (t[t1] + t[t1b])
         let g1 = pitch_gain(xy, xx, yy)

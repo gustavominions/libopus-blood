@@ -2303,10 +2303,12 @@ test "float pitch fine correlation vectors match scalar" {
     assert float_fine_correlation_test()
 }
 
-test "float pitch paired dot keeps accumulation order" {
+test "float pitch grouped dot keeps accumulation order" {
     let x=[0f32;1920]
     let a=[0f32;1920]
     let b=[0f32;1920]
+    let c=[0f32;1920]
+    let d=[0f32;1920]
     let seed:u32=0x735bca12
     for n in [0u64,1,60,120,240,480,664,960,1920] {
         for case in 0..24u64 {
@@ -2314,10 +2316,17 @@ test "float pitch paired dot keeps accumulation order" {
                 seed=celt_rand(seed);x[i]=seed.to_i16().to_f32()/32768.0
                 seed=celt_rand(seed);a[i]=seed.to_i16().to_f32()/32768.0
                 seed=celt_rand(seed);b[i]=seed.to_i16().to_f32()/32768.0
+                seed=celt_rand(seed);c[i]=seed.to_i16().to_f32()/32768.0
+                seed=celt_rand(seed);d[i]=seed.to_i16().to_f32()/32768.0
             }
             let (p,q)=pitch_dot_pair(x[..n],a[..n],b[..n])
             assert p.to_bits()==plc_dot(x[..n],a[..n]).to_bits()
             assert q.to_bits()==plc_dot(x[..n],b[..n]).to_bits()
+            let (u,v,w,z)=pitch_dot_quad(x[..n],a[..n],b[..n],c[..n],d[..n])
+            assert u.to_bits()==p.to_bits()
+            assert v.to_bits()==q.to_bits()
+            assert w.to_bits()==plc_dot(x[..n],c[..n]).to_bits()
+            assert z.to_bits()==plc_dot(x[..n],d[..n]).to_bits()
         }
     }
 }
@@ -2652,24 +2661,19 @@ test "custom qext can be toggled on a prepared mode" {
     assert q.qext()&&fq.qext()
 }
 
-test "wide pitch correlation preserves sequential sums" {
-    let seed=0x51391d0bu32
-    let t=[0f32;2048]
-    for nx in [60u64,120,240,480] {
-        let lags=489u64
-        let ny=nx+lags
-        let c=nx+ny
-        for i in 0..c {
-            seed=celt_rand(seed)
-            t[i]=seed.to_i16().to_f32()/8192.0
-        }
-        let len=pitch_coarse32(mut t,nx,lags,c)
-        assert len==480
-        let i=0u64
-        while i<len {
-            let expected=std.simd.f32x8.to_array(plc_xcorr8(t[..nx],t[nx..c],i))
-            for j in 0..8u64 {assert t[c+i+j].to_bits()==expected[j].to_bits()}
-            i+=8
+test "wide pitch correlation matches scalar lags" {
+    let t=[0f32;2160]
+    let seed=0x6fab2842u32
+    for n in [60u64,120,240,480] {
+        for lags in [31u64,32,63,64,65,97,244,489] {
+            let c=2*n+lags
+            for i in 0..c {
+                seed=celt_rand(seed)
+                t[i]=seed.to_i16().to_f32()/32768.0
+            }
+            let used=pitch_coarse_wide(mut t,n,lags,c)
+            assert used==(lags&~31u64)
+            for i in 0..used {assert t[c+i].to_bits()==plc_dot(t[..n],t[n+i..2*n+i]).to_bits()}
         }
     }
 }
@@ -2901,6 +2905,62 @@ test "dred vector resampling keeps scalar pcm and filter state" {
                 assert a.input_fill==b.input_fill
                 for i in 0..a.input_fill {assert a.input[i].to_bits()==b.input[i].to_bits()}
                 for i in 0..9u64 {assert a.resample[i].to_bits()==b.resample[i].to_bits()}
+            }
+        }
+    }
+}
+
+@overflow(wrap)
+priv fn pitch_downsample_reference(left:[f32],right:[f32],mut out:[f32],factor:u64) {
+    let offset=factor/2
+    let n = out.len()
+    out[0] = 0.5 * left[0] + 0.25 * left[offset]
+    for i in 1..n { out[i] = 0.25 * left[factor*i-offset] + 0.25 * left[factor*i+offset] + 0.5 * left[factor*i] }
+    if right.len() > 0 {
+        out[0] += 0.5 * right[0] + 0.25 * right[offset]
+        for i in 1..n { out[i] += 0.25 * right[factor*i-offset] + 0.25 * right[factor*i+offset] + 0.5 * right[factor*i] }
+    }
+    let ac = [0.0f32; 5]
+    plc_autocorr(out[..n],mut ac)
+    ac[0] *= 1.0001
+    for i in 1..5u64 { ac[i] -= ac[i] * (0.008 * i.to_f32()) * (0.008 * i.to_f32()) }
+    let lpc = [0.0f32; 4]
+    plc_lpc(ac, mut lpc, 4)
+    let tmp: f32 = 1.0
+    for i in 0..4u64 {
+        tmp *= 0.9
+        lpc[i] *= tmp
+    }
+    let k = [lpc[0] + 0.8, lpc[1] + 0.8 * lpc[0], lpc[2] + 0.8 * lpc[1], lpc[3] + 0.8 * lpc[2], 0.8 * lpc[3]]
+    let end=if n>=700 {pitch_filter_tail(mut out,k)} else {n}
+    let m = [0.0f32; 5]
+    for i in 0..end {
+        let x = out[i]
+        out[i] = x + k[0] * m[0] + k[1] * m[1] + k[2] * m[2] + k[3] * m[3] + k[4] * m[4]
+        m = [x, m[0], m[1], m[2], m[3]]
+    }
+}
+
+
+test "float pitch downsample keeps filter state" {
+    let l=[0f32;4096]
+    let r=[0f32;4096]
+    let a=[0f32;1024]
+    let b=[0f32;1024]
+    let seed=0xc74289c1u32
+    for factor in [2u64,4] {
+        for n in [32u64,120,240,480,699,700,1024] {
+            for ch in [1u64,2] {
+                for trial in 0..8u64 {
+                    for i in 0..n*factor {
+                        seed=celt_rand(seed);l[i]=if trial==0 {0.0} else {seed.to_i16().to_f32()/32768.0}
+                        seed=celt_rand(seed);r[i]=if trial==0 {0.0} else {seed.to_i16().to_f32()/32768.0}
+                    }
+                    let right=if ch==2 {r[..n*factor]} else {r[..0]}
+                    pitch_downsample_reference(l[..n*factor],right,mut a[..n],factor)
+                    pitch_downsample_mode(l[..n*factor],right,mut b[..n],factor)
+                    for i in 0..n {assert a[i].to_bits()==b[i].to_bits()}
+                }
             }
         }
     }

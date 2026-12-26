@@ -105,6 +105,7 @@ import statistics
 import subprocess
 import sys
 import time
+import resource
 
 root, native_mode, bench = sys.argv[1:]
 cpu = os.environ.get("CPU")
@@ -114,7 +115,7 @@ if repeats < 3:
     raise SystemExit("use at least three repeats")
 
 print(f"native build: {native_mode}, fixed: {os.environ.get('FIXED', '0')}, blood parallel: {os.environ.get('BLOOD_PARALLEL', '0')}, vbr: {os.environ.get('VBR', '0')}, qext96: {os.environ.get('QEXT96', '0')}, blood pgo: {os.environ.get('BLOOD_PGO', '0')}, blood cpu: {os.environ.get('BLOOD_CPU', 'default')}", flush=True)
-print("mode action format frames native_ms blood_ms blood/native checksum", flush=True)
+print("mode action format frames native_ms blood_ms blood/native checksum native_cpu_ms blood_cpu_ms cpu_ratio", flush=True)
 if bench == "codec" and os.environ.get("QEXT96") == "1":
     cases = [("celt96", a, d + "/" + s) for a in ("encode", "decode") for d, s in (("2.5", "noise"), ("10", "impulse"), ("20", "noise"), ("20", "ramp"))]
 elif bench == "codec":
@@ -123,15 +124,20 @@ else:
     cases = [(p, a, f) for p in ("small", "medium", "large") for a in ("encode", "decode") for f in ("16", "24", "float")]
 for profile, action, fmt in cases:
     values = {"native": [], "port": []}
+    cpu_values = {"native": [], "port": []}
     digest = {}
     args = [profile, action] if bench == "codec" else [profile, action, fmt]
     if profile == "celt96":
         args += fmt.split("/")
     for i in range(repeats):
         for impl in (("native", "port") if i % 2 == 0 else ("port", "native")):
+            usage = resource.getrusage(resource.RUSAGE_CHILDREN)
+            start_cpu = usage.ru_utime + usage.ru_stime
             start = time.perf_counter()
             out = subprocess.check_output(prefix + [f"{root}/{impl}"] + args, text=True).strip()
             values[impl].append((time.perf_counter() - start) * 1000)
+            usage = resource.getrusage(resource.RUSAGE_CHILDREN)
+            cpu_values[impl].append((usage.ru_utime + usage.ru_stime - start_cpu) * 1000)
             if impl in digest and digest[impl] != out:
                 raise SystemExit("unstable checksum")
             digest[impl] = out
@@ -147,5 +153,6 @@ for profile, action, fmt in cases:
     else:
         frames = {"small": 512, "medium": 128, "large": 32}[profile]
     native, port = (statistics.median(values[k]) for k in ("native", "port"))
-    print(f"{profile} {action} {fmt} {frames} {native:.2f} {port:.2f} {port/native:.3f} {'exact' if exact else 'different'}", flush=True)
+    native_cpu, port_cpu = (statistics.median(cpu_values[k]) for k in ("native", "port"))
+    print(f"{profile} {action} {fmt} {frames} {native:.2f} {port:.2f} {port/native:.3f} {'exact' if exact else 'different'} {native_cpu:.2f} {port_cpu:.2f} {port_cpu/native_cpu:.3f}", flush=True)
 PY

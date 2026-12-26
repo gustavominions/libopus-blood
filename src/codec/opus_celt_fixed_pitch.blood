@@ -246,15 +246,19 @@ priv fn celt_fixed_pitch_fine8(x:[i16],y:[i16],n:u64,m:u64,sh:i32,p:u64,q:u64,mu
     let maxcorr:i32=1
     for i in 0..m {corr[i]=0}
     let shift=std.simd.i32x8.splat(2*sh)
+    let base=m
+    let values=[0i32;8]
     for b in 0..2u64 {
         if lo[b]>=hi[b] {continue}
-        let base=std.num.min(lo[b],m-8)
-        let sum=std.simd.i32x8.splat(0)
-        for j in 0..n {
-            let v=std.simd.i32x8.widen_i16(std.simd.i16x8.load_slice(y,base+j))
-            sum+=(v*std.simd.i32x8.splat(x[j].to_i32()))>>shift
+        if lo[b]<base||hi[b]>base+8 {
+            base=std.num.min(lo[b],m-8)
+            let sum=std.simd.i32x8.splat(0)
+            for j in 0..n {
+                let v=std.simd.i32x8.widen_i16(std.simd.i16x8.load_slice(y,base+j))
+                sum+=(v*std.simd.i32x8.splat(x[j].to_i32()))>>shift
+            }
+            values=std.simd.i32x8.to_array(sum)
         }
-        let values=std.simd.i32x8.to_array(sum)
         for i in lo[b]..hi[b] {
             let v=values[i-base]
             corr[i]=fix_max(-1,v)
