@@ -788,3 +788,33 @@ test "guarded fixed pvq keeps scalar ratio order" {
         }
     }
 }
+
+test "forced codec modes in float and fixed encoders" {
+    let pcm=[0i16;960]
+    let seed=417u32
+    for i in 0..pcm.len() {seed=celt_rand(seed);pcm[i]=((seed>>16).to_i32()-32768).to_i16()}
+    let packet=[0u8;1276]
+    let k=OpusEncScratch.new()
+    let fk=OpusFixedEncScratch.new()
+    for mode in [OpusForceMode.Silk,OpusForceMode.Hybrid,OpusForceMode.Celt] {
+        let bw=if mode==.Silk {OpusBandwidth.Wide} else {OpusBandwidth.Full}
+        let config=OpusConfig {bitrate:128000,bandwidth:bw,force_mode:mode,vbr:false}
+        let enc=match OpusEncoder.new(48000,1,.Audio) {.Some(v)=>v,_=>{assert false;return}}
+        let fixed=match OpusFixedEncoder.new_res24(48000,1,.Audio) {.Some(v)=>v,_=>{assert false;return}}
+        assert enc.configure_checked(config)
+        assert fixed.configure_checked(config)
+        for i in 0..2u64 {
+            if i==1 {enc.reset();fixed.reset()}
+            assert enc.config().force_mode==mode&&fixed.config().force_mode==mode
+            let n=enc.encode(mut k,pcm,mut packet) ?? 0
+            assert n>0
+            let a=packet[0]>>3
+            let n=fixed.encode(mut fk,pcm,mut packet) ?? 0
+            assert n>0
+            let b=packet[0]>>3
+            for cfg in [a,b] {
+                assert if mode==.Silk {cfg<12} else if mode==.Hybrid {cfg>=12&&cfg<16} else {cfg>=16}
+            }
+        }
+    }
+}

@@ -42,6 +42,14 @@ pub const OPUS_BITRATE_AUTO: i32 = 0
 /// As many as fit into the output slice.
 pub const OPUS_BITRATE_MAX: i32 = -1
 
+@derive(Copy, Eq)
+pub enum OpusForceMode {
+    Auto
+    Silk
+    Hybrid
+    Celt
+}
+
 /// Settings; they may be changed between packets and take effect with the next one. Values out of range are clamped.
 @derive(Copy)
 pub struct OpusConfig {
@@ -54,6 +62,7 @@ pub struct OpusConfig {
     /// 0 is the cheapest, 10 the best.
     pub complexity: i32 = 9
     pub signal: OpusSignal = .Auto
+    pub force_mode: OpusForceMode = .Auto
     /// Forces the bandwidth.
     pub bandwidth: OpusBandwidth = .Auto
     pub max_bandwidth: OpusBandwidth = .Full
@@ -1253,6 +1262,12 @@ priv fn enc_empty(e: OpusEncoder, frames: i32, limit: i32, mut out: [u8]) -> Opt
 priv fn enc_choose_mode(e: OpusEncoder, voice: i32, width: f32, equiv: i32, frames: i32, limit: i32, size: i32) -> OpusMode {
     if e.application==.SilkOnly {return .Silk}
     if e.force_celt || e.application == .LowDelay||e.application==.CeltOnly || size < e.rate.to_i32() / 100 { return .Celt }
+    match e.config.force_mode {
+        .Silk=>return .Silk,
+        .Hybrid=>return .Hybrid,
+        .Celt=>return .Celt,
+        _=>{}
+    }
     let speech = ((1.0 - width) * 64000.0 + width * 44000.0).to_i32()
     let threshold = 10000 + ((voice * voice * (speech - 10000)) >> 14)
     if e.application == .Voip { threshold += 8000 }

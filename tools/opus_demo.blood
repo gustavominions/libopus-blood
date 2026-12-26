@@ -23,6 +23,8 @@ priv struct Options {
     sweep:i32=0
     sweep_max:i32=0
     random_fec:bool=false
+    random_framesize:bool=false
+    mode_test:u64=0
     config:opus.OpusConfig=opus.OpusConfig {complexity:10,constrained:false}
 }
 
@@ -96,6 +98,15 @@ priv fn options(args:[str])->Option<Options> {
             else if flag=="-dtx" {o.config.dtx=true}
             else if flag=="-delayed-decision" {o.delayed=true}
             else if flag=="-random_fec" {o.random_fec=true}
+            else if flag=="-random_framesize" {o.random_framesize=true}
+            else if flag=="-silk8k_test" {o.mode_test=1}
+            else if flag=="-silk12k_test" {o.mode_test=2}
+            else if flag=="-silk16k_test" {o.mode_test=3}
+            else if flag=="-silk_bw_switch_test" {o.mode_test=4}
+            else if flag=="-hybrid24k_test" {o.mode_test=5}
+            else if flag=="-hybrid48k_test" {o.mode_test=6}
+            else if flag=="-celt_test" {o.mode_test=7}
+            else if flag=="-celt_hq_test" {o.mode_test=8}
             else if flag=="-sweep"&&i<end {o.sweep=number(args[i])?;i+=1}
             else if flag=="-sweep_max"&&i<end {o.sweep_max=number(args[i])?;i+=1}
             else if flag=="-bandwidth"&&i<end {o.config.bandwidth=bandwidth(args[i])?;i+=1}
@@ -290,6 +301,29 @@ priv fn decode_run(o:Options,input:std.os.Fd,output:std.os.Fd)->u8 needs {std.sy
     0
 }
 
+priv fn mode_count(kind:u64)->u64 {
+    match kind {1=>8,2=>8,3=>8,4=>20,5=>4,6=>4,8=>4,7=>32,_=>0}
+}
+
+priv fn mode_case(kind:u64,i:u64)->(opus.OpusForceMode,opus.OpusBandwidth,u64,u64) {
+    if kind<=3 {
+        let bw:opus.OpusBandwidth=match kind {1=>opus.OpusBandwidth.Narrow,2=>.Medium,_=>.Wide}
+        return (.Silk,bw,[24u64,16,8,4][i%4],i/4+1)
+    }
+    if kind==4 {
+        let bw=[opus.OpusBandwidth.Wide,opus.OpusBandwidth.Narrow,opus.OpusBandwidth.Medium,opus.OpusBandwidth.SuperWide,opus.OpusBandwidth.Full][i%5]
+        return (.Silk,bw,if i<10 {8} else {4},(i/5)%2+1)
+    }
+    if kind<=6 {
+        return (.Silk,if kind==5 {.SuperWide} else {.Full},if i%2==0 {8} else {4},i/2+1)
+    }
+    if kind==7 {
+        let bw=[opus.OpusBandwidth.Full,opus.OpusBandwidth.SuperWide,opus.OpusBandwidth.Wide,opus.OpusBandwidth.Narrow][i%4]
+        return (.Celt,bw,[8u64,4,2,1][(i/4)%4],i/16+1)
+    }
+    (.Celt,.Full,[1u64,2,4,8][i],2)
+}
+
 priv fn encode_run(o:Options,input:std.os.Fd,output:std.os.Fd)->u8 needs {std.sys.Fs} fails {std.sys.IoError} {
     let enc=match opus.OpusEncoder.new(o.rate,o.channels,o.application) {.Some(v)=>v,_=>return 1}
     if !enc.configure_checked(o.config)||!enc.set_lsb_depth(if o.bytes==2 {16} else {24}) {return 1}
@@ -309,10 +343,11 @@ priv fn encode_run(o:Options,input:std.os.Fd,output:std.os.Fd)->u8 needs {std.sy
     let n=o.rate*o.duration/400
     let frame_size=if o.delayed {2*o.rate} else {n}
     if o.delayed&&!enc.set_frame_duration(o.duration) {return 1}
-    let pcm=Vec.filled(frame_size*o.channels,0i32)
+    let max_frame=if o.delayed||!o.random_framesize&&o.mode_test==0 {frame_size} else {std.num.max(frame_size,3*o.rate/50)}
+    let pcm=Vec.filled(max_frame*o.channels,0i32)
     let decoded=Vec.filled(o.rate*120/1000*o.channels,0i32)
     let packet=Vec.filled(o.payload,0u8)
-    let b=std.bytes.Bytes.with_capacity(frame_size*o.channels*o.bytes)
+    let b=std.bytes.Bytes.with_capacity(max_frame*o.channels*o.bytes)
     let out=std.bytes.Bytes.with_capacity(decoded.len()*o.bytes)
     let skip=if o.encode_only {0u64} else {enc.lookahead()}
     let total_in=0u64
@@ -323,16 +358,42 @@ priv fn encode_run(o:Options,input:std.os.Fd,output:std.os.Fd)->u8 needs {std.sy
     let sweep=o.sweep
     let lost=0u64
     let loss=Loss.new(o)?
+    let modes=mode_count(o.mode_test)
+    let switch_time=if modes>0 {std.sys.Fs.size(input)?/o.bytes/o.channels/modes} else {0}
+    let mode=0u64
+    let mode_samples=0u64
+    let next_size=0u64
     if !o.encode_only&&o.config.loss==100&&o.lossfile=="" {return 1}
     loop {
+        if next_size>0 {frame_size=next_size;next_size=0}
+        else if o.random_framesize&&loss.random()%20==0 {
+            let size=o.rate*[1u64,2,4,8,16,24][(loss.random()%6).to_u64()]/400
+            while size<o.rate/25&&bitrate.to_i64()-sweep.to_i64().abs()<=(36*o.rate/size).to_i64() {size*=2}
+            if size<o.rate/100&&frame_size>=o.rate/100 {
+                let config=enc.config()
+                config.force_mode=.Celt
+                enc.configure(config)
+                next_size=size
+            } else {frame_size=size}
+        }
         if o.random_fec&&loss.random()%30==0 {
             let discard=loss.random()
             if !enc.set_inband_fec(if loss.random()%4==0 {1} else {0}) {return 1}
         }
+        if modes>0 {
+            let (forced,bw,units,ch)=mode_case(o.mode_test,mode)
+            let config=enc.config()
+            config.force_mode=forced
+            config.bandwidth=bw
+            config.channels=std.num.min(ch,o.channels)
+            enc.configure(config)
+            frame_size=o.rate*units/400
+        }
+        if frame_size<remaining||frame_size>max_frame {return 1}
         let full=read_chunk(input,mut b,(frame_size-remaining)*o.channels*o.bytes)?
         total_in+=b.len()/(o.channels*o.bytes)
-        if b.len()%(o.channels*o.bytes)!=0||!read_pcm(b.view_of(),o.bytes,mut pcm[remaining*o.channels..]) {return 1}
-        let len=match enc.encode24(mut k,pcm,mut packet) {.Some(v)=>v,_=>return 1}
+        if b.len()%(o.channels*o.bytes)!=0||!read_pcm(b.view_of(),o.bytes,mut pcm[remaining*o.channels..frame_size*o.channels]) {return 1}
+        let len=match enc.encode24(mut k,pcm[..frame_size*o.channels],mut packet) {.Some(v)=>v,_=>return 1}
         let rng=enc.final_range()
         if sweep!=0 {
             let next=bitrate.to_i64()+sweep.to_i64()
@@ -342,8 +403,16 @@ priv fn encode_run(o:Options,input:std.os.Fd,output:std.os.Fd)->u8 needs {std.sy
             bitrate=std.num.max(1000,bitrate)
             if !enc.set_bitrate(bitrate) {return 1}
         }
-        remaining=frame_size-n
-        if remaining>0 {for i in 0..remaining*o.channels {pcm[i]=pcm[n*o.channels+i]}}
+        let used=frame_size
+        if o.delayed {
+            let layout=try {opus.packet.parse_layout(packet[..len],false)?} catch {_=>return 1}
+            used=opus.packet.frame_samples(packet[0])*layout.count*o.rate/48000
+            if used>frame_size {return 1}
+        }
+        remaining=frame_size-used
+        if remaining>0 {for i in 0..remaining*o.channels {pcm[i]=pcm[used*o.channels+i]}}
+        mode_samples+=frame_size
+        if modes>0&&mode_samples>switch_time&&mode+1<modes {mode+=1;mode_samples=0}
         let simulated=(!o.encode_only||o.encoder_loss)&&loss.next()
         if o.encode_only {
             std.sys.Fs.write_all(output,field_bytes(if simulated {0} else {len.to_u32()}))?
@@ -382,7 +451,7 @@ priv fn encode_run(o:Options,input:std.os.Fd,output:std.os.Fd)->u8 needs {std.sy
 }
 
 priv fn usage()->u8 needs {std.sys.Stdio} fails {std.sys.IoError} {
-    std.sys.Stdio.write_err_bytes(std.bytes.of_str("usage: opus_demo [-e] application rate channels bitrate [options] input output\n       opus_demo -d rate channels [options] input output\noptions: -16 -24 -f32 -cbr -cvbr -framesize -bandwidth -complexity -dec_complexity -max_payload -forcemono -dtx -inbandfec -qext -ignore_extensions -loss -lossfile -enc_loss -delayed-decision -dred -weights -enable_osce_bwe -sweep -sweep_max -random_fec\n"))?
+    std.sys.Stdio.write_err_bytes(std.bytes.of_str("usage: opus_demo [-e] application rate channels bitrate [options] input output\n       opus_demo -d rate channels [options] input output\noptions: -16 -24 -f32 -cbr -cvbr -framesize -bandwidth -complexity -dec_complexity -max_payload -forcemono -dtx -inbandfec -qext -ignore_extensions -loss -lossfile -enc_loss -delayed-decision -dred -weights -enable_osce_bwe -sweep -sweep_max -random_fec -random_framesize -silk8k_test -silk12k_test -silk16k_test -silk_bw_switch_test -hybrid24k_test -hybrid48k_test -celt_test -celt_hq_test\n"))?
     1
 }
 

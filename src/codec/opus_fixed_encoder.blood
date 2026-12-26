@@ -615,6 +615,12 @@ priv fn fixed_enc_empty(e: OpusFixedEncoderState, frames: i32, limit: i32, mut o
 priv fn fixed_enc_choose_mode(e: OpusFixedEncoderState, voice: i32, width:i32, equiv: i32, frames: i32, limit: i32, size: i32) -> OpusMode {
     if e.application==.SilkOnly {return .Silk}
     if e.force_celt || e.application == .LowDelay||e.application==.CeltOnly || size < e.rate.to_i32() / 100 { return .Celt }
+    match e.config.force_mode {
+        .Silk=>return .Silk,
+        .Hybrid=>return .Hybrid,
+        .Celt=>return .Celt,
+        _=>{}
+    }
     let speech=celt_fix_mul16(32767-width,64000)+celt_fix_mul16(width,44000)
     let music=celt_fix_mul16(32767-width,10000)+celt_fix_mul16(width,10000)
     let threshold=music+((voice*voice*(speech-music))>>14)

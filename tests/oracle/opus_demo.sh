@@ -166,5 +166,26 @@ else:
                 assert c.returncode==d.returncode==0,(args,c.stderr,d.stderr)
                 check_pcm(x,y,'-16',args)
                 count+=1
+def layout(data):
+    out=[]
+    while data:
+        size=struct.unpack_from('>I',data)[0]
+        pkt=data[8:8+size]
+        assert len(pkt)==size and size>0
+        toc=pkt[0]
+        frames=1 if toc&3==0 else 2 if toc&3!=3 else pkt[1]&63
+        out.append((toc>>2,frames))
+        data=data[8+size:]
+    return out
+
+if not (p/'weights_blob.bin').exists():
+    for rate in [16000,48000]:
+        for ch in [1,2]:
+            for flag in ['-silk8k_test','-silk12k_test','-silk16k_test','-silk_bw_switch_test',
+                         '-hybrid24k_test','-hybrid48k_test','-celt_test','-celt_hq_test','-random_framesize']:
+                for bitrate in [32000,128000]:
+                    pcm(rate,ch,'-16',rate*2)
+                    compare(['-e','audio',str(rate),str(ch),str(bitrate),flag])
+                    assert layout(a.read_bytes())==layout(b.read_bytes()),(rate,ch,bitrate,flag)
 print(count,'native opus_demo outputs,',exact,'exact,',packet_diffs,'different interoperable packet streams; max pcm error',maxerr,'min snr',round(min_snr,2))
 PY
