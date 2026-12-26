@@ -1,0 +1,82 @@
+namespace opus
+
+@overflow(wrap)
+priv fn add(h:u64,v:u64)->u64 {(h^v)*1099511628211}
+
+@overflow(wrap)
+pub fn main()->u8 needs {std.sys.Stdio} fails {std.sys.IoError} {
+    let seed=0x8136b2c9u32
+    let cases=0u64
+    let present=0u64
+    let absent=0u64
+    for rate in [8000u64,16000,48000,96000] {
+        for count in [1u64,2,6,48] {
+            let toc=if count==48 {0x80u8} else {0xf8u8}
+            let sizes=[2u64;48]
+            let frames=[0u8;96]
+            for i in 0..2*count {seed=celt_rand(seed);frames[i]=seed.to_u8()}
+            for size in [1u64,2,7,32,127,255,511] {
+                let payload=[0u8;511]
+                for i in 0..size {seed=celt_rand(seed);payload[i]=(seed>>24).to_u8()}
+                for frame in [0u64,count-1] {
+                    let original=[0u8;1400]
+                    let len=match enc_pack_extension(toc,frames[..2*count],sizes[..count],original.len(),false,mut original,payload[..size],frame) {.Some(v)=>v,_=>return 1}
+                    let info=match opus_parse_packet(original[..len]) {.Some(v)=>v,_=>return 2}
+                    let start=info.consumed-info.padding
+                    let padding=original[start..info.consumed]
+                    let it=match opus.packet.ExtensionIterator.new(padding.len(),info.count) {.Some(v)=>v,_=>return 2}
+                    let ext=match it.find(padding,126) {.Some(v)=>v,_=>return 2}
+                    let version=start+ext.offset+1
+                    if original[version-1]!=68||original[version]!=DRED_VERSION {return 2}
+                    for trial in 0..16u64 {
+                        let packet=original.clone()
+                        let n=len
+                        if trial==1 {n=len-1}
+                        if trial==2 {n=len/2}
+                        if trial==3 {packet[0]^=3}
+                        if trial==4 {packet[1]^=0xff}
+                        if trial==5&&len>2 {packet[2]^=0xff}
+                        if trial==6 {packet[start]^=0xff}
+                        if trial==7 {packet[len-1]^=0xff}
+                        if trial==8 {packet[version]^=0x80}
+                        if trial==9 {n=1}
+                        if trial==10 {n=0}
+                        if trial>=11 {
+                            for _ in 0..trial-9 {
+                                seed=celt_rand(seed)
+                                let at=seed.to_u64()%len
+                                seed=celt_rand(seed)
+                                packet[at]^=(seed>>24).to_u8()
+                            }
+                        }
+                        let max=match trial%4 {0=>rate*104/100,1=>0,2=>rate/100,_=>rate*10}
+                        let got=DredLatentPacket.parse(packet[..n],max,rate)
+                        let found=0u64
+                        let first=0u64
+                        let last=0u64
+                        let hash=0u64
+                        if got is .Some(p) {
+                            found=1
+                            present+=1
+                            first=p.start(rate)
+                            last=p.end(rate)
+                            hash=14695981039346656037
+                            hash=add(hash,p.offset.to_u32().to_u64())
+                            hash=add(hash,p.count)
+                            for v in p.state {if !v.is_finite() {return 3};hash=add(hash,v.to_bits().to_u64())}
+                            for i in 0..p.count {for v in p.latents[i] {if !v.is_finite() {return 3};hash=add(hash,v.to_bits().to_u64())}}
+                        } else {absent+=1}
+                        cases+=1
+                        let bytes=std.bytes.Bytes.with_capacity(2*n)
+                        for v in packet[..n] {bytes.push_hex(v.to_u64(),2,.Lower)}
+                        std.sys.Stdio.write_out(std.bytes.of_str("$cases $rate $max $found $first $last $hash "))?
+                        if n==0 {std.sys.Stdio.write_out(std.bytes.of_str("-"))?} else {std.sys.Stdio.write_out(bytes.view_of())?}
+                        std.sys.Stdio.write_out(std.bytes.of_str("\n"))?
+                    }
+                }
+            }
+        }
+    }
+    if cases!=3584||present==0||absent==0 {return 4}
+    0
+}
