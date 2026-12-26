@@ -3,6 +3,7 @@
 namespace opus
 
 priv struct CeltFixedShape {
+    pvq:CeltFixedPvqScratch=CeltFixedPvqScratch {}
     w:[i32;9648]=[0;9648]
     bytes:[u8;1276]=[0;1276]
     energy:[i32;50]=[0;50]
@@ -239,9 +240,9 @@ priv fn fixed_shape_partition_ext(mode: CeltBandView,
         if q.enabled {
             let eb=qext_enc_leaf_bits(q,extra,n0)
             if eb>=2 {return qext_quantise_fixed(mut r,mut q.r,mut s.w[x..x+n0],k,s.band.spread,blocks0,gain,s.resynth,eb.to_u32())}
-            return celt_fixed_quantise(mut r,mut s.w[x..x+n0],k,s.band.spread,blocks0,gain,s.resynth)
+            return celt_fixed_quantise(mut r,mut s.w[x..x+n0],k,s.band.spread,blocks0,gain,s.resynth,mut s.pvq)
         }
-        return celt_fixed_quantise(mut r,mut s.w[x..x+n0],k,s.band.spread,blocks0,gain,s.resynth)
+        return celt_fixed_quantise(mut r,mut s.w[x..x+n0],k,s.band.spread,blocks0,gain,s.resynth,mut s.pvq)
     }
     if q.enabled&&extra>16*n0.to_i32() {return qext_cubic_encode_fixed(mut q.r,mut s.w[x..x+n0],qext_enc_leaf_bits(q,extra,n0).to_u32(),blocks0,gain,s.resynth)}
     if !s.resynth { return 0 }

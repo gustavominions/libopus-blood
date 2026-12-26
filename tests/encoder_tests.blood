@@ -759,3 +759,32 @@ test "fixed prefilter history is lazy and survives reset" {
         }
     }
 }
+
+test "guarded fixed pvq keeps scalar ratio order" {
+    let x=[0i32;208]
+    let y=[0i32;208]
+    let seed:u32=0x4da538f1
+    for n in [8u64,9,12,16,18,22,24,32,36,44,64,104,208] {
+        for trial in 0..362u64 {
+            for i in 0..n {
+                seed=celt_rand(seed)
+                x[i]=match trial%5 {0=>32767,1=>0,2=>16384,_=>(seed&32767).to_i32()}
+                y[i]=0
+            }
+            let used=trial%181
+            for _ in 0..used {
+                seed=celt_rand(seed)
+                y[if trial%7==0 {0} else {seed.to_u64()%n}]+=2
+            }
+            let xy=0i32
+            let yy=1i32
+            for i in 0..n {
+                let q=y[i]/2
+                xy+=q*x[i]
+                yy+=q*q
+            }
+            let shift=1+celt_fix_logi(used.to_i32()+1)
+            assert fixed_pvq_best_guarded(x[..n],y[..n],xy,yy,shift)==fixed_pvq_best_scalar(x[..n],y[..n],xy,yy,shift)
+        }
+    }
+}

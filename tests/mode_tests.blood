@@ -146,7 +146,8 @@ test "fixed celt pvq round trip" {
     for i in 0..32u64 { x[i]=(((i*73)%31).to_i32()-15)<<16 }
     celt_fixed_renormalise(mut x,2147483647)
     let r=OpusRangeEnc.new(16)
-    let mask=celt_fixed_quantise(mut r,mut x,6,2,4,2147483647,true)
+    let scratch=CeltFixedPvqScratch {}
+    let mask=celt_fixed_quantise(mut r,mut x,6,2,4,2147483647,true,mut scratch)
     let range=r.s.rng
     r.finish()
     let d=OpusRange.new(r.output())

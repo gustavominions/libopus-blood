@@ -9,6 +9,7 @@ priv fn fixed_pvq_digest(x: [i32]) -> u64 {
 
 @overflow(wrap)
 pub fn main() -> u8 needs { std.sys.Stdio } fails { std.sys.IoError } {
+    let scratch=CeltFixedPvqScratch {}
     let seed:u32=0x462bcf75
     for n in 2..209u64 {
         for k in 1..129u64 {
@@ -26,7 +27,7 @@ pub fn main() -> u8 needs { std.sys.Stdio } fails { std.sys.IoError } {
                 celt_fixed_renormalise(mut x[..n],2147483647)
                 let norm=fixed_pvq_digest(x[..n])
                 let r=OpusRangeEnc.new(16)
-                let mask=celt_fixed_quantise(mut r,mut x[..n],k,trial.to_i32(),blocks,gain,true)
+                let mask=celt_fixed_quantise(mut r,mut x[..n],k,trial.to_i32(),blocks,gain,true,mut scratch)
                 let range=r.s.rng
                 r.finish()
                 if r.s.error { return 1 }

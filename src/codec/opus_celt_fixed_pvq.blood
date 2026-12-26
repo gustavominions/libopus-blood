@@ -205,20 +205,104 @@ priv fn celt_fixed_renormalise(mut x: [i32],gain: i32) {
     while i<x.len() {x[i]=celt_fix_pshr(fix_mulbb(g,x[i]),k+1).to_i16().to_i32()<<norm;i+=1}
 }
 
+@inline(always)
 @overflow(wrap)
-priv fn celt_fixed_pvq_search(mut x: [i32],mut iy: [i32],k: u64) -> i32 {
+priv fn fixed_pvq_best_scalar(x:[i32],y:[i32],xy:i32,yy:i32,shift0:i32)->u64 {
+    let best=0u64
+    let best_den=yy+y[0]
+    let r=((xy+x[0])>>shift0).to_i16().to_i32()
+    let best_num=celt_fix_q15(r,r)
+    for j in 1..x.len() {
+        let cross=((xy+x[j])>>shift0).to_i16().to_i32()
+        let den=yy+y[j]
+        let num=celt_fix_q15(cross,cross)
+        if fix_mulbb(best_den,num)>fix_mulbb(den,best_num) {
+            best_den=den
+            best_num=num
+            best=j
+        }
+    }
+    best
+}
+
+@overflow(wrap)
+priv fn fixed_pvq_best_guarded(x:[i32],y:[i32],xy:i32,yy:i32,shift0:i32)->u64 {
+    let shift=std.simd.i32x8.splat(shift0)
+    let qshift=std.simd.i32x8.splat(15)
+    let a=std.simd.i32x8.splat(xy)
+    let e=std.simd.i32x8.splat(yy)
+    let cross=(a+std.simd.i32x8.load_slice(x,0))>>shift
+    let num=(cross*cross)>>qshift
+    let den=e+std.simd.i32x8.load_slice(y,0)
+    let idx=std.simd.i32x8.from_array([0,1,2,3,4,5,6,7])
+    let at=idx+std.simd.i32x8.splat(8)
+    let j=8u64
+    while j+8<=x.len() {
+        let c=(a+std.simd.i32x8.load_slice(x,j))>>shift
+        let n=(c*c)>>qshift
+        let d=e+std.simd.i32x8.load_slice(y,j)
+        let better=den*n>d*num
+        num=std.simd.i32x8.select(better,n,num)
+        den=std.simd.i32x8.select(better,d,den)
+        idx=std.simd.i32x8.select(better,at,idx)
+        at+=std.simd.i32x8.splat(8)
+        j+=8
+    }
+    let ns=std.simd.i32x8.to_array(num)
+    let ds=std.simd.i32x8.to_array(den)
+    let ids=std.simd.i32x8.to_array(idx)
+    let n0=std.simd.i32x4.from_array([ns[0],ns[1],ns[2],ns[3]])
+    let n1=std.simd.i32x4.from_array([ns[4],ns[5],ns[6],ns[7]])
+    let d0=std.simd.i32x4.from_array([ds[0],ds[1],ds[2],ds[3]])
+    let d1=std.simd.i32x4.from_array([ds[4],ds[5],ds[6],ds[7]])
+    let i0=std.simd.i32x4.from_array([ids[0],ids[1],ids[2],ids[3]])
+    let i1=std.simd.i32x4.from_array([ids[4],ids[5],ids[6],ids[7]])
+    let left=d0*n1
+    let right=d1*n0
+    let better=(left>right)|((left==right)&(i1<i0))
+    let ns=std.simd.i32x4.to_array(std.simd.i32x4.select(better,n1,n0))
+    let ds=std.simd.i32x4.to_array(std.simd.i32x4.select(better,d1,d0))
+    let ids=std.simd.i32x4.to_array(std.simd.i32x4.select(better,i1,i0))
+    let best=ids[0].to_u64()
+    let bn=ns[0]
+    let bd=ds[0]
+    for i in 1..4u64 {
+        let aa=bd*ns[i]
+        let bb=ds[i]*bn
+        if aa>bb||(aa==bb&&ids[i].to_u64()<best) {best=ids[i].to_u64();bn=ns[i];bd=ds[i]}
+    }
+    while j<x.len() {
+        let cross=(xy+x[j])>>shift0
+        let n=(cross*cross)>>15
+        let d=yy+y[j]
+        if bd*n>d*bn {best=j;bn=n;bd=d}
+        j+=1
+    }
+    best
+}
+
+priv struct CeltFixedPvqScratch {
+    iy:[i32;208]=[0;208]
+    y:[i32;208]=[0;208]
+    neg:[bool;208]=[false;208]
+}
+
+@overflow(wrap)
+priv fn celt_fixed_pvq_search(mut x:[i32],mut iy:[i32],k:u64,mut neg:[bool],mut y:[i32])->i32 {
     let n=x.len()
     let power:i64=0
     for v in x { power+=v.to_i64()*v.to_i64() }
     let shift=fix_max(0,(celt_fix_logi(1+(power>>(2*(CELT_NORM_SHIFT-14)).to_i64()).to_i32())+1)/2+CELT_NORM_SHIFT-28)
-    let neg=[false;208]
-    let y=[0i32;208]
     for j in 0..n {
         x[j]=celt_fix_pshr(x[j],shift)
         neg[j]=x[j]<0
         x[j]=x[j].abs()
         iy[j]=0
+        y[j]=0
     }
+    // k^2 fits signed 16 bits; the shifted cross term fits with q15 input.
+    let safe=n>=8&&k<=181
+    if safe {for v in x {if v<0||v>32767 {safe=false;break}}}
     let left=k.to_i32()
     let xy:i32=0
     let yy:i32=0
@@ -233,6 +317,7 @@ priv fn celt_fixed_pvq_search(mut x: [i32],mut iy: [i32],k: u64) -> i32 {
         let rcp=((k.to_i64()*celt_fix_rcp(sum).to_i64())>>16).to_i16().to_i32()
         for j in 0..n {
             let q=celt_fix_q15(x[j],rcp)
+            if q<0 {safe=false}
             iy[j]=q
             yy+=q*q
             xy+=x[j]*q
@@ -245,23 +330,11 @@ priv fn celt_fixed_pvq_search(mut x: [i32],mut iy: [i32],k: u64) -> i32 {
         iy[0]+=left
         left=0
     }
+    safe=safe&&left>=0&&left<=k.to_i32()
     for i in 0..left {
         let shift0=1+celt_fix_logi(k.to_i32()-left+i+1)
         yy+=1
-        let best:u64=0
-        let best_den=yy+y[0]
-        let r=((xy+x[0])>>shift0).to_i16().to_i32()
-        let best_num=celt_fix_q15(r,r)
-        for j in 1..n {
-            let cross=((xy+x[j])>>shift0).to_i16().to_i32()
-            let den=yy+y[j]
-            let num=celt_fix_q15(cross,cross)
-            if fix_mulbb(best_den,num)>fix_mulbb(den,best_num) {
-                best_den=den
-                best_num=num
-                best=j
-            }
-        }
+        let best=if safe {fixed_pvq_best_guarded(x,y[..n],xy,yy,shift0)} else {fixed_pvq_best_scalar(x,y[..n],xy,yy,shift0)}
         xy+=x[best]
         yy+=y[best]
         iy[best]+=1
@@ -285,17 +358,16 @@ priv fn celt_fixed_collapse(iy: [i32],blocks: u64) -> u32 {
 }
 
 @overflow(wrap)
-priv fn celt_fixed_quantise(mut r: OpusRangeEnc,mut x: [i32],pulses: u64,spread: i32,blocks: u64,gain: i32,resynth: bool) -> u32 {
-    let iy=[0i32;208]
+priv fn celt_fixed_quantise(mut r: OpusRangeEnc,mut x: [i32],pulses: u64,spread: i32,blocks: u64,gain: i32,resynth: bool,mut scratch:CeltFixedPvqScratch) -> u32 {
     let n=x.len()
     celt_fixed_rotate(mut x,blocks,pulses,spread,false)
-    let yy=celt_fixed_pvq_search(mut x,mut iy[..n],pulses)
-    shape_write_pulses(mut r,iy[..n],pulses)
+    let yy=celt_fixed_pvq_search(mut x,mut scratch.iy[..n],pulses,mut scratch.neg[..n],mut scratch.y[..n])
+    shape_write_pulses(mut r,scratch.iy[..n],pulses)
     if resynth {
-        celt_fixed_residual(iy[..n],mut x,yy,gain)
+        celt_fixed_residual(scratch.iy[..n],mut x,yy,gain)
         celt_fixed_rotate(mut x,blocks,pulses,spread,true)
     }
-    celt_fixed_collapse(iy[..n],blocks)
+    celt_fixed_collapse(scratch.iy[..n],blocks)
 }
 
 @overflow(wrap)
