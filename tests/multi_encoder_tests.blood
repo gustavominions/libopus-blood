@@ -476,3 +476,24 @@ test "fixed parallel qext upgrades commit in stream order" {
         }
     }
 }
+
+test "fixed multistream templates retain independent state" {
+    for rate in [48000u64,96000] {
+        let map=[0u8,1,2,3,4,5]
+        let d=match OpusFixedMultiDecoder.new_rate(rate,6,4,2,map) {.Some(v)=>v,_=>{assert false;return}}
+        let e=match OpusFixedMultiEncoder.new(rate,6,4,2,map,.LowDelay) {.Some(v)=>v,_=>{assert false;return}}
+        for i in 0..4u64 {
+            assert d.decoders[i].sample_rate()==rate
+            assert d.decoders[i].state.channels==if i<2 {2} else {1}
+            assert e.encoders[i].channels==d.decoders[i].state.channels
+            assert d.decoders[i].mdct.fft[3].n==if rate==96000 {960} else {480}
+            assert e.encoders[i].mdct.fft[3].n==d.decoders[i].mdct.fft[3].n
+        }
+        assert d.decoders[1].set_gain(128)
+        d.decoders[1].state.celt.mem[0]=1024
+        assert d.decoders[0].gain()==0&&d.decoders[0].state.celt.mem[0]==0
+        e.encoders[3].config.bitrate=12345
+        e.encoders[3].s.delay[0]=1024
+        assert e.encoders[2].config.bitrate!=12345&&e.encoders[2].s.delay[0]==0
+    }
+}
