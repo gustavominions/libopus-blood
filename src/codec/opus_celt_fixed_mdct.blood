@@ -87,6 +87,7 @@ priv fn celt_fixed_mdct_forward(m: CeltFixedMdct,mut k: CeltFixedMdctScratch,x: 
     if x.len()<n+ov || out.len()<n { return false }
     let f=m.fft[lm]
     let peak:i32=1
+    let invalid:i32=0
     let t=m.offset[lm]
     let trig=if m.standard&&!m.qext {CELT_FIX_MDCT960[..]} else {m.trig[..]}
     let wide=m.standard&&m.qext&&m.short==240
@@ -115,8 +116,16 @@ priv fn celt_fixed_mdct_forward(m: CeltFixedMdct,mut k: CeltFixedMdctScratch,x: 
         let b=celt_mdct_trig(m.qext,qtrig,trig,t+2*i+1)
         let rot=CeltFixedComplex { r:celt_ff_mult(b,re,m.qext)-celt_ff_mult(a,im,m.qext),i:celt_ff_mult(b,im,m.qext)+celt_ff_mult(a,re,m.qext) }
         let v=if m.qext {rot} else {celt_ff_scale16(rot,f.scale)}
-        peak=fix_max(peak,fix_max(v.r.abs(),v.i.abs()))
+        let sr=v.r>>31
+        let si=v.i>>31
+        let ar=(v.r^sr)-sr
+        let ai=(v.i^si)-si
+        invalid|=ar|ai
+        peak=fix_max(peak,fix_max(ar,ai))
         k.fft[f.reverse[i].to_u64()]=v
+    }
+    if invalid<0 {
+        for v in k.fft[..half] {peak=fix_max(peak,fix_max(v.r.abs(),v.i.abs()))}
     }
     let scale=f.scale_shift-1
     let head=fix_max(0,fix_min(scale,28-celt_fix_logi(peak)))
@@ -184,7 +193,7 @@ priv fn mdct_backward_overlap4(window:[i16],ov:u64,i:u64,mut out:[i32]) {
 
 @inline(always)
 @overflow(wrap)
-priv fn mdct_backward_stats_scalar(x:[i32])->(i32,i32) {
+priv fn celt_fixed_headroom_scalar(x:[i32])->(i32,i32) {
     let peak:i32=0
     let sum=x.len().to_i32()
     for v in x {peak=fix_max(peak,v.abs());sum+=(v>>11).abs()}
@@ -193,7 +202,7 @@ priv fn mdct_backward_stats_scalar(x:[i32])->(i32,i32) {
 
 @inline(always)
 @overflow(wrap)
-priv fn mdct_backward_stats(x:[i32],vector:bool)->(i32,i32) {
+priv fn celt_fixed_headroom_stats(x:[i32],vector:bool)->(i32,i32) {
     let n=x.len()
     let peak:i32=0
     let sum=n.to_i32()
@@ -217,11 +226,11 @@ priv fn mdct_backward_stats(x:[i32],vector:bool)->(i32,i32) {
         let invalid=std.simd.i32x8.to_array(signs)
         let ss=std.simd.i32x8.to_array(sums)
         for i in 0..8u64 {
-            if invalid[i]<0 {return mdct_backward_stats_scalar(x)}
+            if invalid[i]<0 {return celt_fixed_headroom_scalar(x)}
             peak=fix_max(peak,pp[i]);sum+=ss[i]
         }
         for i in at..n { peak=fix_max(peak,x[i].abs()); sum+=(x[i]>>11).abs() }
-    } else {return mdct_backward_stats_scalar(x)}
+    } else {return celt_fixed_headroom_scalar(x)}
     (peak,sum)
 }
 
@@ -240,7 +249,7 @@ priv fn celt_fixed_mdct_backward(m: CeltFixedMdct,mut k: CeltFixedMdctScratch,x:
         if wide&&lm==m.max_lm {QEXT_MDCT1920_FIRST[..]} else {QEXT_MDCT960[..]}
     } else {m.qtrig[..]}
     if wide&&lm!=m.max_lm {t-=1920}
-    let (peak,sum)=mdct_backward_stats(x[..n],wide||m.standard&&!m.qext&&n>=240)
+    let (peak,sum)=celt_fixed_headroom_stats(x[..n],wide||m.standard&&!m.qext&&n>=240)
     let pre=fix_max(0,29-celt_fix_logi(1+peak))
     let post=fix_min(pre,fix_max(0,19-celt_fix_logi(sum.abs())))
     let i=0u64

@@ -7,9 +7,18 @@ namespace opus
 priv fn celt_fix_sround(x:i32) -> i16 { fix_max(-32767,fix_min(32767,celt_fix_pshr(x,12))).to_i16() }
 
 @overflow(wrap)
-priv fn celt_fixed_plc_peak(x:[i16]) -> i32 {
+priv fn celt_fixed_peak16(x:[i16]) -> i32 {
     let m:i32=0
-    for v in x { m=fix_max(m,v.to_i32().abs()) }
+    let peak=std.simd.i32x8.splat(0)
+    let i=0u64
+    while i+8<=x.len() {
+        let v=std.simd.i32x8.widen_i16(std.simd.i16x8.load_slice(x,i))
+        let a=fixed_abs8(v)
+        peak=std.simd.i32x8.select(a>peak,a,peak)
+        i+=8
+    }
+    for v in std.simd.i32x8.to_array(peak) {m=fix_max(m,v)}
+    while i<x.len() {m=fix_max(m,x[i].to_i32().abs());i+=1}
     m
 }
 
@@ -111,13 +120,13 @@ priv fn celt_fixed_periodic_plc(mut s:CeltFixedDecoder,mode:CeltMode,m:CeltFixed
         celt_fixed_plc_fir(sig,s.lpc[c*24..c*24+24],mut exc[..length])
         let decay=s.decay[c]
         if !s.fold {
-            let shift=fix_max(0,2*celt_fix_logi(celt_fixed_plc_peak(exc[length-2*pitch..length]))-19)+if scale==2 {1} else {0}
+            let shift=fix_max(0,2*celt_fix_logi(celt_fixed_peak16(exc[length-2*pitch..length]))-19)+if scale==2 {1} else {0}
             let e1=celt_fixed_plc_energy(exc[length-pitch..length],shift)
             let e2=celt_fixed_plc_energy(exc[length-2*pitch..length-pitch],shift)
             decay=celt_fix_sqrt(celt_fix_frac(fix_min(e1,e2)>>1,e2))
             s.decay[c]=decay
         }
-        let sh=fix_max(0,2*celt_fix_logi(celt_fixed_plc_peak(exc[..length]))-19)+if scale==2 {1} else {0}
+        let sh=fix_max(0,2*celt_fix_logi(celt_fixed_peak16(exc[..length]))-19)+if scale==2 {1} else {0}
         let e0=celt_fixed_plc_energy(exc[length-pitch..length],sh)
         let k:u64=2
         while k<=length/pitch {
@@ -131,7 +140,7 @@ priv fn celt_fixed_periodic_plc(mut s:CeltFixedDecoder,mode:CeltMode,m:CeltFixed
         let offset=length-pitch
         let ext=n+overlap
         let attenuation=celt_fix_q15(fade,decay)
-        let shift1=fix_max(0,2*celt_fix_logi(celt_fix_q15(attenuation,celt_fixed_plc_peak(sig[24+offset..24+length])))-18)+if scale==2 {1} else {0}
+        let shift1=fix_max(0,2*celt_fix_logi(celt_fix_q15(attenuation,celt_fixed_peak16(sig[24+offset..24+length])))-18)+if scale==2 {1} else {0}
         let energy1:i32=0
         let j:u64=0
         for i in 0..ext {

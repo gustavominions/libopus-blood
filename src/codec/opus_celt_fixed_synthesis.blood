@@ -173,6 +173,29 @@ priv fn celt_fixed_pcm16(x:i32) -> i16 {
     fix_min(32767,fix_max(-32768,celt_fix_pshr(x,CELT_SIG_SHIFT))).to_i16()
 }
 
+@inline(always)
+@overflow(wrap)
+priv fn celt_fixed_preemphasis96_stereo(pcm:[i16],res:[i32],mut out:[i32],n:u64,span:u64,ov:u64,mem:[i32;2])->[i32;2] {
+    let c=celt_fixed_preemph_mode(96000,true)
+    let coef2=(c[2]<<18)+celt_fix_pshr(((1<<25)-c[3]*c[2])*c[2],7)
+    let m0=mem[0]
+    let m1=mem[1]
+    let is16=res.is_empty()
+    for i in 0..n {
+        let x0=if is16 {pcm[2*i].to_i32()<<CELT_SIG_SHIFT} else {fix_limit(res[2*i],-16777216,16777216)<<4}
+        let x1=if is16 {pcm[2*i+1].to_i32()<<CELT_SIG_SHIFT} else {fix_limit(res[2*i+1],-16777216,16777216)<<4}
+        let t0=celt_fix_q31(coef2,x0)<<1
+        let t1=celt_fix_q31(coef2,x1)<<1
+        let y0=t0+m0
+        let y1=t1+m1
+        out[ov+i]=y0
+        out[span+ov+i]=y1
+        m0=celt_fix_mul16(c[1],y0)-celt_fix_mul16(c[0],t0)
+        m1=celt_fix_mul16(c[1],y1)-celt_fix_mul16(c[0],t1)
+    }
+    [m0,m1]
+}
+
 @overflow(wrap)
 priv fn celt_fixed_deemphasis(rate:u64,x:[i32],mut pcm:[i16],stride:u64,downsample:u64,mem:i32,accum:bool) -> i32 {
     celt_fixed_deemphasis_mode(rate,x,mut pcm,stride,downsample,mem,accum,false)

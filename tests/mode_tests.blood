@@ -1780,8 +1780,8 @@ test "fixed mdct vector headroom matches scalar" {
                 seed=celt_rand(seed)
                 x[i]=if trial==0 {-2147483647i32} else if trial==1 {2147483647i32} else {fix_max(-2147483647,seed.to_i32()>>(trial%32).to_i32())}
             }
-            let (a,b)=mdct_backward_stats(x[..n],false)
-            let (c,d)=mdct_backward_stats(x[..n],true)
+            let (a,b)=celt_fixed_headroom_stats(x[..n],false)
+            let (c,d)=celt_fixed_headroom_stats(x[..n],true)
             assert a==c
             assert b==d
         }
@@ -1829,6 +1829,43 @@ test "fixed pvq register search matches scalar pulse order" {
             let got=fixed_pvq_greedy_registers(x[..n],mut work[..n],mut actual[..n],k,left,xy,energy,n==16)
             assert got==yy
             for j in 0..n {assert expected[j]==actual[j];assert y[j]==work[j]}
+        }
+    }
+}
+
+test "fixed plc vector peak matches signed scalar" {
+    let x=[0i16;240]
+    let seed:u32=0xe17c55a7
+    for n in [0u64,1,7,8,9,17,120,240] {
+        for trial in 0..64u64 {
+            let want=0i32
+            for i in 0..n {
+                seed=celt_rand(seed)
+                x[i]=if trial==0 {-32768i16} else {seed.to_i16()}
+                want=fix_max(want,x[i].to_i32().abs())
+            }
+            assert celt_fixed_peak16(x[..n])==want
+        }
+    }
+}
+
+test "wide fixed stereo preemphasis matches independent channels" {
+    let x16=[0i16;3840]
+    let x24=[0i32;3840]
+    let actual=[0i32;4320]
+    let expected=[0i32;4320]
+    let seed:u32=0xd7247c15
+    for n in [1u64,7,240,480,960,1920] {
+        let ov=240u64
+        let span=n+ov
+        for res24 in [false,true] {
+            for i in 0..2*n {seed=celt_rand(seed);x16[i]=seed.to_i16();seed=celt_rand(seed);x24[i]=seed.to_i32()>>5}
+            let mem=[seed.to_i32(),(seed>>1).to_i32()]
+            let want0=if res24 {celt_fixed_preemphasis24_mode(96000,true,x24[..2*n],mut expected[ov..span],2,1,mem[0])} else {celt_fixed_preemphasis_mode(96000,true,x16[..2*n],mut expected[ov..span],2,1,mem[0])}
+            let want1=if res24 {celt_fixed_preemphasis24_mode(96000,true,x24[1..2*n],mut expected[span+ov..2*span],2,1,mem[1])} else {celt_fixed_preemphasis_mode(96000,true,x16[1..2*n],mut expected[span+ov..2*span],2,1,mem[1])}
+            let got=if res24 {celt_fixed_preemphasis96_stereo([],x24[..2*n],mut actual[..2*span],n,span,ov,mem)} else {celt_fixed_preemphasis96_stereo(x16[..2*n],[],mut actual[..2*span],n,span,ov,mem)}
+            assert got==[want0,want1]
+            for i in 0..2*span {assert actual[i]==expected[i]}
         }
     }
 }

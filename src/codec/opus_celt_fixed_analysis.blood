@@ -170,8 +170,7 @@ priv fn celt_fixed_transient(x:[i32],len:u64,chans:u64,allow_weak:bool,tone_freq
     let out=CeltFixedTransient {}
     let half=len/2
     if half<=17 {return out}
-    let peak:i32=0
-    for i in 0..chans*len {peak=fix_max(peak,x[i].abs())}
+    let (peak,_)=celt_fixed_headroom_stats(x[..chans*len],true)
     let input_shift=fix_max(0,celt_fix_logi(1+peak)-14)
     let decay=if allow_weak {5} else {4}
     let metric:i32=0
@@ -186,7 +185,7 @@ priv fn celt_fixed_transient(x:[i32],len:u64,chans:u64,allow_weak:bool,tone_freq
             t[i]=fix_max(-32767,fix_min(32767,celt_fix_pshr(y,2))).to_i16()
         }
         for i in 0..12u64 {t[i]=0}
-        let shift=14-celt_fix_logi(fix_max(1,celt_fixed_plc_peak(t[..len])))
+        let shift=14-celt_fix_logi(fix_max(1,celt_fixed_peak16(t[..len])))
         if shift!=0 {for i in 0..len {t[i]=(t[i].to_i32()<<shift).to_i16()}}
         let mean:i32=0
         m0=0

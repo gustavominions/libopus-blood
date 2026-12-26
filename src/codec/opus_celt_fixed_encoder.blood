@@ -169,9 +169,16 @@ priv fn celt_fixed_encode_input(mut e:CeltFixedEncoder,mode:CeltMode,m:CeltFixed
     let total=bytes*8
     let peak=e.s.overlap_max
     let tail=cc*(n-ov)/e.upsample
-    for i in 0..tail {peak=fix_max(peak,if !res.is_empty() {res[i].abs()} else {pcm[i].to_i32().abs()})}
-    e.s.overlap_max=0
-    for i in tail..cc*n/e.upsample {e.s.overlap_max=fix_max(e.s.overlap_max,if !res.is_empty() {res[i].abs()} else {pcm[i].to_i32().abs()})}
+    let samples=cc*n/e.upsample
+    if !res.is_empty() {
+        let (a,_)=celt_fixed_headroom_stats(res[..tail],true)
+        let (b,_)=celt_fixed_headroom_stats(res[tail..samples],true)
+        peak=fix_max(peak,a)
+        e.s.overlap_max=b
+    } else {
+        peak=fix_max(peak,celt_fixed_peak16(pcm[..tail]))
+        e.s.overlap_max=celt_fixed_peak16(pcm[tail..samples])
+    }
     let silence=tell0==1 && fix_max(peak,e.s.overlap_max)==0
     if tell0==1 {r.bit_logp(silence,15)}
     let tell=tell0
@@ -187,12 +194,20 @@ priv fn celt_fixed_encode_input(mut e:CeltFixedEncoder,mode:CeltMode,m:CeltFixed
         r.s.total_bits+=(tell-r.tell()).to_u32()
     }
     celt_fixed_prefilter_prepare(mut e.pf,mode,cc)
-    for c in 0..cc {
-        let at=c*span
-        e.s.preemph[c]=if res.is_empty() {
-            celt_fixed_preemphasis_mode(mode.rate,mode.qext,pcm[c..],mut k.input[at+ov..at+span],cc,e.upsample,e.s.preemph[c])
-        } else {celt_fixed_preemphasis24_mode(mode.rate,mode.qext,res[c..],mut k.input[at+ov..at+span],cc,e.upsample,e.s.preemph[c])}
-        fixed_multi_copy(mut k.input[at..at+ov],e.pf.mem[(c+1)*1024*scale-ov..(c+1)*1024*scale])
+    if cc==2&&e.upsample==1&&mode.rate==96000&&mode.qext {
+        e.s.preemph=celt_fixed_preemphasis96_stereo(pcm,res,mut k.input,n,span,ov,e.s.preemph)
+        for c in 0..cc {
+            let at=c*span
+            fixed_multi_copy(mut k.input[at..at+ov],e.pf.mem[(c+1)*1024*scale-ov..(c+1)*1024*scale])
+        }
+    } else {
+        for c in 0..cc {
+            let at=c*span
+            e.s.preemph[c]=if res.is_empty() {
+                celt_fixed_preemphasis_mode(mode.rate,mode.qext,pcm[c..],mut k.input[at+ov..at+span],cc,e.upsample,e.s.preemph[c])
+            } else {celt_fixed_preemphasis24_mode(mode.rate,mode.qext,res[c..],mut k.input[at+ov..at+span],cc,e.upsample,e.s.preemph[c])}
+            fixed_multi_copy(mut k.input[at..at+ov],e.pf.mem[(c+1)*1024*scale-ov..(c+1)*1024*scale])
+        }
     }
     let tone=celt_fixed_tone_detect(k.input,span,cc,mode.rate,mut k.t)
     let tr=CeltFixedTransient {}
