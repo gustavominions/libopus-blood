@@ -3288,3 +3288,66 @@ test "neural preparation preserves queued recovery data" {
         assert v.state.pcm[1760+i].to_bits()==(v0.to_f32()/32768.0).to_bits()
     }
 }
+
+test "fixed plc filters preserve ordered scalar output" {
+    let seed=0x43a3c527u32
+    let lpc=[0i16;24]
+    let history=[0i32;24]
+    let sig=[0i16;2160]
+    let a=[0i16;2048]
+    let b=[0i32;2048]
+    let want=[0i32;2048]
+    let h=[0i16;2072]
+    for n in [1u64,3,4,7,8,31,120,960,1920] {
+        for j in 0..24u64 {seed=celt_rand(seed);lpc[j]=seed.to_i16();seed=celt_rand(seed);history[j]=seed.to_i32()}
+        for i in 0..n+24 {seed=celt_rand(seed);sig[i]=seed.to_i16()}
+        for i in 0..n {seed=celt_rand(seed);b[i]=seed.to_i32();want[i]=b[i]}
+        celt_fixed_plc_fir(sig,lpc,mut a[..n])
+        for i in 0..n {
+            let sum=sig[i+24].to_i64()<<12
+            for j in 0..24u64 {sum+=lpc[j].to_i64()*sig[i+23-j].to_i64()}
+            assert a[i]==celt_fix_sround(sum.to_i32())
+        }
+        for j in 0..24u64 {h[j]=-celt_fix_sround(history[j])}
+        for i in 0..n {
+            let sum=want[i].to_i64()
+            for j in 0..24u64 {
+                let p=lpc[j].to_i64()*h[23+i-j].to_i64()
+                sum+=if i<(n&~3u64) {p} else {-p}
+            }
+            want[i]=sum.to_i32()
+            h[i+24]=if i<(n&~3u64) {-celt_fix_sround(want[i])} else {celt_fix_sround(want[i])}
+        }
+        celt_fixed_plc_iir(mut b[..n],lpc,history)
+        for i in 0..n {assert b[i]==want[i]}
+    }
+}
+
+test "fixed plc energy and saturation preserve scalar values" {
+    let seed=0x41ad9f52u32
+    let x=[0i32;2160]
+    let a=[0i32;2160]
+    let b=[0i16;2160]
+    for n in [1u64,7,8,9,120,960,2160] {
+        let peak=0i32
+        for i in 0..n {
+            seed=celt_rand(seed);x[i]=seed.to_i32();a[i]=x[i]
+            b[i]=seed.to_i16()
+            peak=fix_max(peak,celt_fixed_sig_sat(x[i]).abs())
+        }
+        assert celt_fixed_plc_sat_peak(mut a[..n])==peak
+        for i in 0..n {assert a[i]==celt_fixed_sig_sat(x[i])}
+        for sh in [0i32,1,3,7,12,17] {
+            let e=1i64
+            let f=0i64
+            for i in 0..n {
+                let v=b[i].to_i32()
+                let w=celt_fix_sround(a[i]).to_i32()
+                e+=((v*v)>>sh).to_i64()
+                f+=((w*w)>>sh).to_i64()
+            }
+            assert celt_fixed_plc_energy(b[..n],sh)==e.to_i32()
+            assert celt_fixed_plc_sig_energy(a[..n],sh)==f.to_i32()
+        }
+    }
+}

@@ -1,0 +1,26 @@
+namespace opus
+@overflow(wrap)
+pub fn main()->u8 needs {std.sys.Stdio,std.sys.Env} fails {std.sys.IoError} {
+    let args=std.os.args()
+    if args.len()!=1 {return 1}
+    let n=std.num.parse_u64(args[0])??0
+    if n==0||n>2160 {return 2}
+    let a=[0i16;2184]
+    let taps=[0i16;24]
+    let history=[0i32;24]
+    let x=[0i32;2160]
+    let seed=0x6b1c9473u32
+    for i in 0..a.len() {seed=celt_rand(seed);a[i]=seed.to_i16()}
+    for i in 0..24u64 {seed=celt_rand(seed);taps[i]=seed.to_i16()>>5;seed=celt_rand(seed);history[i]=seed.to_i32()>>5}
+    let h=0u64
+    for j in 0..4096u64 {
+        let i=j%n
+        for i in 0..n {x[i]=a[i].to_i32()<<4}
+        a[i]=-a[i]
+        celt_fixed_plc_iir(mut x[..n],taps,history)
+        h+=x[i].to_u32().to_u64()
+    }
+    for i in 0..n {h+=x[i].to_u32().to_u64()}
+    std.sys.Stdio.write_out(std.bytes.of_str("$h\n"))?
+    0
+}

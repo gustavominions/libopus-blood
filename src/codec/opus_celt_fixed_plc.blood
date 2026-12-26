@@ -24,9 +24,24 @@ priv fn celt_fixed_peak16(x:[i16]) -> i32 {
 
 @overflow(wrap)
 priv fn celt_fixed_plc_energy(x:[i16],shift:i32) -> i32 {
-    let e:i32=1
-    for v in x { e+=(v.to_i32()*v.to_i32())>>shift }
-    e
+    let e=std.simd.i32x8.splat(0)
+    let sh=std.simd.i32x8.splat(shift)
+    let i=0u64
+    while i+8<=x.len() {
+        let v=std.simd.i32x8.widen_i16(std.simd.i16x8.load_slice(x,i))
+        e+=(v*v)>>sh
+        i+=8
+    }
+    let sum=1+std.simd.i32x8.reduce_add(e)
+    while i<x.len() {let v=x[i].to_i32();sum+=(v*v)>>shift;i+=1}
+    sum
+}
+
+@inline(always)
+@overflow(wrap)
+priv fn celt_fixed_plc_dot24(x:[i16],i:u64,lo:simd<i16,16>,hi:simd<i16,8>)->i32 {
+    std.simd.i32x8.reduce_add(std.simd.i16x16.madd(std.simd.i16x16.load_slice(x,i),lo))+
+    std.simd.i32x4.reduce_add(std.simd.i16x8.madd(std.simd.i16x8.load_slice(x,i+16),hi))
 }
 
 @overflow(wrap)
@@ -41,22 +56,49 @@ priv fn celt_fixed_plc_fir(sig:[i16],lpc:[i16],mut exc:[i16]) {
 @overflow(wrap)
 priv fn celt_fixed_plc_iir(mut x:[i32],lpc:[i16],history:[i32]) {
     let y=[0i16;2184]
-    for j in 0..24u64 { y[j]=-celt_fix_sround(history[j]) }
+    // four shifted tap rows keep the old-history work outside the feedback chain.
+    let taps=[[0i16;24];4]
+    for j in 0..24u64 {
+        y[j]=-celt_fix_sround(history[j])
+        for k in 0..4u64 {if j>=k {taps[k][j]=lpc[23+k-j]}}
+    }
+    let lo0=std.simd.i16x16.load_slice(taps[0],0)
+    let hi0=std.simd.i16x8.load_slice(taps[0],16)
+    let lo1=std.simd.i16x16.load_slice(taps[1],0)
+    let hi1=std.simd.i16x8.load_slice(taps[1],16)
+    let lo2=std.simd.i16x16.load_slice(taps[2],0)
+    let hi2=std.simd.i16x8.load_slice(taps[2],16)
+    let lo3=std.simd.i16x16.load_slice(taps[3],0)
+    let hi3=std.simd.i16x8.load_slice(taps[3],16)
+    let l0=lpc[0].to_i32()
+    let l1=lpc[1].to_i32()
+    let l2=lpc[2].to_i32()
     let full=x.len()&~3u64
-    for i in 0..full {
-        let sum=x[i]
-        for j in 0..24u64 { sum+=lpc[j].to_i32()*y[24+i-1-j].to_i32() }
-        y[i+24]=-celt_fix_sround(sum)
-        x[i]=sum
+    let i=0u64
+    while i<full {
+        let a=std.simd.i16x16.load_slice(y,i)
+        let b=std.simd.i16x8.load_slice(y,i+16)
+        let s0=x[i]+std.simd.i32x8.reduce_add(std.simd.i16x16.madd(a,lo0))+std.simd.i32x4.reduce_add(std.simd.i16x8.madd(b,hi0))
+        let s1=x[i+1]+std.simd.i32x8.reduce_add(std.simd.i16x16.madd(a,lo1))+std.simd.i32x4.reduce_add(std.simd.i16x8.madd(b,hi1))
+        let s2=x[i+2]+std.simd.i32x8.reduce_add(std.simd.i16x16.madd(a,lo2))+std.simd.i32x4.reduce_add(std.simd.i16x8.madd(b,hi2))
+        let s3=x[i+3]+std.simd.i32x8.reduce_add(std.simd.i16x16.madd(a,lo3))+std.simd.i32x4.reduce_add(std.simd.i16x8.madd(b,hi3))
+        let r0=-celt_fix_sround(s0)
+        s1+=l0*r0.to_i32()
+        let r1=-celt_fix_sround(s1)
+        s2+=l1*r0.to_i32()+l0*r1.to_i32()
+        let r2=-celt_fix_sround(s2)
+        s3+=l2*r0.to_i32()+l1*r1.to_i32()+l0*r2.to_i32()
+        let r3=-celt_fix_sround(s3)
+        y[i+24]=r0;y[i+25]=r1;y[i+26]=r2;y[i+27]=r3
+        x[i]=s0;x[i+1]=s1;x[i+2]=s2;x[i+3]=s3
+        i+=4
     }
     for i in full..x.len() {
-        let sum=x[i]
-        for j in 0..24u64 { sum-=lpc[j].to_i32()*y[24+i-1-j].to_i32() }
+        let sum=x[i]-celt_fixed_plc_dot24(y,i,lo0,hi0)
         y[i+24]=celt_fix_sround(sum)
         x[i]=sum
     }
 }
-
 @overflow(wrap)
 priv fn celt_fixed_plc_fold(mut s:CeltFixedDecoder,m:CeltFixedMdct,n:u64) {
     let overlap=m.overlap
@@ -74,6 +116,39 @@ priv fn celt_fixed_plc_fold(mut s:CeltFixedDecoder,m:CeltFixedMdct,n:u64) {
             s.mem[at+i]=celt_fix_mul16(celt_plc_window(m,i),tmp[overlap-1-i])+celt_fix_mul16(celt_plc_window(m,overlap-1-i),tmp[i])
         }
     }
+}
+
+@overflow(wrap)
+priv fn celt_fixed_plc_sat_peak(mut v:[i32])->i32 {
+    let peak=std.simd.i32x8.splat(0)
+    let i=0u64
+    while i+8<=v.len() {
+        let x=std.simd.i32x8.clamp(std.simd.i32x8.load_slice(v,i),-CELT_FIX_SIG_SAT,CELT_FIX_SIG_SAT)
+        std.simd.i32x8.store_slice(x,mut v,i)
+        let a=fixed_abs8(x)
+        peak=std.simd.i32x8.select(a>peak,a,peak)
+        i+=8
+    }
+    let p=0i32
+    for a in std.simd.i32x8.to_array(peak) {p=fix_max(p,a)}
+    while i<v.len() {v[i]=celt_fixed_sig_sat(v[i]);p=fix_max(p,v[i].abs());i+=1}
+    p
+}
+
+@overflow(wrap)
+priv fn celt_fixed_plc_sig_energy(v:[i32],shift:i32)->i32 {
+    let sum=std.simd.i32x8.splat(0)
+    let sh=std.simd.i32x8.splat(shift)
+    let i=0u64
+    while i+8<=v.len() {
+        let x=(std.simd.i32x8.load_slice(v,i)+std.simd.i32x8.splat(2048))>>std.simd.i32x8.splat(12)
+        x=std.simd.i32x8.clamp(x,-32767,32767)
+        sum+=(x*x)>>sh
+        i+=8
+    }
+    let e=std.simd.i32x8.reduce_add(sum)
+    while i<v.len() {let x=celt_fix_sround(v[i]).to_i32();e+=(x*x)>>shift;i+=1}
+    e
 }
 
 @overflow(wrap)
@@ -153,18 +228,10 @@ priv fn celt_fixed_periodic_plc(mut s:CeltFixedDecoder,mode:CeltModeView,m:CeltF
         let old=[0i32;24]
         for i in 0..24u64 { old[i]=s.mem[at-24+i] }
         celt_fixed_plc_iir(mut s.mem[at..at+ext],s.lpc[c*24..c*24+24],old)
-        let peak:i32=0
-        for i in 0..ext {
-            s.mem[at+i]=celt_fixed_sig_sat(s.mem[at+i])
-            peak=fix_max(peak,s.mem[at+i].abs())
-        }
+        let peak=celt_fixed_plc_sat_peak(mut s.mem[at..at+ext])
         let shift2=fix_max(shift1,fix_max(0,2*celt_fix_logi(celt_fix_sround(peak).to_i32())-18)+if scale==2 {1} else {0})
         energy1>>=shift2-shift1
-        let energy2:i32=0
-        for i in 0..ext {
-            let v=celt_fix_sround(s.mem[at+i]).to_i32()
-            energy2+=(v*v)>>shift2
-        }
+        let energy2=celt_fixed_plc_sig_energy(s.mem[at..at+ext],shift2)
         if energy1<=energy2>>2 { for i in 0..ext { s.mem[at+i]=0 } }
         else if energy1<energy2 {
             let ratio=celt_fix_sqrt(celt_fix_frac((energy1>>1)+1,energy2+1))
