@@ -507,12 +507,14 @@ priv fn fixed_enc_packet_core(mut e:OpusFixedEncoderState,mode:CeltMode,mdct:Cel
         let toc: u8 = 0
         let used = fixed_enc_frame(mut e,mode,mdct, mut k, 0, n, job, info, mut toc, 0)
         k.sizes[0]=used
-        if used!=0&&!k.celt.is_empty()&&k.celt[0].qext_len!=0 {fixed_enc_save_qext(mut k,0)}
         if used==0 {
             out[0] = toc
             return .Some(1)
         }
-        if k.qext_used!=0 {return enc_pack_qext(toc,k.frames,k.sizes[..1],limit.to_u64(),!c.vbr,mut out,k.qext_data[..k.qext_used],k.qext_sizes[..1],[],0)}
+        if !k.celt.is_empty()&&k.celt[0].qext_len!=0 {
+            let ext=k.celt[0].qext_len
+            return enc_pack_qext_single(toc,k.frames,used,limit.to_u64(),!c.vbr,mut out,k.celt[0].qext.buf[..ext])
+        }
         return enc_pack(toc,k.frames,k.sizes[..1],limit.to_u64(),!c.vbr,mut out)
     }
 
@@ -571,7 +573,7 @@ priv fn fixed_enc_packet_core(mut e:OpusFixedEncoderState,mode:CeltMode,mdct:Cel
 
 priv fn fixed_enc_save_qext(mut k:OpusFixedEncScratch,frame:u64) {
     let n=k.celt[0].qext_len
-    opus_copy_bytes(mut k.qext_data[k.qext_used..k.qext_used+n],k.celt[0].qext.output())
+    opus_copy_bytes(mut k.qext_data[k.qext_used..k.qext_used+n],k.celt[0].qext.buf[..k.celt[0].qext.s.storage])
     k.qext_sizes[frame]=n
     k.qext_used+=n
 }

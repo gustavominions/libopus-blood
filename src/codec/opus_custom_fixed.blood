@@ -183,10 +183,10 @@ priv fn custom_fixed_encode_input(mut e:OpusCustomFixedEncoder,pcm:[i16],res:[i3
     let bytes=if res.is_empty() {celt_fixed_encode_frame(mut e.codec,e.mode,e.mdct,mut e.scratch,mut r,pcm,n,limit)}
         else {celt_fixed_encode_res24(mut e.codec,e.mode,e.mdct,mut e.scratch,mut r,res,n,limit)}
     if bytes<2 {return .None}
-    let encoded=r.output()
+    let encoded=r.buf[..r.s.storage]
     if e.codec.qext&&e.scratch.qext_len!=0 {
         let len=e.scratch.qext_len
-        return enc_pack_qext(output[0],encoded[..bytes],[bytes],output.len(),false,mut output,e.scratch.qext.output()[..len],[len],[],0)
+        return enc_pack_qext(output[0],encoded[..bytes],[bytes],output.len(),false,mut output,e.scratch.qext.buf[..e.scratch.qext.s.storage][..len],[len],[],0)
     }
     for i in 0..bytes {output[header+i]=encoded[i]}
     .Some(header+bytes)

@@ -1988,3 +1988,80 @@ priv fn fixed_convert16_reference()->bool {
 test "fixed bulk pcm conversion matches scalar" {
     assert fixed_convert16_reference()
 }
+
+test "single qext extension packing matches general packing" {
+    let frames=[7u8;64]
+    let payload=[9u8;1020]
+    let a=[0u8;3826]
+    let b=[0u8;3826]
+    for len in [1u64,2,253,254,255,256,508,509,510,511,1020] {
+        for limit in [100u64,320,640,1100,1276,3826] {
+            for pad in [false,true] {
+                let expected=enc_pack_extensions(0xfc,frames,[64u64],limit,pad,mut a,payload[..len],[opus.packet.PacketExtension {id:124,frame:0,offset:0,len}])
+                let actual=enc_pack_qext(0xfc,frames,[64u64],limit,pad,mut b,payload[..len],[len],[],0)
+                assert expected==actual
+                if actual is .Some(n) {for i in 0..n {assert a[i]==b[i]}}
+            }
+        }
+    }
+}
+
+@overflow(wrap)
+priv fn qext_realtime_allocs(n:u64)->bool {
+    let e=match OpusEncoder.new(96000,2,.LowDelay) {.Some(v)=>v,_=>return false}
+    let f=match OpusFixedEncoder.new_qext(96000,2,.LowDelay,true) {.Some(v)=>v,_=>return false}
+    let config=OpusConfig {bitrate:256000,complexity:9,signal:.Music,vbr:false,bandwidth:.Auto}
+    e.configure(config);e.set_qext(true)
+    f.configure(config);f.set_qext(true)
+    let k=OpusEncScratch.new()
+    let fk=OpusFixedEncScratch.new()
+    let signal=[0i16;23040]
+    let out=[0u8;22950]
+    let seed:u32=0x418bd721
+    for i in 0..signal.len() {seed=celt_rand(seed);signal[i]=(((seed>>16).to_i32()-32768)>>3).to_i16()}
+    for i in 0..8u64 {
+        if e.encode(mut k,signal[..n],mut out).is_none()||f.encode(mut fk,signal[..n],mut out).is_none() {return false}
+    }
+    let allocs=std.perf.heap_allocs()
+    for i in 0..16u64 {
+        if e.encode(mut k,signal[..n],mut out).is_none()||f.encode(mut fk,signal[..n],mut out).is_none() {return false}
+    }
+    std.perf.heap_allocs()==allocs
+}
+
+test "qext encoding reuses packet buffers" {
+    assert qext_realtime_allocs(3840)
+    assert qext_realtime_allocs(23040)
+}
+
+test "multiple qext extensions match general packing" {
+    let body=[7u8;48]
+    let payload=[0u8;2048]
+    let a=[0u8;3826]
+    let b=[0u8;3826]
+    for i in 0..payload.len() {payload[i]=(i%251).to_u8()}
+    for frames in 1..7u64 {
+        for mask in 1..(1u64<<frames) {
+            let sizes=[8u64;6]
+            let ext_sizes=[0u64;6]
+            let exts=[opus.packet.PacketExtension {id:124,frame:0,len:0,offset:0},opus.packet.PacketExtension {id:124,frame:0,len:0,offset:0},opus.packet.PacketExtension {id:124,frame:0,len:0,offset:0},opus.packet.PacketExtension {id:124,frame:0,len:0,offset:0},opus.packet.PacketExtension {id:124,frame:0,len:0,offset:0},opus.packet.PacketExtension {id:124,frame:0,len:0,offset:0}]
+            let count=0u64
+            let total=0u64
+            for f in 0..frames {
+                if mask&(1u64<<f)!=0 {
+                    let n=253+f
+                    ext_sizes[f]=n
+                    exts[count]=opus.packet.PacketExtension {id:124,frame:f,len:n,offset:total}
+                    count+=1
+                    total+=n
+                }
+            }
+            for pad in [false,true] {
+                let expected=enc_pack_extensions(0xfc,body[..8*frames],sizes[..frames],3826,pad,mut a,payload[..total],exts[..count])
+                let actual=enc_pack_qext(0xfc,body[..8*frames],sizes[..frames],3826,pad,mut b,payload[..total],ext_sizes[..frames],[],0)
+                assert expected==actual
+                if actual is .Some(n) {for i in 0..n {assert b[i]==a[i]}}
+            }
+        }
+    }
+}

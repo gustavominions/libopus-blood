@@ -226,11 +226,11 @@ pub fn OpusCustomEncoder.encode(mut e: OpusCustomEncoder, pcm: [f32], mut output
         bytes=custom_dynamic_encode(mut e.dynamic[0],mut e.codec,mut range,pcm,n,limit,e.coded,e.start,e.end)
     }
     if bytes<2 { return .None }
-    let encoded = range.output()
+    let encoded = range.buf[..range.s.storage]
     if e.codec.qext&&e.dynamic[0].scratch.qext_len!=0 {
         let q=e.dynamic[0].scratch.qext
         let len=e.dynamic[0].scratch.qext_len
-        return enc_pack_qext(output[0],encoded[..bytes],[bytes],output.len(),false,mut output,q.output()[..len],[len],[],0)
+        return enc_pack_qext(output[0],encoded[..bytes],[bytes],output.len(),false,mut output,q.buf[..q.s.storage][..len],[len],[],0)
     }
     for i in 0..bytes { output[header+i] = encoded[i] }
     .Some(bytes+header)

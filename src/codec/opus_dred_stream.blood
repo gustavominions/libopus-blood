@@ -220,16 +220,24 @@ priv fn enc_pack_extension(toc:u8,frames:[u8],sizes:[u64],limit:u64,pad:bool,mut
 @overflow(wrap)
 priv fn enc_pack_extensions(toc:u8,frames:[u8],sizes:[u64],limit:u64,pad:bool,mut out:[u8],data:[u8],extensions:[opus.packet.PacketExtension]) -> Option<u64> {
     let ext=opus.packet.generate_extensions(data,extensions,sizes.len(),limit,false)?
+    let (ext_at,total)=enc_pack_extension_layout(toc,frames,sizes,limit,pad,mut out,ext.len())?
+    opus_copy_bytes(mut out[ext_at..total],ext)
+    .Some(total)
+}
+
+@overflow(wrap)
+priv fn enc_pack_extension_layout(toc:u8,frames:[u8],sizes:[u64],limit:u64,pad:bool,mut out:[u8],ext_len:u64)->Option<(u64,u64)> {
+    if ext_len==0 {return .None}
     let body:u64=0
     let same=true
     for n in sizes {body+=n;if n!=sizes[0] {same=false}}
     let base=body+2
     if !same {for n in sizes[..sizes.len()-1] {base+=if n<252 {1} else {2}}}
-    let hdr=1+(ext.len()-1)/254
-    if base+ext.len()+hdr>limit||limit>out.len() {return .None}
-    let spare=if pad {limit-base} else {ext.len()+hdr}
+    let hdr=1+(ext_len-1)/254
+    if base+ext_len+hdr>limit||limit>out.len() {return .None}
+    let spare=if pad {limit-base} else {ext_len+hdr}
     let hdr=1+(spare-1)/255
-    if spare<hdr+ext.len() {return .None}
+    if spare<hdr+ext_len {return .None}
     out[0]=toc|3
     out[1]=sizes.len().to_u8()|0x40|if same {0} else {0x80}
     let at:u64=2
@@ -238,8 +246,7 @@ priv fn enc_pack_extensions(toc:u8,frames:[u8],sizes:[u64],limit:u64,pad:bool,mu
     if !same {for n in sizes[..sizes.len()-1] {enc_write_size(n,mut out,mut at)}}
     opus_copy_bytes(mut out[at..at+body],frames[..body])
     at+=body
-    let ext_at=base+spare-ext.len()
+    let ext_at=base+spare-ext_len
     for i in at..ext_at {out[i]=1}
-    opus_copy_bytes(mut out[ext_at..ext_at+ext.len()],ext)
-    .Some(base+spare)
+    .Some((ext_at,base+spare))
 }
