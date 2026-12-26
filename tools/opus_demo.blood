@@ -5,6 +5,7 @@ namespace opus.tools.demo
 priv struct Options {
     encode_only:bool=false
     decode_only:bool=false
+    fixed:bool=false
     application:opus.OpusApplication=.Audio
     rate:u64=48000
     channels:u64=2
@@ -85,6 +86,7 @@ priv fn options(args:[str])->Option<Options> {
         else if flag=="-24" {o.bytes=3}
         else if flag=="-f32" {o.bytes=4}
         else if flag=="-inbandfec" {o.config.fec=true}
+        else if flag=="-fixed"&&o.decode_only {o.fixed=true}
         else if flag=="-qext" {o.qext=true}
         else if flag=="-loss"&&i<end {o.config.loss=number(args[i])?;i+=1}
         else if flag=="-sim_loss"&&i<end {let v=try {std.num.parse_f64(args[i])?} catch {_=>return .None};if !v.is_finite()||v<0.0||v>100.0 {return .None};o.sim_loss=v.to_f32()*0.01;i+=1}
@@ -126,6 +128,7 @@ priv fn options(args:[str])->Option<Options> {
         } else {return .None}
     }
     if o.duration==0||o.payload==0||o.payload>15000||o.complexity<0||o.complexity>10||o.config.loss<0||o.config.loss>100||o.dred>104||o.osce_bwe&&o.rate!=48000||o.sweep!=0&&o.config.bitrate<=0||o.sweep== -2147483648 {return .None}
+    if o.fixed&&(o.bytes!=2||o.weights!=""||o.dred!=0||o.osce_bwe||o.sim_loss>=0.0) {return .None}
     .Some(o)
 }
 
@@ -298,6 +301,56 @@ priv fn decode_run(o:Options,input:std.os.Fd,output:std.os.Fd)->u8 needs {std.sy
         let n=match dec.decode24(mut scratch,b.view_of(),mut pcm) {.Some(v)=>v,_=>return 1}
         if check&&rng!=0&&dec.final_range()!=rng {return 1}
         write_pcm(output,pcm[..n*o.channels],o.bytes,mut out)?
+        lost=0
+        check=true
+    }
+    0
+}
+
+@overflow(wrap)
+priv fn write_fixed_pcm(fd:std.os.Fd,pcm:[i16],mut b:std.bytes.Bytes) needs {std.sys.Fs} fails {std.sys.IoError} {
+    b.clear()
+    for v in pcm {
+        let x=std.num.max(-32767i16,v).to_u16()
+        b.push_byte(x.to_u8())
+        b.push_byte((x>>8).to_u8())
+    }
+    std.sys.Fs.write_all(fd,b.view_of())?
+}
+
+priv fn fixed_decode_run(o:Options,input:std.os.Fd,output:std.os.Fd)->u8 needs {std.sys.Fs} fails {std.sys.IoError} {
+    let dec=match opus.OpusFixedDecoder.new_rate(o.rate,o.channels) {.Some(v)=>v,_=>return 1}
+    if !dec.set_complexity(o.complexity) {return 1}
+    dec.set_ignore_extensions(o.ignore_extensions)
+    let scratch=opus.OpusFixedScratch.new()
+    let pcm=Vec.filled(o.rate*120/1000*o.channels,0i16)
+    let b=std.bytes.Bytes.with_capacity(o.payload)
+    let out=std.bytes.Bytes.with_capacity(pcm.len()*2)
+    let loss=match Loss.new(o,.None)? {.Some(v)=>v,_=>return 1}
+    let lost=0u64
+    let check=false
+    loop {
+        if !read_chunk(input,mut b,4)? {return if b.is_empty() {0} else {1}}
+        let len=field(b.view_of()).to_u64()
+        if len>o.payload||!read_chunk(input,mut b,4)? {return 1}
+        let rng=field(b.view_of())
+        if !read_chunk(input,mut b,len)? {return 1}
+        let simulated=loss.next()
+        if len==0||simulated {lost+=1;check=false;continue}
+        for i in 0..lost {
+            let duration=dec.last_packet_duration()
+            if duration==0||duration*o.channels>pcm.len() {return 1}
+            let n=if i+1==lost&&opus.opus_packet_has_lbrr(b.view_of())==.Some(true) {
+                dec.decode_fec(mut scratch,b.view_of(),duration,mut pcm) ?? 0
+            } else {
+                dec.conceal(mut scratch,duration,mut pcm)
+            }
+            if n==0 {return 1}
+            write_fixed_pcm(output,pcm[..n*o.channels],mut out)?
+        }
+        let n=match dec.decode(mut scratch,b.view_of(),mut pcm) {.Some(v)=>v,_=>return 1}
+        if check&&rng!=0&&dec.final_range()!=rng {return 1}
+        write_fixed_pcm(output,pcm[..n*o.channels],mut out)?
         lost=0
         check=true
     }
@@ -496,7 +549,7 @@ priv fn encode_run(o:Options,input:std.os.Fd,output:std.os.Fd)->u8 needs {std.sy
 }
 
 priv fn usage()->u8 needs {std.sys.Stdio} fails {std.sys.IoError} {
-    std.sys.Stdio.write_err_bytes(std.bytes.of_str("usage: opus_demo [-e] application rate channels bitrate [options] input output\n       opus_demo -d rate channels [options] input output\noptions: -16 -24 -f32 -cbr -cvbr -framesize -bandwidth -complexity -dec_complexity -max_payload -forcemono -dtx -inbandfec -qext -ignore_extensions -loss -sim_loss -lossfile -enc_loss -delayed-decision -dred -weights -enable_osce_bwe -sweep -sweep_max -random_fec -random_framesize -silk8k_test -silk12k_test -silk16k_test -silk_bw_switch_test -hybrid24k_test -hybrid48k_test -celt_test -celt_hq_test -silk_random_switching -osce_test_bitrate_switching -osce_test_mode_switching\n"))?
+    std.sys.Stdio.write_err_bytes(std.bytes.of_str("usage: opus_demo [-e] application rate channels bitrate [options] input output\n       opus_demo -d rate channels [options] input output\noptions: -16 -24 -f32 -fixed -cbr -cvbr -framesize -bandwidth -complexity -dec_complexity -max_payload -forcemono -dtx -inbandfec -qext -ignore_extensions -loss -sim_loss -lossfile -enc_loss -delayed-decision -dred -weights -enable_osce_bwe -sweep -sweep_max -random_fec -random_framesize -silk8k_test -silk12k_test -silk16k_test -silk_bw_switch_test -hybrid24k_test -hybrid48k_test -celt_test -celt_hq_test -silk_random_switching -osce_test_bitrate_switching -osce_test_mode_switching\n"))?
     1
 }
 
@@ -509,5 +562,5 @@ pub fn main()->u8 needs {std.sys.Stdio,std.sys.Env,std.sys.Fs} fails {std.sys.Io
     defer {std.sys.Fs.close_quiet(move input)}
     let output=std.sys.Fs.open(args[end+1],.Truncate)?
     defer {std.sys.Fs.close_quiet(move output)}
-    if o.decode_only {decode_run(o,input,output)?} else {encode_run(o,input,output)?}
+    if o.fixed {fixed_decode_run(o,input,output)?} else if o.decode_only {decode_run(o,input,output)?} else {encode_run(o,input,output)?}
 }
