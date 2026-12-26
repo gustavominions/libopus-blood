@@ -21,12 +21,26 @@ priv fn celt_fixed_spread(mode:CeltMode,x:[i32],mut s:CeltFixedSpread,previous:i
             if width<=8 { continue }
             let at=c*n+(mode.bands[i].to_u64()<<lm)
             let t=[0i32;3]
-            for j in at..at+width {
+            let j=at
+            let norm=std.simd.i32x8.splat(CELT_NORM_SHIFT-14)
+            let half=std.simd.i32x8.splat(16)
+            let mult=std.simd.i32x8.splat(width.to_i32())
+            let qshift=std.simd.i32x8.splat(15)
+            while j+8<=at+width {
+                let v=((std.simd.i32x8.load_slice(x,j)>>norm)<<half)>>half
+                let q=((v*v)>>qshift)*mult
+                t[0]+=(q<std.simd.i32x8.splat(2048)).bitmask().popcount().to_i32()
+                t[1]+=(q<std.simd.i32x8.splat(512)).bitmask().popcount().to_i32()
+                t[2]+=(q<std.simd.i32x8.splat(128)).bitmask().popcount().to_i32()
+                j+=8
+            }
+            while j<at+width {
                 let v=x[j]>>(CELT_NORM_SHIFT-14)
                 let q=celt_fix_q15(v,v)*width.to_i32()
                 if q<2048 {t[0]+=1}
                 if q<512 {t[1]+=1}
                 if q<128 {t[2]+=1}
+                j+=1
             }
             if i.to_i32()>mode.logn.len().to_i32()-4 { hf+=32*(t[0]+t[1])/width.to_i32() }
             for j in 0..3u64 { if 2*t[j]>=width.to_i32() {sum+=weight[i]} }
@@ -56,11 +70,25 @@ priv fn celt_fixed_stereo_analysis(mode:CeltMode,x:[i32],lm:u64) -> bool {
     let at=mode.bands[13].to_u64()<<lm
     let lr:i32=1
     let ms:i32=1
-    for j in 0..at {
+    let lsum=std.simd.i32x8.splat(0)
+    let msum=std.simd.i32x8.splat(0)
+    let shift=std.simd.i32x8.splat(CELT_NORM_SHIFT-14)
+    let j=0u64
+    while j+8<=at {
+        let l=std.simd.i32x8.load_slice(x,j)>>shift
+        let r=std.simd.i32x8.load_slice(x,n+j)>>shift
+        lsum+=fixed_abs8(l)+fixed_abs8(r)
+        msum+=fixed_abs8(l+r)+fixed_abs8(l-r)
+        j+=8
+    }
+    for v in std.simd.i32x8.to_array(lsum) {lr+=v}
+    for v in std.simd.i32x8.to_array(msum) {ms+=v}
+    while j<at {
         let l=x[j]>>(CELT_NORM_SHIFT-14)
         let r=x[n+j]>>(CELT_NORM_SHIFT-14)
         lr+=l.abs()+r.abs()
         ms+=(l+r).abs()+(l-r).abs()
+        j+=1
     }
     ms=celt_fix_mul16(23170,ms)
     let thetas=if lm<=1 {5} else {13}
@@ -68,10 +96,27 @@ priv fn celt_fixed_stereo_analysis(mode:CeltMode,x:[i32],lm:u64) -> bool {
 }
 
 
+@inline(always)
+@overflow(wrap)
+priv fn fixed_abs8(v:simd<i32,8>)->simd<i32,8> {
+    let s=v>>std.simd.i32x8.splat(31)
+    (v^s)-s
+}
+
 @overflow(wrap)
 priv fn celt_fixed_l1(x:[i32],bias:i32) -> i32 {
     let sum:i32=0
-    for v in x {sum+=(v>>(CELT_NORM_SHIFT-14)).to_i16().to_i32().abs()}
+    let acc=std.simd.i32x8.splat(0)
+    let norm=std.simd.i32x8.splat(CELT_NORM_SHIFT-14)
+    let half=std.simd.i32x8.splat(16)
+    let j=0u64
+    while j+8<=x.len() {
+        let v=((std.simd.i32x8.load_slice(x,j)>>norm)<<half)>>half
+        acc+=fixed_abs8(v)
+        j+=8
+    }
+    for v in std.simd.i32x8.to_array(acc) {sum+=v}
+    while j<x.len() {sum+=(x[j]>>(CELT_NORM_SHIFT-14)).to_i16().to_i32().abs();j+=1}
     sum+celt_fix_mul16(bias,sum)
 }
 

@@ -4,15 +4,45 @@ namespace opus
 
 @overflow(wrap)
 priv fn celt_fixed_haar(mut x: [i32],n0: u64,stride: u64) {
-    for i in 0..stride {
-        for j in 0..n0/2 {
-            let a=stride*2*j+i
+    let coeff=std.simd.i32x8.splat(1518500224)
+    let pairs=n0/2
+    let j=0u64
+    if stride==1||stride==2||stride==4 {
+        let group=4/stride
+        while j+group<=pairs {
+            let at=2*stride*j
+            let v=std.simd.i32x8.to_array(celt_q31x8(coeff,std.simd.i32x8.load_slice(x,at)))
+            let out=match stride {
+                1=>[v[0]+v[1],v[0]-v[1],v[2]+v[3],v[2]-v[3],v[4]+v[5],v[4]-v[5],v[6]+v[7],v[6]-v[7]],
+                2=>[v[0]+v[2],v[1]+v[3],v[0]-v[2],v[1]-v[3],v[4]+v[6],v[5]+v[7],v[4]-v[6],v[5]-v[7]],
+                _=>[v[0]+v[4],v[1]+v[5],v[2]+v[6],v[3]+v[7],v[0]-v[4],v[1]-v[5],v[2]-v[6],v[3]-v[7]]
+            }
+            std.simd.i32x8.store_slice(std.simd.i32x8.from_array(out),mut x,at)
+            j+=group
+        }
+    }
+    while j<pairs {
+        let at=2*stride*j
+        let i=0u64
+        while i+8<=stride {
+            let a=at+i
+            let b=a+stride
+            let p=celt_q31x8(coeff,std.simd.i32x8.load_slice(x,a))
+            let q=celt_q31x8(coeff,std.simd.i32x8.load_slice(x,b))
+            std.simd.i32x8.store_slice(p+q,mut x,a)
+            std.simd.i32x8.store_slice(p-q,mut x,b)
+            i+=8
+        }
+        while i<stride {
+            let a=at+i
             let b=a+stride
             let p=celt_fix_q31(1518500224,x[a])
             let q=celt_fix_q31(1518500224,x[b])
             x[a]=p+q
             x[b]=p-q
+            i+=1
         }
+        j+=1
     }
 }
 

@@ -675,3 +675,32 @@ test "encoder scratch allocates only the active codec" {
     assert k.silk.cap()==1&&k.celt.cap()==1&&f.silk.cap()==1&&f.celt.cap()==1
     assert s.silk.cap()==1&&s.celt.cap()==1&&t.silk.cap()==1&&t.celt.cap()==1
 }
+
+@overflow(wrap)
+priv fn haar_test_add(a:i32,b:i32)->i32 {a+b}
+@overflow(wrap)
+priv fn haar_test_sub(a:i32,b:i32)->i32 {a-b}
+
+test "fixed haar vector paths preserve scalar rounding" {
+    let seed:u32=0x13afec42
+    let a=[0i32;208]
+    let b=[0i32;208]
+    for stride in [1u64,2,3,4,8,16] {
+        for n0 in 2..209/stride {
+            let n=n0*stride
+            for i in 0..n {seed=celt_rand(seed);a[i]=seed.to_i32();b[i]=a[i]}
+            celt_fixed_haar(mut a[..n],n0,stride)
+            for i in 0..stride {
+                for j in 0..n0/2 {
+                    let at=stride*2*j+i
+                    let other=at+stride
+                    let p=celt_fix_q31(1518500224,b[at])
+                    let q=celt_fix_q31(1518500224,b[other])
+                    b[at]=haar_test_add(p,q)
+                    b[other]=haar_test_sub(p,q)
+                }
+            }
+            for i in 0..n {assert a[i]==b[i]}
+        }
+    }
+}
