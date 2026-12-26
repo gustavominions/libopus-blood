@@ -76,6 +76,11 @@ pub fn main() -> u8 needs {std.sys.Stdio} fails {std.sys.IoError} {
         let padded=try {opus.packet.pad_packet(packet,cap)?} catch {_=>Vec.new<u8>()}
         rp_write(1,cap,0,0,0,0,packet,if padded.is_empty() {0} else {rp_hash(padded)})?
         let unpad=try {opus.packet.unpad_packet(packet)?} catch {_=>Vec.new<u8>()}
+        let out=Vec.new<u8>()
+        if !unpad.is_empty() {
+            let n=try {opus.packet.unpad_packet_into(packet,mut out)?} catch {_=>return 8}
+            if n!=unpad.len()||out!=unpad {return 9}
+        }
         rp_write(2,0,0,0,0,0,packet,if unpad.is_empty() {0} else {rp_hash(unpad)})?
         let multi=Vec.new<u8>()
         let a=try {r.out_range_framed(0,count,packet.len()+1000,true,true)?} catch {_=>return 7}
@@ -85,6 +90,10 @@ pub fn main() -> u8 needs {std.sys.Stdio} fails {std.sys.IoError} {
         let mp=try {opus.packet.pad_multistream(multi,2,target)?} catch {_=>Vec.new<u8>()}
         rp_write(3,target,2,0,0,0,multi,if mp.is_empty() {0} else {rp_hash(mp)})?
         let mu=try {opus.packet.unpad_multistream(multi,2)?} catch {_=>Vec.new<u8>()}
+        if !mu.is_empty() {
+            let n=try {opus.packet.unpad_multistream_into(multi,2,mut out)?} catch {_=>return 10}
+            if n!=mu.len()||out!=mu {return 11}
+        }
         rp_write(4,0,2,0,0,0,multi,if mu.is_empty() {0} else {rp_hash(mu)})?
     }
     0

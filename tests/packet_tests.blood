@@ -349,3 +349,31 @@ test "packet frame views at maximum payload" {
         assert frame.len()==1275&&frame[0]==i.to_u8()&&frame[1274]==(255-i).to_u8()
     }
 }
+
+test "unpadding reuses output and preserves it on errors" {
+    let data=[0x83u8,0xc2,2,1,10,20,21,7,8]
+    let out=[99u8].to_vec()
+    assert opus.packet.unpad_packet_into(data,mut out)?==out.len()
+    assert out==opus.packet.unpad_packet(data)?
+    let before=out.clone()
+    assert try {let _=opus.packet.unpad_packet_into([],mut out)?;false} catch {opus.packet.PacketError.Empty=>true,_=>false}
+    assert out==before
+    let multi=[0x80u8,1,10,0x80,20,21]
+    assert opus.packet.unpad_multistream_into(multi,2,mut out)?==out.len()
+    assert out==opus.packet.unpad_multistream(multi,2)?
+    let before=out.clone()
+    assert try {let _=opus.packet.unpad_multistream_into([0x80u8,1,10,0x83],2,mut out)?;false} catch {opus.packet.PacketError.Truncated=>true,_=>false}
+    assert out==before
+}
+
+test "unpadding the maximum stream count" {
+    let packet=Vec.new<u8>()
+    for _ in 0..254u64 {packet.push_bytes([0x80u8,0])}
+    packet.push(0x80)
+    let out=Vec.new<u8>()
+    assert opus.packet.unpad_multistream_into(packet,255,mut out)?==packet.len()
+    assert out==packet
+    assert opus.packet.unpad_multistream(packet,255)?==packet
+    assert try {let _=opus.packet.unpad_multistream_into(packet,256,mut out)?;false} catch {opus.packet.PacketError.BadLayout=>true,_=>false}
+    assert out==packet
+}

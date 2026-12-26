@@ -179,7 +179,7 @@ pub fn bandwidth(toc: u8) -> Bandwidth {
     }
 }
 
-pub struct FrameLayout {
+@derive(Copy) pub struct FrameLayout {
     pub count: u64,
     pub offset: u64,
     pub sizes: [u16; 48],

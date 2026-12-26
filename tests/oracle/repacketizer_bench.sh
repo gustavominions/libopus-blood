@@ -13,10 +13,12 @@ git -C "$opus" archive HEAD | tar -x -C "$tmp/opus"
 flags="-O3 -march=native -ffp-contract=off"
 sed -i "s/CFLAGS  += -O2 -g/CFLAGS  += $flags -g/" "$tmp/opus/Makefile.unix"
 make -s -C "$tmp/opus" -f Makefile.unix -j"${JOBS:-4}" libopus.a
-cc $flags -I"$tmp/opus/include" "$test_dir/repacketizer_bench.c" "$tmp/opus/libopus.a" -lm -o "$tmp/native"
+fixture=repacketizer_bench
+if [ "${UNPAD:-0}" = 1 ]; then fixture=unpad_bench; fi
+cc $flags -I"$tmp/opus/include" "$test_dir/$fixture.c" "$tmp/opus/libopus.a" -lm -o "$tmp/native"
 cp "$root/package.blood" "$tmp/blood/"
 cp -R "$root/src" "$tmp/blood/"
-cp "$test_dir/repacketizer_bench.blood.in" "$tmp/blood/main.blood"
+cp "$test_dir/$fixture.blood.in" "$tmp/blood/main.blood"
 (cd "$tmp/blood"; blood build opus.main --release -o "$tmp/port")
 python3 - "$tmp" <<'PY'
 import os
@@ -31,8 +33,10 @@ prefix = ["taskset", "-c", cpu] if cpu else []
 repeats = int(os.environ.get("REPEATS", "7"))
 if repeats < 3:
     raise SystemExit("use at least three repeats")
-print("case native_cpu_ms blood_cpu_ms blood/native blood_allocations", flush=True)
-for scenario in ("mono", "small", "vbr", "large"):
+unpad = os.environ.get("UNPAD") == "1"
+label = "native_copy_cpu_ms" if unpad else "native_cpu_ms"
+print(f"case {label} blood_cpu_ms blood/native blood_allocations", flush=True)
+for scenario in (("single", "multi", "vbr", "huge") if unpad else ("mono", "small", "vbr", "large")):
     times = {"native": [], "port": []}
     hashes = set()
     allocations = set()

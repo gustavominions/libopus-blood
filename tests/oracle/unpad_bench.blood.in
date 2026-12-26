@@ -1,0 +1,41 @@
+namespace opus
+
+@overflow(wrap)
+pub fn main()->u8 needs {std.sys.Stdio,std.sys.Env} fails {std.sys.IoError} {
+    let args=std.os.args()
+    if args.len()!=1 {return 1}
+    let streams=match args[0] {"single"=>1u64,"multi"=>16,_=>169}
+    let pad=match args[0] {"single"=>4096u64,"multi"=>0,"huge"=>4096,_=>64}
+    let variable=args[0]=="vbr"
+    let cycles=if streams==169 {20480u64} else {327680}
+    let src=Vec.new<u8>()
+    for stream in 0..streams {
+        src.push(0x83)
+        src.push(6u8|(if pad!=0 {64u8} else {0u8})|(if variable {128u8} else {0u8}))
+        if pad!=0 {
+            let n=pad
+            while n>=254 {src.push(255);n-=254}
+            src.push(n.to_u8())
+        }
+        if variable {for i in 0..5u64 {src.push((40-i).to_u8())}}
+        if stream+1<streams {src.push(if variable {35u8} else {40u8})}
+        for f in 0..6u64 {
+            let n=if variable {40-f} else {40}
+            for j in 0..n {src.push(((stream*73+f*11+j*17)&255).to_u8())}
+        }
+        for _ in 0..pad {src.push(0)}
+    }
+    let hash=14695981039346656037u64
+    let out=Vec.new<u8>()
+    let allocs=0u64
+    for k in 0..cycles+1 {
+        if k==1 {allocs=std.perf.heap_allocs()}
+        let _=try {if streams==1 {opus.packet.unpad_packet_into(src,mut out)?} else {opus.packet.unpad_multistream_into(src,streams,mut out)?}} catch {_=>return 2}
+        if k==0 {continue}
+        hash=(hash^out.len())*1099511628211
+        hash=(hash^out[(k-1)%out.len()].to_u64())*1099511628211
+    }
+    allocs=std.perf.heap_allocs()-allocs
+    std.sys.Stdio.write_out(std.bytes.of_str("$hash $allocs\n"))?
+    0
+}
