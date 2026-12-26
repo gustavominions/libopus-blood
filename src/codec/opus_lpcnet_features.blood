@@ -70,9 +70,16 @@ pub fn LpcnetFeatureState.frame(mut s:LpcnetFeatureState,m:PitchDnnModel,pcm:[f3
     let _=lpcnet_lpc(mut lpc,out[..18])
     for i in 0..16u64 {out[20+i]=lpc[i]}
     for i in 0..256u64 {s.exc[i]=s.exc[160+i];s.lp[i]=s.lp[160+i]}
+    let residual=[0f32;160]
+    let i=0u64
+    while i<160 {
+        let v=std.simd.f32x8.load_slice(aligned,16+i)
+        for j in 0..16u64 {v+=std.simd.f32x8.splat(lpc[15-j])*std.simd.f32x8.load_slice(aligned,i+j)}
+        std.simd.f32x8.store_slice(v,mut residual,i)
+        i+=8
+    }
     for i in 0..160u64 {
-        let sum=aligned[16+i]
-        for j in 0..16u64 {sum+=lpc[15-j]*aligned[i+j]}
+        let sum=residual[i]
         s.exc[256+i]=sum+0.7*s.pitch_filt
         s.pitch_filt=sum
         let y=sum+s.lp_mem[0]
@@ -83,9 +90,14 @@ pub fn LpcnetFeatureState.frame(mut s:LpcnetFeatureState,m:PitchDnnModel,pcm:[f3
     }
     let ener0=lpcnet_dot32(s.exc[256..416],s.exc[256..416])
     let ener1=lpcnet_dot32(s.exc[..160],s.exc[..160]).to_f64()
+    let i=0u64
+    while i<224 {
+        std.simd.f32x8.store_slice(plc_xcorr8(s.exc[256..416],s.exc,i),mut xcorr,i)
+        i+=8
+    }
     for i in 0..224u64 {
         let ener=((1.0f32+ener0).to_f64()+ener1).to_f32()
-        xcorr[i]=2.0*lpcnet_dot32(s.exc[256..416],s.exc[i..i+160])/ener
+        xcorr[i]=2.0*xcorr[i]/ener
         ener1+=s.exc[i+160].to_f64()*s.exc[i+160].to_f64()-s.exc[i].to_f64()*s.exc[i].to_f64()
     }
     let p=match s.pitch.pitch(m,ifs,xcorr) {.Some(v)=>v,_=>return false}
