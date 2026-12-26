@@ -1,19 +1,21 @@
 #include <stdio.h>
 #include <stdint.h>
+#include <inttypes.h>
 #include <string.h>
 #include "opus.h"
 
 int main(void) {
     int rate,ch,app,f,units,reset,br,bw,maxbw,complexity,force,signal,loss,fec,dtx,vbr,constrained,pred,invert,depth,capacity,status;
     unsigned seed,rng;
-    int cases=0,exact=0,errors=0,decode_errors=0,different=0;
+    uint64_t hash;
+    int cases=0,exact=0,errors=0,decode_errors=0,different=0,pcm_errors=0;
     int16_t pcm[23040],decoded[23040];
     unsigned char native[7656],packet[7656];
     char hex[15313];
     OpusEncoder *e=NULL;
     OpusDecoder *d=NULL;
-    while(scanf("%d%d%d%d%d%d%d%d%d%d%d%d%d%d%d%d%d%d%d%d%d%u%d%u%15312s",
-        &rate,&ch,&app,&f,&units,&reset,&br,&bw,&maxbw,&complexity,&force,&signal,&loss,&fec,&dtx,&vbr,&constrained,&pred,&invert,&depth,&capacity,&seed,&status,&rng,hex)==25) {
+    while(scanf("%d%d%d%d%d%d%d%d%d%d%d%d%d%d%d%d%d%d%d%d%d%u%d%u%" SCNu64 "%15312s",
+        &rate,&ch,&app,&f,&units,&reset,&br,&bw,&maxbw,&complexity,&force,&signal,&loss,&fec,&dtx,&vbr,&constrained,&pred,&invert,&depth,&capacity,&seed,&status,&rng,&hash,hex)==26) {
         int n=rate*units/400,err;
         if(f==0) {
             if(e)opus_encoder_destroy(e);
@@ -40,6 +42,9 @@ int main(void) {
            opus_encoder_ctl(e,OPUS_SET_PREDICTION_DISABLED(pred))||
            opus_encoder_ctl(e,OPUS_SET_PHASE_INVERSION_DISABLED(invert))||
            opus_encoder_ctl(e,OPUS_SET_LSB_DEPTH(depth)))return 2;
+#ifdef ENABLE_QEXT
+        if(opus_encoder_ctl(e,OPUS_SET_QEXT((seed&8)!=0)))return 2;
+#endif
         unsigned p=seed;
         for(int i=0;i<n*ch;i++) {
             p=p*1664525u+1013904223u;
@@ -60,6 +65,14 @@ int main(void) {
                 if(decode_errors<40)printf("decode %d %d %d %d %d/%d %u/%u\n",rate,ch,app,f,got,n,r,rng);
                 decode_errors++;
             }
+            uint64_t native_hash=UINT64_C(0xcbf29ce484222325);
+            if(got==n) {
+                for(int i=0;i<n*ch;i++)native_hash=(native_hash^(uint16_t)decoded[i])*UINT64_C(1099511628211);
+                if(native_hash!=hash) {
+                    if(pcm_errors<40)printf("pcm %d %d %d %d %" PRIu64 "/%" PRIu64 "\n",rate,ch,app,f,native_hash,hash);
+                    pcm_errors++;
+                }
+            }
             if(len==status&&!memcmp(native,packet,status))exact++;
             else {
                 if(different<40)printf("packet %d %d %d %d %d/%d\n",rate,ch,app,f,len,status);
@@ -70,6 +83,11 @@ int main(void) {
     }
     if(e)opus_encoder_destroy(e);
     if(d)opus_decoder_destroy(d);
-    printf("%d cases %d exact %d packet differences %d status differences %d decode differences\n",cases,exact,different,errors,decode_errors);
-    return cases!=6400||exact!=cases||errors||decode_errors;
+    printf("%d cases %d exact %d packet differences %d status differences %d decode differences %d pcm differences\n",cases,exact,different,errors,decode_errors,pcm_errors);
+#ifdef ORACLE_RATE96
+    if(cases!=1280)return 4;
+#else
+    if(cases!=6400)return 4;
+#endif
+    return exact!=cases||errors||decode_errors||pcm_errors;
 }

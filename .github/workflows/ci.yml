@@ -54,3 +54,4 @@ jobs:
           for test in packet_header decoder_random fixed_encoder opus_demo qext_mutation multi_mutation silk_resample96 fixed_silk_nsq encoder_control_random; do
             JOBS=4 BLOOD_THREADS=4 sh "tests/oracle/$test.sh" "$RUNNER_TEMP/opus"
           done
+          JOBS=4 BLOOD_THREADS=4 RATE96=1 FIXED=1 RES24=1 sh tests/oracle/encoder_control_random.sh "$RUNNER_TEMP/opus"

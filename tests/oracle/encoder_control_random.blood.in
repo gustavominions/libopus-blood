@@ -1,5 +1,7 @@
 namespace opus
 
+priv const RANDOM_QEXT:bool=false
+
 priv fn random_bw(i:u32)->OpusBandwidth {
     match i {1=>.Narrow,2=>.Medium,3=>.Wide,4=>.SuperWide,5=>.Full,_=>.Auto}
 }
@@ -10,14 +12,17 @@ pub fn main()->u8 needs {std.sys.Stdio} fails {std.sys.IoError} {
     let pcm=[0i16;23040]
     let out=[0u8;7657]
     let k=OpusEncScratch.new()
+    let dk=OpusScratch.new()
+    let decoded=[0i16;23040]
     for rate in [8000u64,12000,16000,24000,48000] {
         for ch in [1u64,2] {
             for app in [2048i32,2049,2051,2052,2053] {
                 let e=match OpusEncoder.new(rate,ch,match app {2048=>.Voip,2049=>.Audio,2051=>.LowDelay,2052=>.SilkOnly,_=>.CeltOnly}) {.Some(v)=>v,_=>return 1}
+                let d=match OpusDecoder.new_rate(rate,ch) {.Some(v)=>v,_=>return 1}
                 let failed=false
                 for f in 0..128u64 {
                     let reset=f%19==0||failed
-                    if reset {e.reset()}
+                    if reset {e.reset();d.reset()}
                     seed=celt_rand(seed)
                     let a=seed
                     seed=celt_rand(seed)
@@ -44,6 +49,7 @@ pub fn main()->u8 needs {std.sys.Stdio} fails {std.sys.IoError} {
                     let capacity=[7u64,31,64,256,512,1276,3826,7656][((c>>16)%8).to_u64()]
                     if !e.configure_checked(OpusConfig {bitrate,complexity,vbr,constrained,channels:force,signal:match signal {1=>.Voice,2=>.Music,_=>.Auto},bandwidth:random_bw(bw),max_bandwidth:random_bw(maxbw),dtx,fec:fec!=0,fec_music:fec==2,loss}) {return 2}
                     if !e.set_lsb_depth(depth) {return 2}
+                    if RANDOM_QEXT {e.set_qext(c&8!=0)}
                     e.set_prediction_disabled(pred)
                     e.set_phase_inversion_disabled(invert)
                     let n=rate*units/400
@@ -63,10 +69,16 @@ pub fn main()->u8 needs {std.sys.Stdio} fails {std.sys.IoError} {
                     if used>capacity {return 3}
                     for v in out[capacity..] {if v!=0xdd {return 3}}
                     let rng=e.final_range()
+                    let hash=0xcbf29ce484222325u64
+                    if used>0 {
+                        let got=match d.decode(mut dk,out[..used],mut decoded[..n*ch]) {.Some(v)=>v,_=>return 4}
+                        if got!=n||d.final_range()!=rng {return 4}
+                        for v in decoded[..n*ch] {hash=(hash^v.to_u16().to_u64())*1099511628211u64}
+                    }
                     let bytes=std.bytes.Bytes.with_capacity(2*used+1)
                     if used==0 {bytes.push_bytes(std.bytes.of_str("-"))} else {for v in out[..used] {bytes.push_hex(v.to_u64(),2,.Lower)}}
                     let hex=std.text.from_utf8_lossy(bytes.view_of())
-                    std.sys.Stdio.write_out(std.bytes.of_str("$rate $ch $app $f $units ${if reset {1u32} else {0u32}} $bitrate $bw $maxbw $complexity $force $signal $loss $fec ${if dtx {1u32} else {0u32}} ${if vbr {1u32} else {0u32}} ${if constrained {1u32} else {0u32}} ${if pred {1u32} else {0u32}} ${if invert {1u32} else {0u32}} $depth $capacity $pseed $status $rng $hex\n"))?
+                    std.sys.Stdio.write_out(std.bytes.of_str("$rate $ch $app $f $units ${if reset {1u32} else {0u32}} $bitrate $bw $maxbw $complexity $force $signal $loss $fec ${if dtx {1u32} else {0u32}} ${if vbr {1u32} else {0u32}} ${if constrained {1u32} else {0u32}} ${if pred {1u32} else {0u32}} ${if invert {1u32} else {0u32}} $depth $capacity $pseed $status $rng $hash $hex\n"))?
                 }
             }
         }

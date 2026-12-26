@@ -15,16 +15,20 @@ fixed=
 defs=
 if [ "${FIXED:-0}" = 1 ]; then flags=-DFIXED_POINT; fixed=FIXED_POINT=1; fi
 if [ "${RES24:-0}" = 1 ]; then test "${FIXED:-0}" = 1; defs=ENABLE_RES24; fi
+if [ "${RATE96:-0}" = 1 ]; then defs="$defs ENABLE_QEXT"; flags="$flags -DORACLE_RATE96 -DENABLE_QEXT"; fi
 make -s -C "$tmp/opus" -f Makefile.unix -j"${JOBS:-4}" $fixed CDEFINES="$defs" libopus.a
 cc -O2 $flags -I"$tmp/opus/include" "$test_dir/encoder_control_random.c" "$tmp/opus/libopus.a" -lm -o "$tmp/encode"
 cp "$root/package.blood" "$tmp/blood/"
 cp -R "$root/src" "$tmp/blood/"
 cp "$test_dir/encoder_control_random.blood.in" "$tmp/blood/main.blood"
 if [ "${FIXED:-0}" = 1 ]; then
-    sed -i 's/OpusEncoder/OpusFixedEncoder/g;s/OpusEncScratch/OpusFixedEncScratch/g' "$tmp/blood/main.blood"
+    sed -i 's/OpusEncoder/OpusFixedEncoder/g;s/OpusEncScratch/OpusFixedEncScratch/g;s/OpusDecoder/OpusFixedDecoder/g;s/OpusScratch/OpusFixedScratch/g' "$tmp/blood/main.blood"
 fi
 if [ "${RES24:-0}" = 1 ]; then
-    sed -i 's/OpusFixedEncoder.new(/OpusFixedEncoder.new_res24(/' "$tmp/blood/main.blood"
+    sed -i 's/OpusFixedEncoder.new(/OpusFixedEncoder.new_res24(/;s/OpusFixedDecoder.new_rate(/OpusFixedDecoder.new_res24(/' "$tmp/blood/main.blood"
+fi
+if [ "${RATE96:-0}" = 1 ]; then
+    sed -i 's/\[8000u64,12000,16000,24000,48000\]/[96000u64]/;s/RANDOM_QEXT:bool=false/RANDOM_QEXT:bool=true/' "$tmp/blood/main.blood"
 fi
 cd "$tmp/blood"
 blood run --release opus.main > "$tmp/values"
