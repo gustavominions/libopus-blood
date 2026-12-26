@@ -2,17 +2,19 @@ namespace opus
 @overflow(wrap)
 pub fn main() -> u8 needs {std.sys.Stdio,std.sys.Fs} fails {std.sys.IoError} {
     let records=std.sys.Fs.read("records.bin")?
-    let in=[96u64,8,12,16]
-    let out=[16u64,96,96,96]
+    let rates=[8u64,12,16,24,48,96]
+    let count=0u64
     let at:u64=0
     let x=[0i16;3840]
     let y=[0i16;3840]
-    for i in 0..4u64 {
-        let s=senc_resampler(in[i],out[i],i==0)
+    for enc in [false,true] {for i in 0..if enc {6u64} else {3u64} {for j in 0..if enc {3u64} else {6u64} {
+        let from=rates[i];let to=rates[j]
+        if enc&&from==96&&to!=16 {continue}
+        let s=senc_resampler(from,to,enc)
         for t in 0..64u64 {
             let ms=match t%4 {0=>1u64,1=>10,2=>20,_=>40}
-            let n=in[i]*ms
-            let m=out[i]*ms
+            let n=from*ms
+            let m=to*ms
             for j in 0..n {
                 x[j]=(records[at].to_u16()|(records[at+1].to_u16()<<8)).to_i16()
                 at+=2
@@ -21,10 +23,11 @@ pub fn main() -> u8 needs {std.sys.Stdio,std.sys.Fs} fails {std.sys.IoError} {
             for j in 0..m {
                 let ref=(records[at].to_u16()|(records[at+1].to_u16()<<8)).to_i16()
                 at+=2
-                if y[j]!=ref {return 1}
+                if y[j]!=ref {std.sys.Stdio.write_out(std.bytes.of_str("mismatch $from $to $enc $t $j\n"))?;return 1}
             }
+            count+=1
         }
-    }
+    }}}
     for t in 0..64u64 {
         let ms=if t%2==0 {30u64} else {40}
         let n=12*ms
@@ -40,7 +43,7 @@ pub fn main() -> u8 needs {std.sys.Stdio,std.sys.Fs} fails {std.sys.IoError} {
             if y[j]!=ref {return 3}
         }
     }
-    if at!=records.len() {return 2}
-    std.sys.Stdio.write_out(std.bytes.of_str("256 silk 96k and 64 pitch resampler frames match native\n"))?
+    if at!=records.len()||count!=2176 {return 2}
+    std.sys.Stdio.write_out(std.bytes.of_str("2176 silk and 64 pitch resampler frames match native\n"))?
     0
 }

@@ -200,6 +200,68 @@ priv fn silk_fir_phases(buf: [i16], mut out: [i16], count: u64, step: u64, rows:
     }
 }
 
+/// `count` phases per `step` input samples; phase `p` uses table row `rows[p]` and offset `offs[p]`.
+@inline(always)
+@overflow(wrap)
+priv fn silk_fir_phases_block(buf: [i16], mut out: [i16], count: u64, step: u64, rows: [u64; 6], offs: [u64; 6]) {
+    let taps: [simd<i16, 8>; 6] = [silk_fir_row(rows[0]), silk_fir_row(rows[1]), silk_fir_row(rows[2]), silk_fir_row(rows[3]), silk_fir_row(rows[4]), silk_fir_row(rows[5])]
+    let at: u64 = 0
+    let o: u64 = 0
+    let n = out.len()
+    if step<=2 {
+        let coeffs=[std.simd.i16x16.splat(0);24]
+        for p in 0..count {
+            let c=std.simd.i16x8.to_array(taps[p])
+            for j in 0..4u64 {
+                let a=c[2*j];let b=c[2*j+1]
+                coeffs[4*p+j]=std.simd.i16x16.from_array([a,b,a,b,a,b,a,b,a,b,a,b,a,b,a,b])
+            }
+        }
+        while o+8*count<=n {
+            let x0=silk_fir_pairs(buf,at,step)
+            let x1=silk_fir_pairs(buf,at+2,step)
+            let x2=silk_fir_pairs(buf,at+4,step)
+            let x3=silk_fir_pairs(buf,at+6,step)
+            for p in 0..count {
+                let c=coeffs[4*p..4*p+4]
+                let q=if offs[p]==0 {
+                    silk_fir8(x0,x1,x2,x3,c)
+                } else {
+                    let base=at+offs[p]
+                    silk_fir8(silk_fir_pairs(buf,base,step),silk_fir_pairs(buf,base+2,step),silk_fir_pairs(buf,base+4,step),silk_fir_pairs(buf,base+6,step),c)
+                }
+                for i in 0..8u64 {out[o+count*i+p]=q[i].to_i16()}
+            }
+            o+=8*count
+            at+=8*step
+        }
+    }
+    while o < n {
+        for p in 0..count {
+            let x = std.simd.i16x8.load_slice(buf, at + offs[p])
+            let sum = std.simd.i32x4.reduce_add(std.simd.i16x8.madd(x, taps[p]))
+            out[o + p] = fix_sat16(fix_round(sum, 15))
+        }
+        o += count
+        at += step
+    }
+}
+
+@inline(always)
+@overflow(wrap)
+priv fn silk_fir8(a:simd<i16,16>,b:simd<i16,16>,c:simd<i16,16>,d:simd<i16,16>,t:[simd<i16,16>])->[i32;8] {
+    let sum=std.simd.i16x16.madd(a,t[0])+std.simd.i16x16.madd(b,t[1])+std.simd.i16x16.madd(c,t[2])+std.simd.i16x16.madd(d,t[3])
+    let q=((sum>>std.simd.i32x8.splat(14))+std.simd.i32x8.splat(1))>>std.simd.i32x8.splat(1)
+    std.simd.i32x8.to_array(std.simd.i32x8.clamp(q,-32768,32767))
+}
+
+@inline(always)
+priv fn silk_fir_pairs(buf:[i16],at:u64,step:u64)->simd<i16,16> {
+    if step==2 {return std.simd.i16x16.load_slice(buf,at)}
+    let p=buf[at..at+9]
+    std.simd.i16x16.from_array([p[0],p[1],p[1],p[2],p[2],p[3],p[3],p[4],p[4],p[5],p[5],p[6],p[6],p[7],p[7],p[8]])
+}
+
 @inline(always)
 @overflow(wrap)
 priv fn silk_fir_row(row: u64) -> simd<i16, 8> {

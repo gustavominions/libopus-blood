@@ -1,0 +1,26 @@
+namespace opus
+@overflow(wrap)
+pub fn main()->u8 needs {std.sys.Stdio,std.sys.Env} fails {std.sys.IoError} {
+    let args=std.os.args()
+    if args.len()!=3 {return 1}
+    let from=std.num.parse_u64(args[0])??0
+    let to=std.num.parse_u64(args[1])??0
+    let ms=std.num.parse_u64(args[2])??0
+    if from==0||to==0||ms==0||ms>40 {return 2}
+    let n=from*ms
+    let m=to*ms
+    let s=senc_resampler(from,to,from>to)
+    let x=Vec.filled(n,0i16)
+    let y=Vec.filled(m,0i16)
+    let seed=0x91d9c7abu32
+    for i in 0..n {seed=celt_rand(seed);x[i]=seed.to_i16()}
+    let hash=14695981039346656037u64
+    for f in 0..16384u64 {
+        seed=celt_rand(seed)
+        x[f%n]=seed.to_i16()
+        s.run(x,mut y)
+        hash=(hash^y[f%m].to_u16().to_u64())*1099511628211
+    }
+    std.sys.Stdio.write_out(std.bytes.of_str("$hash\n"))?
+    0
+}

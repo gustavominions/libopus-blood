@@ -3541,3 +3541,96 @@ test "silk whitening vector samples preserve scalar sums" {
         }
     }}
 }
+
+test "silk resampler phase blocks preserve q16 positions" {
+    let seed=0x1a3722f5u32
+    let x=[0i16;160];let buf=[0i16;328];let a=[0i16;960];let b=[0i16;960]
+    for from in [8u64,12,16] {for to in [12u64,16,24,48,96] {
+        if to<=from||to==2*from {continue}
+        let s=senc_resampler(from,to,false)
+        let r=s.clone()
+        for ms in [1u64,2,3,7,10] {
+            for t in 0..8u64 {
+                let n=from*ms;let m=to*ms
+                for i in 0..n {seed=celt_rand(seed);x[i]=seed.to_i16()}
+                senc_resample_batch(mut s,x[..n],mut a[..m])
+                for i in 0..8u64 {buf[i]=r.fir[i].to_i16()}
+                silk_up2(mut r.iir,x[..n],mut buf[8..8+2*n])
+                for i in 0..m {
+                    let pos=i*r.step
+                    let at=pos>>16
+                    let row=((pos&65535)*12)>>16
+                    let sum=0i32
+                    for j in 0..4u64 {
+                        sum+=buf[at+j].to_i32()*SILK_RESAMPLER_FRAC_FIR_12[4*row+j].to_i32()
+                        sum+=buf[at+7-j].to_i32()*SILK_RESAMPLER_FRAC_FIR_12[4*(11-row)+j].to_i32()
+                    }
+                    b[i]=fix_sat16(fix_round(sum,15))
+                }
+                for i in 0..8u64 {r.fir[i]=buf[2*n+i].to_i32()}
+                assert a[..m]==b[..m]&&s.iir==r.iir&&s.fir==r.fir
+            }
+        }
+    }}
+}
+
+@overflow(wrap)
+priv fn senc_down_ref(mut s: SencResampler, input: [i16], mut out: [i16], t: [i16], order: u64, phases: u64) {
+    let buf=[0i32;996]
+    let n = input.len()
+    for i in 0..order { buf[i] = s.fir[i] }
+    let s0 = s.iir[0]
+    let s1 = s.iir[1]
+    let a0 = t[0].to_i32()
+    let a1 = t[1].to_i32()
+    for i in 0..n {
+        let y = s0 + (input[i].to_i32() << 8)
+        buf[order + i] = y
+        y = y << 2
+        s0 = fix_mlawb(s1, y, a0)
+        s1 = fix_mulwb(y, a1)
+    }
+    s.iir[0] = s0
+    s.iir[1] = s1
+    let half = order / 2
+    for o in 0..out.len() {
+        let pos = o * s.step
+        let w = buf[pos >> 16..(pos >> 16) + order]
+        let sum: i32 = 0
+        if phases == 1 {
+            for j in 0..half { sum = fix_mlawb(sum, w[j] + w[order - 1 - j], t[2 + j].to_i32()) }
+        } else {
+            let row = ((pos & 0xffff) * phases) >> 16
+            for j in 0..half {
+                sum = fix_mlawb(sum, w[j], t[2 + row * half + j].to_i32())
+                sum = fix_mlawb(sum, w[order - 1 - j], t[2 + (phases - 1 - row) * half + j].to_i32())
+            }
+        }
+        out[o] = fix_sat16(fix_round(sum, 6))
+    }
+    for i in 0..order { s.fir[i] = buf[n + i] }
+}
+
+test "silk downsample vector taps preserve per product rounding" {
+    let seed=0xb5fd7341u32
+    let x=[0i16;960];let a=[0i16;160];let b=[0i16;160]
+    for from in [12u64,16,24,48,96] {for to in [8u64,12,16] {
+        if from<=to||(from==96&&to!=16) {continue}
+        let s=senc_resampler(from,to,true)
+        for i in 0..s.iir.len() {seed=celt_rand(seed);s.iir[i]=seed.to_i32()}
+        for i in 0..s.fir.len() {seed=celt_rand(seed);s.fir[i]=seed.to_i32()}
+        let r=s.clone()
+        for ms in [1u64,2,3,7,10] {for t in 0..8u64 {
+            let n=from*ms;let m=to*ms
+            for i in 0..n {seed=celt_rand(seed);x[i]=seed.to_i16()}
+            senc_resample_batch(mut s,x[..n],mut a[..m])
+            if 4*to==3*from {senc_down_ref(mut r,x[..n],mut b[..m],SILK_RESAMPLER_3_4_COEFS,18,3)}
+            else if 3*to==2*from {senc_down_ref(mut r,x[..n],mut b[..m],SILK_RESAMPLER_2_3_COEFS,18,2)}
+            else if from==2*to {senc_down_ref(mut r,x[..n],mut b[..m],SILK_RESAMPLER_1_2_COEFS,24,1)}
+            else if from==3*to {senc_down_ref(mut r,x[..n],mut b[..m],SILK_RESAMPLER_1_3_COEFS,36,1)}
+            else if from==4*to {senc_down_ref(mut r,x[..n],mut b[..m],SILK_RESAMPLER_1_4_COEFS,36,1)}
+            else {senc_down_ref(mut r,x[..n],mut b[..m],SILK_RESAMPLER_1_6_COEFS,36,1)}
+            assert a[..m]==b[..m]&&s.iir==r.iir&&s.fir==r.fir
+        }}
+    }}
+}

@@ -35,6 +35,7 @@ if [ "$native" = avx2 ]; then
 fi
 if [ "${FIXED:-0}" = 1 ]; then fixed=FIXED_POINT=1; flags="$flags -DFIXED_POINT"; fi
 if [ "${RES24:-0}" = 1 ]; then test "${FIXED:-0}" = 1; defs="$defs ENABLE_RES24"; flags="$flags -DENABLE_RES24"; fi
+if [ "${QEXT96:-0}" = 1 ]; then defs="$defs ENABLE_QEXT ENABLE_OPUS_CUSTOM_API CUSTOM_MODES"; fi
 make -s -C "$tmp/native" -f Makefile.unix -j"${JOBS:-4}" $fixed CDEFINES="$defs" libopus.a
 cc $flags -I"$tmp/native/include" -I"$tmp/native/src" -I"$tmp/native/celt" -I"$tmp/native/silk" "$test_dir/silk_decode_bench.c" "$tmp/native/libopus.a" -lm -o "$tmp/c"
 build() {
@@ -62,11 +63,13 @@ if repeats < 3:
 names = ["c", "port"]
 if os.path.exists(f"{root}/base.bin"):
     names.insert(1, "base")
-for rate in (8000, 12000, 16000, 48000):
+qext = os.environ.get("QEXT96") == "1"
+for rate in ((8000,12000,16000) if qext else (8000,12000,16000,48000)):
+    out_rate = 96000 if qext else rate
     for ch in (1, 2):
         for ms in (10, 20):
             path = f"{root}/packets"
-            subprocess.check_call([f"{root}/c", "generate", str(rate), str(ch), str(ms), path])
+            subprocess.check_call([f"{root}/c", "generate", str(rate), str(ch), str(ms), path, str(out_rate)])
             for loss in ("normal", "loss"):
                 times = {name: [] for name in names}
                 hashes = {}
@@ -86,5 +89,6 @@ for rate in (8000, 12000, 16000, 48000):
                 if native == "scalar" and not exact:
                     raise SystemExit("native checksum mismatch")
                 med = {name: statistics.median(times[name]) for name in names}
-                print(rate, ch, ms, loss, med, "native_speed", round(med["c"]/med["port"], 3), "native_exact", exact, flush=True)
+                label = (rate,out_rate,ch,ms,loss) if qext else (rate,ch,ms,loss)
+                print(*label, med, "native_speed", round(med["c"]/med["port"], 3), "native_exact", exact, flush=True)
 PY

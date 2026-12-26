@@ -17,3 +17,21 @@ cp "$test_dir/silk_resample96.blood.in" "$tmp/blood/main.blood"
 cd "$tmp/blood"
 "$tmp/oracle" > records.bin
 blood run --release opus.main
+if [ -n "${ARM64_CC:-}" ]; then
+    BLOOD_CC="$ARM64_CC" blood build opus.main --release --target linux-arm64 -o "$tmp/arm"
+    "${QEMU_AARCH64:-qemu-aarch64}" -L "${ARM64_SYSROOT:?set the arm64 runtime sysroot}" "$tmp/arm"
+fi
+if [ "${WASM:-0}" = 1 ]; then
+    cap=$(($(wc -c < records.bin)+1))
+    sed -i "s/std.sys.Stdio,std.sys.Fs/std.sys.Stdio/;s@let records=std.sys.Fs.read(\"records.bin\")?@let input=std.sys.Stdio.read_all_bytes($cap)?\\n    let records=input.view_of()@" main.blood
+    cat > "$tmp/run.mjs" <<'JS'
+import fs from "node:fs";
+import { WASI } from "node:wasi";
+const wasi = new WASI({version:"preview1",args:["opus"],returnOnExit:true});
+const module = await WebAssembly.compile(fs.readFileSync(process.argv[2]));
+const instance = await WebAssembly.instantiate(module,wasi.getImportObject());
+process.exitCode = wasi.start(instance);
+JS
+    blood build opus.main --release --target wasm32-wasip1 -o "$tmp/codec.wasm"
+    node --no-warnings "$tmp/run.mjs" "$tmp/codec.wasm" < records.bin
+fi

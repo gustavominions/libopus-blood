@@ -9,7 +9,7 @@ pub fn main()->u8 needs {std.sys.Stdio,std.sys.Env,std.sys.Fs} fails {std.sys.Io
     let rate=neural_u32(data,0).to_u64()
     let ch=neural_u32(data,4).to_u64()
     let n=neural_u32(data,8).to_u64()
-    if ch<1||ch>2||n==0||n*ch>1920||neural_u32(data,12)!=64 {return 2}
+    if ch<1||ch>2||n==0||n*ch>3840||neural_u32(data,12)!=64 {return 2}
     let offsets=[0u64;64];let lengths=[0u64;64]
     let at=16u64
     for i in 0..64u64 {
@@ -19,7 +19,7 @@ pub fn main()->u8 needs {std.sys.Stdio,std.sys.Env,std.sys.Fs} fails {std.sys.Io
         offsets[i]=at;lengths[i]=len;at+=len
     }
     let d=match OpusDecoder.new_rate(rate,ch) {.Some(v)=>v,_=>return 3}
-    let k=OpusScratch.new();let pcm=[0i16;1920]
+    let k=OpusScratch.new();let pcm=[0i16;3840]
     let h=14695981039346656037u64
     for f in 0..8192u64 {
         let j=f%64

@@ -6,7 +6,7 @@
 #include "opus.h"
 #include "opus_private.h"
 
-static int generate(int rate,int ch,int ms,const char *path)
+static int generate(int rate,int ch,int ms,const char *path,int out_rate)
 {
     int n=rate*ms/1000,err,period=rate/125;
     OpusEncoder *e=opus_encoder_create(rate,ch,OPUS_APPLICATION_VOIP,&err);
@@ -19,7 +19,7 @@ static int generate(int rate,int ch,int ms,const char *path)
     opus_encoder_ctl(e,OPUS_SET_VBR_CONSTRAINT(0));
     FILE *out=fopen(path,"wb");
     if(!out)return 2;
-    uint32_t header[]={rate,ch,n,64},seed=0x7de1b637u;
+    uint32_t header[]={out_rate,ch,out_rate*ms/1000,64},seed=0x7de1b637u;
     if(fwrite(header,4,4,out)!=4)return 3;
     for(int f=0;f<64;f++){
         opus_int16 pcm[1920];unsigned char packet[1276];
@@ -44,7 +44,7 @@ static int decode(const char *path,int loss)
     unsigned char packets[64][1276];
     if(fread(header,4,4,in)!=4||header[3]!=64)return 2;
     int rate=header[0],ch=header[1],n=header[2],err;
-    if(ch<1||ch>2||n<1||n*ch>1920)return 2;
+    if(ch<1||ch>2||n<1||n*ch>3840)return 2;
     for(int i=0;i<64;i++){
         if(fread(&lengths[i],4,1,in)!=1||lengths[i]<1||lengths[i]>1276)return 2;
         if(fread(packets[i],1,lengths[i],in)!=lengths[i])return 2;
@@ -52,7 +52,7 @@ static int decode(const char *path,int loss)
     fclose(in);
     OpusDecoder *d=opus_decoder_create(rate,ch,&err);if(!d||err)return 3;
     uint64_t h=UINT64_C(14695981039346656037);
-    opus_int16 pcm[1920];
+    opus_int16 pcm[3840];
     for(int f=0;f<8192;f++){
         int j=f%64,lost=loss&&f%4!=0;
         int got=opus_decode(d,lost?NULL:packets[j],lost?0:lengths[j],pcm,n,0);
@@ -68,7 +68,7 @@ static int decode(const char *path,int loss)
 
 int main(int argc,char **argv)
 {
-    if(argc==6&&strcmp(argv[1],"generate")==0)return generate(atoi(argv[2]),atoi(argv[3]),atoi(argv[4]),argv[5]);
+    if((argc==6||argc==7)&&strcmp(argv[1],"generate")==0)return generate(atoi(argv[2]),atoi(argv[3]),atoi(argv[4]),argv[5],argc==7?atoi(argv[6]):atoi(argv[2]));
     if(argc==4&&strcmp(argv[1],"decode")==0)return decode(argv[2],strcmp(argv[3],"loss")==0);
     return 1;
 }
