@@ -1,0 +1,40 @@
+namespace opus
+@overflow(wrap)
+priv fn run_case(rate:u64,ch:u64,ms:u64,level:i32)->u8 needs {std.sys.Stdio} fails {std.sys.IoError} {
+    let n=rate*ms/1000
+    let e=match OpusEncoder.new(rate,ch,.Voip) {.Some(v)=>v,_=>return 3}
+    e.configure(OpusConfig {bitrate:24000*ch.to_i32(),channels:ch,complexity:level,signal:.Voice,vbr:true,constrained:false,force_mode:.Silk,bandwidth:if rate==8000 {.Narrow} else if rate==12000 {.Medium} else {.Wide}})
+    let k=OpusEncScratch.new()
+    let pcm=Vec.filled(n*ch,0i16)
+    let packet=[0u8;1276]
+    let period=rate/125
+    let p2=rate/193
+    let seed=0x7de1b637u32
+    let h=14695981039346656037u64
+    for f in 0..256u64 {
+        for i in 0..n {for c in 0..ch {
+            let p=if c==0 {period} else {p2}
+            let phase=(f*n+i)%p
+            let v=(48000*(if phase<p/2 {phase} else {p-phase})/p).to_i32()-12000
+            seed=celt_rand(seed)
+            pcm[i*ch+c]=(v+((seed>>16).to_i16().to_i32()>>6)/(c+1).to_i32()).to_i16()
+        }}
+        let got=match e.encode(mut k,pcm,mut packet) {.Some(v)=>v,_=>return 4}
+        if f>=64 {
+            h=(h^e.final_range().to_u64())*1099511628211
+            for i in 0..got {h=(h^packet[i].to_u64())*1099511628211}
+        }
+    }
+    std.sys.Stdio.write_out(std.bytes.of_str("$rate $ch $ms $level $h\n"))?
+    0
+}
+
+pub fn main()->u8 needs {std.sys.Stdio} fails {std.sys.IoError} {
+    for rate in [8000u64,12000,16000,24000,48000] {
+        for ch in [1u64,2] {for ms in [10u64,20] {for level in [4i32,5,7,9,10] {
+            let r=run_case(rate,ch,ms,level)?
+            if r!=0 {return r}
+        }}}
+    }
+    0
+}

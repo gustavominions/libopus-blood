@@ -27,6 +27,67 @@ priv fn shape_autocorrelation(mut out: [f32; 25], x: [f32], warping: f32, order:
 }
 
 @overflow(wrap)
+priv fn shape_autocorrelation2(mut out:[[f32;25];2],x:[[f32;384];2],win:u64,warping:f32,order:u64) {
+    let zero=std.simd.f64x2.splat(0.0)
+    let w=std.simd.f64x2.splat(warping.to_f64())
+    let state=[zero;26];let sum=[zero;26]
+    for n in 0..win {
+        let first=std.simd.f64x2.from_array([x[0][n].to_f64(),x[1][n].to_f64()])
+        let a=first
+        let i=0u64
+        while i<order {
+            let b=state[i]+w*state[i+1]-w*a
+            state[i]=a
+            sum[i]+=first*a
+            a=state[i+1]+w*state[i+2]-w*b
+            state[i+1]=b
+            sum[i+1]+=first*b
+            i+=2
+        }
+        state[order]=a
+        sum[order]+=first*a
+    }
+    for i in 0..order+1 {
+        let v=std.simd.f64x2.to_array(sum[i])
+        for s in 0..2u64 {out[s][i]=v[s].to_f32()}
+    }
+}
+
+@overflow(wrap)
+priv fn shape_autocorrelation4(mut out:[[f32;25];4],x:[[f32;384];4],win:u64,warping:f32,order:u64) {
+    let zero=std.simd.f64x4.splat(0.0)
+    let w=std.simd.f64x4.splat(warping.to_f64())
+    let state=[zero;26];let sum=[zero;26]
+    for n in 0..win {
+        let first=std.simd.f64x4.from_array([x[0][n].to_f64(),x[1][n].to_f64(),x[2][n].to_f64(),x[3][n].to_f64()])
+        let a=first
+        let i=0u64
+        while i<order {
+            let b=state[i]+w*state[i+1]-w*a
+            state[i]=a
+            sum[i]+=first*a
+            a=state[i+1]+w*state[i+2]-w*b
+            state[i+1]=b
+            sum[i+1]+=first*b
+            i+=2
+        }
+        state[order]=a
+        sum[order]+=first*a
+    }
+    for i in 0..order+1 {
+        let v=std.simd.f64x4.to_array(sum[i])
+        for s in 0..4u64 {out[s][i]=v[s].to_f32()}
+    }
+}
+
+priv fn shape_window(mut window:[f32],x:[f32],slope:u64,flat:u64) {
+    let win=window.len()
+    flp_sine_window(mut window[..slope],x[..slope],false)
+    for i in slope..slope+flat {window[i]=x[i]}
+    flp_sine_window(mut window[slope+flat..win],x[slope+flat..win],true)
+}
+
+@overflow(wrap)
 priv fn shape_to_monic(mut a: [f32; 24], w: f32, order: u64) -> f32 {
     let i = order - 1
     while i > 0 {
@@ -106,13 +167,34 @@ priv fn senc_shape_noise(mut c: SilkEncChannel, mut f: SilkEncFrame, mut k: Silk
     let order = c.shape_order
     let gain_mult = (-0.16f32 * snr).to_f64().exp2().to_f32()
     let gain_add: f32 = 1.2483306
+    let all_ac=[[0.0f32;25];4]
+    if warped {
+        let at=c.ltp_mem-c.la_shape
+        if c.subframes==2 {
+            let windows=[[0.0f32;384];2]
+            for s in 0..2u64 {
+                let i=at+s*c.subfr_len
+                shape_window(mut windows[s][..win],c.x[i..i+win],slope,flat)
+            }
+            let pair=[[0.0f32;25];2]
+            shape_autocorrelation2(mut pair,windows,win,w,order)
+            all_ac[0]=pair[0];all_ac[1]=pair[1]
+        } else {
+            let windows=[[0.0f32;384];4]
+            for s in 0..4u64 {
+                let i=at+s*c.subfr_len
+                shape_window(mut windows[s][..win],c.x[i..i+win],slope,flat)
+            }
+            shape_autocorrelation4(mut all_ac,windows,win,w,order)
+        }
+    }
     for s in 0..c.subframes {
-        let at = c.ltp_mem - c.la_shape + s * c.subfr_len
-        flp_sine_window(mut k.window[..slope], c.x[at..at + slope], false)
-        for i in slope..slope + flat { k.window[i] = c.x[at + i] }
-        flp_sine_window(mut k.window[slope + flat..win], c.x[at + slope + flat..at + win], true)
-        let ac = [0.0f32; 25]
-        if warped { shape_autocorrelation(mut ac, k.window[..win], w, order) } else { flp_autocorrelation(mut ac, k.window[..win], order + 1) }
+        let ac=[0.0f32;25]
+        if warped {ac=all_ac[s]} else {
+            let at=c.ltp_mem-c.la_shape+s*c.subfr_len
+            shape_window(mut k.window[..win],c.x[at..at+win],slope,flat)
+            flp_autocorrelation(mut ac,k.window[..win],order+1)
+        }
         ac[0] += ac[0] * 3.0e-5 + 1.0
         let rc = [0.0f32; 24]
         let nrg = flp_schur(mut rc, ac, order)

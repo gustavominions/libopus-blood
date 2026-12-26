@@ -3798,3 +3798,20 @@ test "silk nlsf vector horner grid preserves every wrapped evaluation" {
         }
     }}
 }
+
+test "silk warped shape autocorrelation vector subframes preserve scalar precision" {
+    let seed=0x89345f19u32
+    let x=[[0.0f32;384];4];let out=[[0.0f32;25];4];let pair=[[0.0f32;25];2]
+    for win in [120u64,180,240] {for order in [12u64,14,16,20,24] {for t in 0..12u64 {
+        for j in 0..win {for k in 0..4u64 {seed=celt_rand(seed);x[k][j]=seed.to_i16().to_f32()*0.75}}
+        let w=(t.to_f32()+1.0)*0.023
+        shape_autocorrelation4(mut out,x,win,w,order)
+        shape_autocorrelation2(mut pair,[x[0],x[1]],win,w,order)
+        for k in 0..2u64 {for i in 0..order+1 {assert pair[k][i].to_bits()==out[k][i].to_bits()}}
+        for k in 0..4u64 {
+            let ref=[0.0f32;25]
+            shape_autocorrelation(mut ref,x[k][..win],w,order)
+            for i in 0..order+1 {assert out[k][i].to_bits()==ref[i].to_bits()}
+        }
+    }}}
+}
