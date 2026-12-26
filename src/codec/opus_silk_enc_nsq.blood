@@ -1,5 +1,4 @@
 /// SILK encoder: noise shaping quantizer with delayed decision. Port of `NSQ_del_dec.c` from libopus 1.5.2.
-/// The single-state quantizer of `NSQ.c` is not ported: one path of this one does the same job.
 namespace opus
 
 /// What the quantizer keeps between frames.
@@ -274,6 +273,8 @@ priv fn nsq_subframe(
     mut s: NsqState, mut k: SilkEncScratch, mut ring:[[u8;40];4], t: NsqFilters, at: u64, len: u64, mem: u64, now0: u64, slot0: u64, deep: bool
 ) -> u64 {
     if t.paths==4 {nsq_subframe_impl(mut s,mut k,mut ring,t,at,len,mem,now0,slot0,deep,4,true)}
+    else if t.paths==3 {nsq_subframe_impl(mut s,mut k,mut ring,t,at,len,mem,now0,slot0,deep,3,true)}
+    else if t.paths==2 {nsq_subframe_impl(mut s,mut k,mut ring,t,at,len,mem,now0,slot0,deep,2,true)}
     else {nsq_subframe_impl(mut s,mut k,mut ring,t,at,len,mem,now0,slot0,deep,t.paths,false)}
 }
 
@@ -290,12 +291,12 @@ priv fn nsq_subframe_impl(
     let second = [NsqSample {}; 4]
     let choice=NsqChoices4 {}
     let output=NsqOutput4 {}
-    // keep the four prediction paths in adjacent lanes for the subframe.
+    // keep prediction paths in adjacent lanes for the subframe.
     let lpcs=[[0i32;4];96]
     let ars=[[0i32;4];24]
     if soa {
-        for j in 0..16u64 {for n in 0..4u64 {lpcs[j][n]=k.paths[n].lpc[j]}}
-        for j in 0..t.shape_order {for n in 0..4u64 {ars[j][n]=k.paths[n].ar[j]}}
+        for j in 0..16u64 {for n in 0..paths {lpcs[j][n]=k.paths[n].lpc[j]}}
+        for j in 0..t.shape_order {for n in 0..paths {ars[j][n]=k.paths[n].ar[j]}}
     }
     for i in 0..len {
         let now = now0 + i
@@ -394,7 +395,7 @@ priv fn nsq_subframe_impl(
         k.delayed_gain[slot] = gain10
     }
     if soa {
-        for n in 0..4u64 {
+        for n in 0..paths {
             for i in 0..16u64 {k.paths[n].lpc[i]=lpcs[len+i][n]}
             for j in 0..t.shape_order {k.paths[n].ar[j]=ars[j][n]}
         }
