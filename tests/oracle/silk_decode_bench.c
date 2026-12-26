@@ -12,7 +12,7 @@ static int generate(int rate,int ch,int ms,const char *path)
     OpusEncoder *e=opus_encoder_create(rate,ch,OPUS_APPLICATION_VOIP,&err);
     if(!e||err)return 1;
     opus_encoder_ctl(e,OPUS_SET_FORCE_MODE(MODE_SILK_ONLY));
-    opus_encoder_ctl(e,OPUS_SET_BANDWIDTH(rate==8000?OPUS_BANDWIDTH_NARROWBAND:OPUS_BANDWIDTH_WIDEBAND));
+    opus_encoder_ctl(e,OPUS_SET_BANDWIDTH(rate==8000?OPUS_BANDWIDTH_NARROWBAND:rate==12000?OPUS_BANDWIDTH_MEDIUMBAND:OPUS_BANDWIDTH_WIDEBAND));
     opus_encoder_ctl(e,OPUS_SET_BITRATE(24000*ch));
     opus_encoder_ctl(e,OPUS_SET_COMPLEXITY(5));
     opus_encoder_ctl(e,OPUS_SET_SIGNAL(OPUS_SIGNAL_VOICE));

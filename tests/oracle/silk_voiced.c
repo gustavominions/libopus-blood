@@ -5,15 +5,15 @@
 
 int main(void)
 {
-    const int rates[]={8000,16000,48000};
+    const int rates[]={8000,12000,16000,48000};
     int id=0;
-    for(int ri=0;ri<3;ri++)for(int ch=1;ch<=2;ch++)for(int ms=10;ms<=20;ms+=10){
+    for(int ri=0;ri<4;ri++)for(int ch=1;ch<=2;ch++)for(int ms=10;ms<=20;ms+=10){
         int rate=rates[ri],n=rate*ms/1000,err,period=rate/125;
         OpusEncoder *e=opus_encoder_create(rate,ch,OPUS_APPLICATION_VOIP,&err);
         OpusDecoder *d=opus_decoder_create(rate,ch,&err);
         if(!e||!d||err)return 1;
         opus_encoder_ctl(e,OPUS_SET_FORCE_MODE(MODE_SILK_ONLY));
-        opus_encoder_ctl(e,OPUS_SET_BANDWIDTH(rate==8000?OPUS_BANDWIDTH_NARROWBAND:OPUS_BANDWIDTH_WIDEBAND));
+        opus_encoder_ctl(e,OPUS_SET_BANDWIDTH(rate==8000?OPUS_BANDWIDTH_NARROWBAND:rate==12000?OPUS_BANDWIDTH_MEDIUMBAND:OPUS_BANDWIDTH_WIDEBAND));
         opus_encoder_ctl(e,OPUS_SET_BITRATE(24000*ch));
         opus_encoder_ctl(e,OPUS_SET_COMPLEXITY(5));
         opus_encoder_ctl(e,OPUS_SET_SIGNAL(OPUS_SIGNAL_VOICE));

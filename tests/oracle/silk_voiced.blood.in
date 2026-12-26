@@ -37,7 +37,7 @@ pub fn main()->u8 needs {std.sys.Stdio,std.sys.Fs} fails {std.sys.IoError} {
         }
         count+=1
     }
-    if count!=384||voiced==0 {return 6}
+    if count!=512||voiced==0 {return 6}
     std.sys.Stdio.write_out(std.bytes.of_str("$count silk frames exact, $voiced voiced\n"))?
     0
 }

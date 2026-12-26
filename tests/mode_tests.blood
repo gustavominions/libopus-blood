@@ -3503,3 +3503,41 @@ test "silk plc eight samples preserve noise and feedback" {
         }
     }}
 }
+test "silk ltp block preserves scalar rounding and wrapping" {
+    let seed=0x6bc0f1d3u32
+    let h=[0i32;32];let b=[0i32;5]
+    for t in 0..1024u64 {
+        for i in 0..h.len() {seed=celt_rand(seed);h[i]=seed.to_i32()}
+        for i in 0..5u64 {seed=celt_rand(seed);b[i]=seed.to_i16().to_i32()}
+        if t%16==0 {b[0]=-32768;b[4]=32767}
+        let at=t%17
+        let v=std.simd.i32x8.to_array(silk_ltp8(h,at,b))
+        for i in 0..8u64 {assert v[i]==silk_ltp(h[at+i..at+i+5],b)}
+        b[0]=0;b[1]=0;b[3]=0;b[4]=0
+        assert silk_ltp(h[at..at+5],b)==2+fix_mulwb(h[at+2],b[2])
+    }
+}
+
+@overflow(wrap)
+priv fn silk_whiten_ref(mut out:[i16],x:[i16],lpc:[i16;16],order:u64) {
+    for i in 0..order {out[i]=0}
+    for i in order..out.len() {
+        let sum=0i32
+        for j in 0..order {sum+=x[i-1-j].to_i32()*lpc[j].to_i32()}
+        out[i]=fix_sat16(fix_round((x[i].to_i32()<<12)-sum,12))
+    }
+}
+
+test "silk whitening vector samples preserve scalar sums" {
+    let rng=0xba9f3721u32
+    let x=[0i16;320];let lpc=[0i16;16];let a=[0i16;320];let b=[0i16;320]
+    for order in [10u64,16] {for n in [16u64,17,24,40,60,80,160,320] {
+        for t in 0..32u64 {
+            for i in 0..n {rng=celt_rand(rng);x[i]=rng.to_i16()}
+            for i in 0..order {rng=celt_rand(rng);lpc[i]=rng.to_i16()}
+            silk_whiten(mut a[..n],x[..n],lpc,order)
+            silk_whiten_ref(mut b[..n],x[..n],lpc,order)
+            assert a[..n]==b[..n]
+        }
+    }}
+}

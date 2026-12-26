@@ -62,7 +62,7 @@ if repeats < 3:
 names = ["c", "port"]
 if os.path.exists(f"{root}/base.bin"):
     names.insert(1, "base")
-for rate in (8000, 16000, 48000):
+for rate in (8000, 12000, 16000, 48000):
     for ch in (1, 2):
         for ms in (10, 20):
             path = f"{root}/packets"

@@ -131,24 +131,40 @@ priv fn silk_plc_center8(mut sig:[i32],at:u64,lag:u64,center:i32,exc:[i32],noise
     std.simd.i32x8.lane(seeds,7)
 }
 
+@inline(always)
+@overflow(wrap)
+priv fn silk_ltp8(h:[i32],at:u64,b:[i32;5])->simd<i32,8> {
+    let sum=std.simd.i32x8.splat(2)
+    for j in 0..5u64 {
+        sum+=silk_mulwb8(std.simd.i32x8.load_slice(h,at+4-j),std.simd.i32x8.splat(b[j]))
+    }
+    sum
+}
+
 /// LPC residual: `out[i]` for `i >= order`, the first `order` are zeros.
 @overflow(wrap)
 priv fn silk_whiten(mut out: [i16], x: [i16], lpc: [i16; 16], order: u64) {
-    let n = out.len()
-    for i in 0..order { out[i] = 0 }
-    let taps = [0i16; 16]
-    // Taps in sample order: the last one is the newest.
-    for i in 0..order { taps[15 - i] = lpc[i] }
-    let hi = std.simd.i16x8.load_slice(taps, 8)
-    let lo = std.simd.i16x8.load_slice(taps, 0)
-    for i in order..n {
-        let sum = std.simd.i32x4.reduce_add(std.simd.i16x8.madd(std.simd.i16x8.load_slice(x, i - 8), hi))
-        if i >= 16 {
-            sum += std.simd.i32x4.reduce_add(std.simd.i16x8.madd(std.simd.i16x8.load_slice(x, i - 16), lo))
-        } else {
-            for j in 8..order { sum += x[i - 1 - j].to_i32() * lpc[j].to_i32() }
+    let n=out.len()
+    for i in 0..order {out[i]=0}
+    let i=order
+    let shift=std.simd.i32x8.splat(12)
+    let one=std.simd.i32x8.splat(1)
+    let rnd=std.simd.i32x8.splat(11)
+    while i+8<=n {
+        let sum=std.simd.i32x8.widen_i16(std.simd.i16x8.load_slice(x,i))<<shift
+        for j in 0..order {
+            let v=std.simd.i32x8.widen_i16(std.simd.i16x8.load_slice(x,i-1-j))
+            sum-=v*std.simd.i32x8.splat(lpc[j].to_i32())
         }
-        out[i] = fix_sat16(fix_round((x[i].to_i32() << 12) - sum, 12))
+        let q=std.simd.i32x8.to_array(std.simd.i32x8.clamp(((sum>>rnd)+one)>>one,-32768,32767))
+        std.simd.i16x8.store_slice(std.simd.i16x8.from_array([q[0].to_i16(),q[1].to_i16(),q[2].to_i16(),q[3].to_i16(),q[4].to_i16(),q[5].to_i16(),q[6].to_i16(),q[7].to_i16()]),mut out,i)
+        i+=8
+    }
+    while i<n {
+        let sum=x[i].to_i32()<<12
+        for j in 0..order {sum-=x[i-1-j].to_i32()*lpc[j].to_i32()}
+        out[i]=fix_sat16(fix_round(sum,12))
+        i+=1
     }
 }
 
@@ -205,12 +221,25 @@ priv fn silk_core(mut c: SilkChannel, mut k: SilkControl, mut out: [i16], q: [i1
             } else if adj != 65536 {
                 for i in 0..lag + 2 { ltp[at - i - 1] = fix_mulww(adj, ltp[at - i - 1]) }
             }
-            for i in 0..n {
-                let from = at - lag - 2
-                let r = sig[16 + i] + (silk_ltp(ltp[from..from + 5], b) << 1)
-                sig[16 + i] = r
-                ltp[at] = r << 1
-                at += 1
+            let i=0u64
+            if lag>=10&&c.order==10 {
+                let one=std.simd.i32x8.splat(1)
+                while i+8<=n {
+                    let from=at-lag-2
+                    let r=std.simd.i32x8.load_slice(sig,16+i)+(silk_ltp8(ltp,from,b)<<one)
+                    std.simd.i32x8.store_slice(r,mut sig,16+i)
+                    std.simd.i32x8.store_slice(r<<one,mut ltp,at)
+                    i+=8
+                    at+=8
+                }
+            }
+            while i<n {
+                let from=at-lag-2
+                let r=sig[16+i]+(silk_ltp(ltp[from..from+5],b)<<1)
+                sig[16+i]=r
+                ltp[at]=r<<1
+                i+=1
+                at+=1
             }
         }
         silk_lpc_synth(mut sig[..16 + n], lpc, c.order)
