@@ -17,6 +17,7 @@ priv struct Options {
     delayed:bool=false
     encoder_loss:bool=false
     lossfile:str=""
+    sim_loss:f32= -1.0
     weights:str=""
     dred:u64=0
     osce_bwe:bool=false
@@ -82,6 +83,7 @@ priv fn options(args:[str])->Option<Options> {
         else if flag=="-inbandfec" {o.config.fec=true}
         else if flag=="-qext" {o.qext=true}
         else if flag=="-loss"&&i<end {o.config.loss=number(args[i])?;i+=1}
+        else if flag=="-sim_loss"&&i<end {let v=try {std.num.parse_f64(args[i])?} catch {_=>return .None};if !v.is_finite()||v<0.0||v>100.0 {return .None};o.sim_loss=v.to_f32()*0.01;i+=1}
         else if flag=="-lossfile"&&i<end {o.lossfile=args[i].clone();i+=1}
         else if flag=="-enc_loss"&&!o.decode_only {o.encoder_loss=true}
         else if flag=="-weights"&&i<end {o.weights=args[i].clone();i+=1}
@@ -121,37 +123,30 @@ priv fn options(args:[str])->Option<Options> {
 }
 
 priv struct Loss {
-    state:[u32;31]=[0;31]
-    at:u64=0
+    rng:opus.LossRng
+    sim:Vec<opus.LossGen>
+    simulated:f32
     values:Vec<str>
     index:u64=0
     file:bool=false
     percent:i32=0
 }
 
-@overflow(wrap)
-priv fn Loss.random(mut l:Loss)->u32 {
-    let a=l.at
-    let b=(a+28)%31
-    let x=l.state[a]+l.state[b]
-    l.state[a]=x
-    l.at=(a+1)%31
-    x>>1
-}
+priv fn Loss.random(mut l:Loss)->u32 {l.rng.next()}
 
-@overflow(wrap)
-priv fn Loss.new(o:Options)->Loss needs {std.sys.Fs} fails {std.sys.IoError} {
-    let l=Loss {values:Vec.new<str>(),file:o.lossfile!="",percent:o.config.loss}
+priv fn Loss.new(o:Options,w:Option<opus.NeuralWeights>)->Option<Loss> needs {std.sys.Fs} fails {std.sys.IoError} {
+    let l=Loss {rng:opus.LossRng.new(),sim:Vec.new<opus.LossGen>(),simulated:o.sim_loss,values:Vec.new<str>(),file:o.lossfile!="",percent:o.config.loss}
+    if !l.file&&o.sim_loss>=0.0 {
+        if w is .Some(v) {
+            l.sim.push(opus.LossGen.new(v)?)
+        } else {return .None}
+    }
     if l.file {
         let bytes=std.bytes.Bytes.from_vec(std.sys.Fs.read(o.lossfile)?)
         let text=bytes.to_str() catch {_=>""}
         l.values=std.text.split_whitespace(text)
     }
-    l.state[0]=1
-    for i in 1..31u64 {l.state[i]=(16807u64*l.state[i-1].to_u64()%2147483647).to_u32()}
-    l.at=3
-    for i in 0..310u64 {let discard=l.random()}
-    l
+    .Some(l)
 }
 
 priv fn Loss.next(mut l:Loss)->bool {
@@ -161,6 +156,7 @@ priv fn Loss.next(mut l:Loss)->bool {
         l.index+=1
         return v!=0
     }
+    if !l.sim.is_empty() {return l.sim[0].sample(l.simulated,mut l.rng)}
     l.percent>0&&(l.random()%100).to_i32()<l.percent
 }
 
@@ -221,7 +217,7 @@ priv fn write_pcm(fd:std.os.Fd,pcm:[i32],bytes:u64,mut b:std.bytes.Bytes) needs 
 }
 
 priv fn load_weights(o:Options)->Option<opus.NeuralWeights> needs {std.sys.Fs} fails {std.sys.IoError} {
-    if o.weights==""&&o.dred==0&&!o.osce_bwe {return .None}
+    if o.weights==""&&o.dred==0&&!o.osce_bwe&&(o.sim_loss<0.0||o.lossfile!="") {return .None}
     let data=std.sys.Fs.read(if o.weights=="" {"weights_blob.bin"} else {o.weights})?
     opus.NeuralWeights.new(data)
 }
@@ -272,7 +268,7 @@ priv fn decode_run(o:Options,input:std.os.Fd,output:std.os.Fd)->u8 needs {std.sy
     let b=std.bytes.Bytes.with_capacity(o.payload)
     let out=std.bytes.Bytes.with_capacity(pcm.len()*o.bytes)
     let lost=0u64
-    let loss=Loss.new(o)?
+    let loss=match Loss.new(o,w)? {.Some(v)=>v,_=>return 1}
     let check=false
     loop {
         if !read_chunk(input,mut b,4)? {return if b.is_empty() {0} else {1}}
@@ -357,7 +353,7 @@ priv fn encode_run(o:Options,input:std.os.Fd,output:std.os.Fd)->u8 needs {std.sy
     let bitrate=o.config.bitrate
     let sweep=o.sweep
     let lost=0u64
-    let loss=Loss.new(o)?
+    let loss=match Loss.new(o,w)? {.Some(v)=>v,_=>return 1}
     let modes=mode_count(o.mode_test)
     let switch_time=if modes>0 {std.sys.Fs.size(input)?/o.bytes/o.channels/modes} else {0}
     let mode=0u64
@@ -451,7 +447,7 @@ priv fn encode_run(o:Options,input:std.os.Fd,output:std.os.Fd)->u8 needs {std.sy
 }
 
 priv fn usage()->u8 needs {std.sys.Stdio} fails {std.sys.IoError} {
-    std.sys.Stdio.write_err_bytes(std.bytes.of_str("usage: opus_demo [-e] application rate channels bitrate [options] input output\n       opus_demo -d rate channels [options] input output\noptions: -16 -24 -f32 -cbr -cvbr -framesize -bandwidth -complexity -dec_complexity -max_payload -forcemono -dtx -inbandfec -qext -ignore_extensions -loss -lossfile -enc_loss -delayed-decision -dred -weights -enable_osce_bwe -sweep -sweep_max -random_fec -random_framesize -silk8k_test -silk12k_test -silk16k_test -silk_bw_switch_test -hybrid24k_test -hybrid48k_test -celt_test -celt_hq_test\n"))?
+    std.sys.Stdio.write_err_bytes(std.bytes.of_str("usage: opus_demo [-e] application rate channels bitrate [options] input output\n       opus_demo -d rate channels [options] input output\noptions: -16 -24 -f32 -cbr -cvbr -framesize -bandwidth -complexity -dec_complexity -max_payload -forcemono -dtx -inbandfec -qext -ignore_extensions -loss -sim_loss -lossfile -enc_loss -delayed-decision -dred -weights -enable_osce_bwe -sweep -sweep_max -random_fec -random_framesize -silk8k_test -silk12k_test -silk16k_test -silk_bw_switch_test -hybrid24k_test -hybrid48k_test -celt_test -celt_hq_test\n"))?
     1
 }
 

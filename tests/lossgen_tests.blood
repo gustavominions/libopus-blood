@@ -1,0 +1,10 @@
+namespace opus
+
+test "packet loss rng matches the demo stream" {
+    let r=LossRng.new()
+    for v in [1804289383u32,846930886,1681692777,1714636915,1957747793] {
+        assert r.next()==v
+    }
+    let w=match NeuralWeights.new([]) {.Some(v)=>v,_=>{assert false;return}}
+    assert LossGen.new(w).is_none()
+}
