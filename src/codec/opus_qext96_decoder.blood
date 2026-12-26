@@ -93,19 +93,6 @@ priv fn qext96_convert16(x:[f32],mut pcm:[i16]) {
     while i<x.len() {pcm[i]=opus_to_i16(x[i]).to_i16();i+=1}
 }
 
-@overflow(wrap)
-priv fn qext96_fixed_convert16(x:[i32],res24:bool,mut pcm:[i16]) {
-    if !res24 {for i in 0..x.len() {pcm[i]=x[i].to_i16()};return}
-    let i=0u64
-    let shift=std.simd.i32x8.splat(8)
-    let rounding=std.simd.i32x8.splat(128)
-    while i+8<=x.len() {
-        let v=std.simd.i32x8.to_array(std.simd.i32x8.clamp((std.simd.i32x8.load_slice(x,i)+rounding)>>shift,-32768,32767))
-        std.simd.i16x8.store_slice(std.simd.i16x8.from_array([v[0].to_i16(),v[1].to_i16(),v[2].to_i16(),v[3].to_i16(),v[4].to_i16(),v[5].to_i16(),v[6].to_i16(),v[7].to_i16()]),mut pcm,i)
-        i+=8
-    }
-    while i<x.len() {pcm[i]=opus_fixed_res16(x[i],true);i+=1}
-}
 
 pub fn OpusQext96Decoder.decode16(mut d:OpusQext96Decoder,packet:[u8],mut pcm:[i16]) -> Option<u64> {
     let cap=std.num.min(pcm.len(),23040)
@@ -210,7 +197,7 @@ pub fn OpusFixedQext96Decoder.decode(mut d:OpusFixedQext96Decoder,packet:[u8],mu
     let cap=std.num.min(pcm.len(),23040)
     if d.convert.len()<cap {d.convert=Vec.filled(cap,0i32)}
     let n=fixed_qext96_decode(mut d.state,packet,mut d.convert[..cap])?
-    qext96_fixed_convert16(d.convert[..n*d.state.celt.chans],d.state.res24,mut pcm)
+    opus_fixed_convert16(d.convert[..n*d.state.celt.chans],d.state.res24,mut pcm)
     .Some(n)
 }
 
@@ -295,7 +282,7 @@ pub fn OpusFixedQext96Decoder.conceal(mut d:OpusFixedQext96Decoder,samples:u64,m
     let cap=std.num.min(pcm.len(),23040)
     if d.convert.len()<cap {d.convert=Vec.filled(cap,0i32)}
     let n=fixed_qext96_conceal(mut d.state,samples,mut d.convert[..cap])
-    qext96_fixed_convert16(d.convert[..n*d.state.celt.chans],d.state.res24,mut pcm)
+    opus_fixed_convert16(d.convert[..n*d.state.celt.chans],d.state.res24,mut pcm)
     n
 }
 

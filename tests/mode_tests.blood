@@ -1965,3 +1965,26 @@ priv fn fixed_pitch_coarse_reference()->bool {
 test "fixed short pitch correlation matches scalar" {
     assert fixed_pitch_coarse_reference()
 }
+
+@overflow(wrap)
+priv fn fixed_convert16_reference()->bool {
+    let input=[0i32;137]
+    let out=[0i16;137]
+    let seed:u32=0x3cf1482a
+    for res24 in [false,true] {
+        for trial in 0..32u64 {
+            for i in 0..input.len() {
+                seed=celt_rand(seed)
+                input[i]=if i<8 {[2147483647i32,-2147483648,8388607,-8388608,32767,-32768,127,-128][i]} else {seed.to_i32()}
+            }
+            let n=trial*4+9
+            opus_fixed_convert16(input[..n],res24,mut out)
+            for i in 0..n {if out[i]!=opus_fixed_res16(input[i],res24) {return false}}
+        }
+    }
+    true
+}
+
+test "fixed bulk pcm conversion matches scalar" {
+    assert fixed_convert16_reference()
+}
