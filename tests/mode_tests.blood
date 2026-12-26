@@ -3785,3 +3785,16 @@ test "silk vector nlsf first stage preserves codebook errors" {
         }
     }
 }
+
+test "silk nlsf vector horner grid preserves every wrapped evaluation" {
+    let seed=0x9123fe75u32
+    let p=[0i32;9];let q=[0i32;9];let pg=[0i32;129];let qg=[0i32;129]
+    for half in [5u64,8] {for t in 0..256u64 {
+        for j in 0..half+1 {seed=celt_rand(seed);p[j]=seed.to_i32();seed=celt_rand(seed);q[j]=seed.to_i32()}
+        nlsf_grid(p,q,half,mut pg,mut qg)
+        for i in 0..129u64 {
+            let x=SILK_LSFCOSTAB_FIX_Q12[i].to_i32()
+            assert pg[i]==nlsf_eval(p,x,half)&&qg[i]==nlsf_eval(q,x,half)
+        }
+    }}
+}

@@ -57,15 +57,45 @@ priv fn nlsf_from_lpc(mut a: [i32; 16], order: u64) -> [i16; 16] {
     out
 }
 
+@inline(always)
+@overflow(wrap)
+priv fn nlsf_eval8(p:[i32;9],grid:simd<i16,8>,half:u64)->simd<i32,8> {
+    let xs=std.simd.i32x8.widen_i16(grid)<<std.simd.i32x8.splat(4)
+    let shift=std.simd.i32x8.splat(16)
+    let lo=(xs<<shift)>>shift
+    let hi=(xs>>shift)+std.simd.i32x8.select(lo<std.simd.i32x8.splat(0),std.simd.i32x8.splat(1),std.simd.i32x8.splat(0))
+    let y=std.simd.i32x8.splat(p[half])
+    let n=half
+    while n>0 {
+        n-=1
+        y=std.simd.i32x8.splat(p[n])+silk_mulwb8(y,lo)+y*hi
+    }
+    y
+}
+
+@overflow(wrap)
+priv fn nlsf_grid(p:[i32;9],q:[i32;9],half:u64,mut pg:[i32;129],mut qg:[i32;129]) {
+    for i in 0..16u64 {
+        let at=8*i
+        let v=std.simd.i16x8.load_slice(SILK_LSFCOSTAB_FIX_Q12,at)
+        std.simd.i32x8.store_slice(nlsf_eval8(p,v,half),mut pg,at)
+        std.simd.i32x8.store_slice(nlsf_eval8(q,v,half),mut qg,at)
+    }
+    pg[128]=nlsf_eval(p,SILK_LSFCOSTAB_FIX_Q12[128].to_i32(),half)
+    qg[128]=nlsf_eval(q,SILK_LSFCOSTAB_FIX_Q12[128].to_i32(),half)
+}
+
 @overflow(wrap)
 priv fn nlsf_roots(mut out: [i16; 16], p: [i32; 9], q: [i32; 9], order: u64) -> bool {
     let half = order / 2
+    let pg=[0i32;129];let qg=[0i32;129]
+    nlsf_grid(p,q,half,mut pg,mut qg)
     let xlo = SILK_LSFCOSTAB_FIX_Q12[0].to_i32()
-    let ylo = nlsf_eval(p, xlo, half)
+    let ylo=pg[0]
     let root: u64 = 0
     if ylo < 0 {
         out[0] = 0
-        ylo = nlsf_eval(q, xlo, half)
+        ylo=qg[0]
         root = 1
     }
     let k: u64 = 1
@@ -73,7 +103,7 @@ priv fn nlsf_roots(mut out: [i16; 16], p: [i32; 9], q: [i32; 9], order: u64) -> 
     loop {
         let odd = (root & 1) == 1
         let xhi = SILK_LSFCOSTAB_FIX_Q12[k].to_i32()
-        let yhi = nlsf_eval(if odd { q } else { p }, xhi, half)
+        let yhi=if odd {qg[k]} else {pg[k]}
         if (ylo <= 0 && yhi >= thr) || (ylo >= 0 && yhi <= -thr) {
             // A root exactly at the edge of the interval must not be counted twice.
             thr = if yhi == 0 { 1 } else { 0 }
