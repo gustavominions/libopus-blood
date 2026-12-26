@@ -134,6 +134,56 @@ priv fn celt_fixed_mdct_forward(m: CeltFixedMdct,mut k: CeltFixedMdctScratch,x: 
     true
 }
 
+@inline(always)
+priv fn mdct_trig4(trig:[i16],at:u64)->simd<i32,4> {
+    std.simd.i32x4.from_array([trig[at].to_i32(),trig[at+2].to_i32(),trig[at+4].to_i32(),trig[at+6].to_i32()])
+}
+
+@inline(always)
+@overflow(wrap)
+priv fn mdct_backward_pre4(m:CeltFixedMdct,mut k:CeltFixedMdctScratch,x:[i32],f:CeltFixedFft,t:u64,n:u64,i:u64,pre:i32) {
+    let a=mdct_trig4(m.trig,t+2*i)
+    let b=mdct_trig4(m.trig,t+2*i+1)
+    let shift=std.simd.i32x4.splat(pre)
+    let p=2*i
+    let q=n-1-p
+    let x1=std.simd.i32x4.from_array([x[p],x[p+2],x[p+4],x[p+6]])<<shift
+    let x2=std.simd.i32x4.from_array([x[q],x[q-2],x[q-4],x[q-6]])<<shift
+    let yr=std.simd.i32x4.to_array(celt_ff_mulq15x4(b,x2)+celt_ff_mulq15x4(a,x1))
+    let yi=std.simd.i32x4.to_array(celt_ff_mulq15x4(b,x1)-celt_ff_mulq15x4(a,x2))
+    for j in 0..4u64 {k.fft[f.reverse[i+j].to_u64()]=CeltFixedComplex {r:yi[j],i:yr[j]}}
+}
+
+@inline(always)
+@overflow(wrap)
+priv fn mdct_backward_post4(m:CeltFixedMdct,k:CeltFixedMdctScratch,t:u64,n:u64,ov:u64,i:u64,post:i32,mut out:[i32]) {
+    let a=mdct_trig4(m.trig,t+2*i)
+    let b=mdct_trig4(m.trig,t+2*i+1)
+    let v=celt_ff_load4(k.fft,i,1)
+    let round=std.simd.i32x4.splat((1i32<<post)>>1)
+    let shift=std.simd.i32x4.splat(post)
+    let yr=std.simd.i32x4.to_array((celt_ff_mulq15x4(b,v.i)+celt_ff_mulq15x4(a,v.r)+round)>>shift)
+    let yi=std.simd.i32x4.to_array((celt_ff_mulq15x4(a,v.i)-celt_ff_mulq15x4(b,v.r)+round)>>shift)
+    for j in 0..4u64 {
+        out[ov/2+2*(i+j)]=yr[j]
+        out[ov/2+n-1-2*(i+j)]=yi[j]
+    }
+}
+
+@inline(always)
+@overflow(wrap)
+priv fn mdct_backward_overlap4(window:[i16],ov:u64,i:u64,mut out:[i32]) {
+    let j=ov-1-i
+    let a=std.simd.i32x4.from_array([window[i].to_i32(),window[i+1].to_i32(),window[i+2].to_i32(),window[i+3].to_i32()])
+    let b=std.simd.i32x4.from_array([window[j].to_i32(),window[j-1].to_i32(),window[j-2].to_i32(),window[j-3].to_i32()])
+    let p=std.simd.i32x4.from_array([out[j],out[j-1],out[j-2],out[j-3]])
+    let q=std.simd.i32x4.load_slice(out,i)
+    let left=celt_ff_mulq15x4(b,q)-celt_ff_mulq15x4(a,p)
+    let right=std.simd.i32x4.to_array(celt_ff_mulq15x4(a,q)+celt_ff_mulq15x4(b,p))
+    std.simd.i32x4.store_slice(left,mut out,i)
+    for k in 0..4u64 {out[j-k]=right[k]}
+}
+
 @overflow(wrap)
 priv fn celt_fixed_mdct_backward(m: CeltFixedMdct,mut k: CeltFixedMdctScratch,x: [i32],lm: u64,mut out: [i32]) -> bool {
     if lm>m.max_lm { return false }
@@ -148,7 +198,9 @@ priv fn celt_fixed_mdct_backward(m: CeltFixedMdct,mut k: CeltFixedMdctScratch,x:
     for i in 0..n { peak=fix_max(peak,x[i].abs()); sum+=(x[i]>>11).abs() }
     let pre=fix_max(0,29-celt_fix_logi(1+peak))
     let post=fix_min(pre,fix_max(0,19-celt_fix_logi(sum.abs())))
-    for i in 0..half {
+    let i=0u64
+    if !m.qext {while i+4<=half {mdct_backward_pre4(m,mut k,x,f,t,n,i,pre);i+=4}}
+    for i in i..half {
         let a=celt_mdct_trig(m,t+2*i)
         let b=celt_mdct_trig(m,t+2*i+1)
         let x1=x[2*i]<<pre
@@ -158,14 +210,18 @@ priv fn celt_fixed_mdct_backward(m: CeltFixedMdct,mut k: CeltFixedMdctScratch,x:
         k.fft[f.reverse[i].to_u64()]=CeltFixedComplex { r:yi,i:yr }
     }
     celt_fixed_fft_impl(f,m.fft[m.max_lm].twiddle,mut k.fft[..half],pre-post)
-    for i in 0..half {
+    i=0
+    if !m.qext {while i+4<=half {mdct_backward_post4(m,k,t,n,ov,i,post,mut out);i+=4}}
+    for i in i..half {
         let a=celt_mdct_trig(m,t+2*i)
         let b=celt_mdct_trig(m,t+2*i+1)
         let v=k.fft[i]
         out[ov/2+2*i]=celt_fix_pshr(celt_ff_mult(b,v.i,m.qext)+celt_ff_mult(a,v.r,m.qext),post)
         out[ov/2+n-1-2*i]=celt_fix_pshr(celt_ff_mult(a,v.i,m.qext)-celt_ff_mult(b,v.r,m.qext),post)
     }
-    for i in 0..ov/2 {
+    i=0
+    if !m.qext {while i+4<=ov/2 {mdct_backward_overlap4(m.window,ov,i,mut out);i+=4}}
+    for i in i..ov/2 {
         let j=ov-1-i
         let a=celt_mdct_window(m,i)
         let b=celt_mdct_window(m,j)

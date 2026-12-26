@@ -30,6 +30,23 @@ priv fn celt_fixed_synthesis_ext(mode:CeltMode,m:CeltFixedMdct,mut k:CeltFixedSy
     let stride=mode.bands.len()-1
     if start>=end || end>mode.effective || x.len()<coded*n || log.len()<coded*stride { return false }
     if out0.len()<n+mode.overlap/2 || (channels==2 && out1.len()<n+mode.overlap/2) { return false }
+    celt_fixed_synthesis_prepare(mode,m,mut k,x,log,start,end,coded,channels,lm,downsample,silence,highlog,high_end)
+    if !celt_fixed_synthesis_channel(mode,m,mut k,0,coded,transient,lm,mut out0) {return false}
+    if channels==2 {
+        if !celt_fixed_synthesis_channel(mode,m,mut k,1,coded,transient,lm,mut out1) {return false}
+    }
+    for i in 0..n {
+        out0[i]=celt_fixed_sig_sat(out0[i])
+        if channels==2 {out1[i]=celt_fixed_sig_sat(out1[i])}
+    }
+    true
+}
+
+@overflow(wrap)
+priv fn celt_fixed_synthesis_prepare(mode:CeltMode,m:CeltFixedMdct,mut k:CeltFixedSynthesisScratch,x:[i32],log:[i32],
+    start:u64,end:u64,coded:u64,channels:u64,lm:u64,downsample:u64,silence:bool,highlog:[i32],high_end:u64) {
+    let n=mode.short<<lm
+    let stride=mode.bands.len()-1
     celt_fixed_denormalise(mode,x[..n],mut k.freq[..n],log[..stride],start,end,lm,downsample,silence,m.qext)
     if coded==2 {
         celt_fixed_denormalise(mode,x[n..2*n],mut k.freq2[..n],log[stride..2*stride],start,end,lm,downsample,silence,m.qext)
@@ -42,24 +59,19 @@ priv fn celt_fixed_synthesis_ext(mode:CeltMode,m:CeltFixedMdct,mut k:CeltFixedSy
     if coded==2&&channels==1 {
         for i in 0..n {k.freq[i]=(k.freq[i]>>1)+(k.freq2[i]>>1)}
     }
-    let blocks:u64=if transient { 1u64<<lm } else { 1 }
+}
+
+@overflow(wrap)
+priv fn celt_fixed_synthesis_channel(mode:CeltMode,m:CeltFixedMdct,mut k:CeltFixedSynthesisScratch,c:u64,coded:u64,transient:bool,lm:u64,mut out:[i32])->bool {
+    let n=mode.short<<lm
+    let freq=if c==0||coded==1 {k.freq[..n]} else {k.freq2[..n]}
+    if !transient||lm==0 {return celt_fixed_mdct_backward(m,mut k.mdct,freq,lm,mut out)}
+    let blocks=1u64<<lm
     let width=n/blocks
-    let sub_lm:u64=if transient { 0 } else { lm }
-    for c in 0..channels {
-        for b in 0..blocks {
-            for i in 0..width { k.block[i]=if c==0 || coded==1 { k.freq[b+i*blocks] } else { k.freq2[b+i*blocks] } }
-            let at=b*width
-            let last=at+width+mode.overlap/2
-            if c==0 {
-                if !celt_fixed_mdct_backward(m,mut k.mdct,k.block[..width],sub_lm,mut out0[at..last]) { return false }
-            } else {
-                if !celt_fixed_mdct_backward(m,mut k.mdct,k.block[..width],sub_lm,mut out1[at..last]) { return false }
-            }
-        }
-    }
-    for i in 0..n {
-        out0[i]=celt_fixed_sig_sat(out0[i])
-        if channels==2 { out1[i]=celt_fixed_sig_sat(out1[i]) }
+    for b in 0..blocks {
+        for i in 0..width {k.block[i]=freq[b+i*blocks]}
+        let at=b*width
+        if !celt_fixed_mdct_backward(m,mut k.mdct,k.block[..width],0,mut out[at..at+width+mode.overlap/2]) {return false}
     }
     true
 }

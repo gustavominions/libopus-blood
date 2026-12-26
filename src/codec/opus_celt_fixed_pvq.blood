@@ -24,14 +24,37 @@ priv fn celt_fixed_rotate_pair(mut x: [i32],at: u64,stride: u64,c: i32,s: i32) {
     x[at]=celt_fix_pshr(fix_mulbb(c,a)-fix_mulbb(s,b),15).to_i16().to_i32()
 }
 
+@inline(always)
+@overflow(wrap)
+priv fn fixed_rotate_pair4(mut x:[i32],at:u64,stride:u64,c:i32,s:i32) {
+    let half=std.simd.i32x4.splat(16)
+    let a=(std.simd.i32x4.load_slice(x,at)<<half)>>half
+    let b=(std.simd.i32x4.load_slice(x,at+stride)<<half)>>half
+    let cc=std.simd.i32x4.splat(c.to_i16().to_i32())
+    let ss=std.simd.i32x4.splat(s.to_i16().to_i32())
+    let round=std.simd.i32x4.splat(16384)
+    let qshift=std.simd.i32x4.splat(15)
+    let p=((((cc*b+ss*a)+round)>>qshift)<<half)>>half
+    let q=((((cc*a-ss*b)+round)>>qshift)<<half)>>half
+    std.simd.i32x4.store_slice(p,mut x,at+stride)
+    std.simd.i32x4.store_slice(q,mut x,at)
+}
+
 @overflow(wrap)
 priv fn celt_fixed_rotate_pass(mut x: [i32],stride: u64,c: i32,s: i32) {
     let n=x.len()
     for i in 0..n { x[i]=celt_fix_pshr(x[i],CELT_NORM_SHIFT-14) }
-    for i in 0..n-stride { celt_fixed_rotate_pair(mut x,i,stride,c,s) }
+    let i=0u64
+    if stride>=4 {
+        while i+4<=n-stride {fixed_rotate_pair4(mut x,i,stride,c,s);i+=4}
+    }
+    while i<n-stride {celt_fixed_rotate_pair(mut x,i,stride,c,s);i+=1}
     if n>2*stride {
-        let i=n-2*stride
-        while i>0 { i-=1; celt_fixed_rotate_pair(mut x,i,stride,c,s) }
+        i=n-2*stride
+        if stride>=4 {
+            while i>=4 {i-=4;fixed_rotate_pair4(mut x,i,stride,c,s)}
+        }
+        while i>0 {i-=1;celt_fixed_rotate_pair(mut x,i,stride,c,s)}
     }
     for i in 0..n { x[i]<<=CELT_NORM_SHIFT-14 }
 }
@@ -68,22 +91,50 @@ priv fn celt_fixed_residual(iy: [i32],mut x: [i32],yy: i32,gain: i32) {
     let k=celt_fix_logi(yy)>>1
     let t=celt_fix_shift(yy,2*(k-7)-15)
     let g=celt_fix_q31(celt_fix_rsqrt32(t),gain)
-    for i in 0..x.len() { x[i]=celt_fix_shift(celt_fix_mul16(iy[i],g),k+15-CELT_NORM_SHIFT) }
+    let shift=k+15-CELT_NORM_SHIFT
+    let amount=std.simd.i32x4.splat(shift.abs())
+    let half=std.simd.i32x4.splat(16)
+    let gain=std.simd.i32x4.splat(g)
+    let i=0u64
+    while i+4<=x.len() {
+        let pulse=(std.simd.i32x4.load_slice(iy,i)<<half)>>half
+        let v=celt_ff_mulq15x4(pulse,gain)
+        let q=if shift>=0 {v>>amount} else {v<<amount}
+        std.simd.i32x4.store_slice(q,mut x,i)
+        i+=4
+    }
+    while i<x.len() {x[i]=celt_fix_shift(celt_fix_mul16(iy[i],g),shift);i+=1}
 }
 
 @overflow(wrap)
 priv fn celt_fixed_renormalise(mut x: [i32],gain: i32) {
     let energy:i32=1
-    for i in 0..x.len() {
-        x[i]=celt_fix_pshr(x[i],CELT_NORM_SHIFT-14)
-        energy+=x[i]*x[i]
+    let i=0u64
+    let norm=CELT_NORM_SHIFT-14
+    let normshift=std.simd.i32x4.splat(norm)
+    let normround=std.simd.i32x4.splat((1i32<<norm)>>1)
+    while i+4<=x.len() {
+        let v=(std.simd.i32x4.load_slice(x,i)+normround)>>normshift
+        std.simd.i32x4.store_slice(v,mut x,i)
+        energy+=std.simd.i32x4.reduce_add(v*v)
+        i+=4
     }
+    while i<x.len() {x[i]=celt_fix_pshr(x[i],norm);energy+=x[i]*x[i];i+=1}
     let k=celt_fix_logi(energy)>>1
     let t=celt_fix_shift(energy,2*(k-7))
     let g=celt_fix_q31(celt_fix_rsqrt16(t),gain).to_i16().to_i32()
-    for i in 0..x.len() {
-        x[i]=celt_fix_pshr(fix_mulbb(g,x[i]),k+1).to_i16().to_i32()<<(CELT_NORM_SHIFT-14)
+    i=0
+    let half=std.simd.i32x4.splat(16)
+    let shift=std.simd.i32x4.splat(k+1)
+    let round=std.simd.i32x4.splat(1i32<<k)
+    let gg=std.simd.i32x4.splat(g)
+    while i+4<=x.len() {
+        let v=(std.simd.i32x4.load_slice(x,i)<<half)>>half
+        let q=((((v*gg+round)>>shift)<<half)>>half)<<normshift
+        std.simd.i32x4.store_slice(q,mut x,i)
+        i+=4
     }
+    while i<x.len() {x[i]=celt_fix_pshr(fix_mulbb(g,x[i]),k+1).to_i16().to_i32()<<norm;i+=1}
 }
 
 @overflow(wrap)

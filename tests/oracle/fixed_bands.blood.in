@@ -29,7 +29,7 @@ pub fn main() -> u8 needs { std.sys.Stdio } fails { std.sys.IoError } {
                             let down:u64=if trial==3 { 2 } else { 1 }
                             let silent=trial==0
                             for c in 0..chans {
-                                celt_fixed_denormalise(m,norm[c*n..(c+1)*n],mut out[c*n..(c+1)*n],log[c*stride..(c+1)*stride],start,end,lm,down,silent)
+                                celt_fixed_denormalise(m,norm[c*n..(c+1)*n],mut out[c*n..(c+1)*n],log[c*stride..(c+1)*stride],start,end,lm,down,silent,false)
                             }
                             std.sys.Stdio.write_out(std.bytes.of_str("$rate $frame $lm $chans $trial\n"))?
                             for i in 0..stride*chans {

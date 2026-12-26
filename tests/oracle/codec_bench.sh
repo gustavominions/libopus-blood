@@ -32,10 +32,14 @@ if [ "$native" = avx2 ]; then
     grep -qw avx2 /proc/cpuinfo
     grep -qw fma /proc/cpuinfo
     defs="$defs OPUS_X86_MAY_HAVE_SSE OPUS_X86_MAY_HAVE_SSE2 OPUS_X86_MAY_HAVE_SSE4_1 OPUS_X86_MAY_HAVE_AVX2 OPUS_X86_PRESUME_SSE OPUS_X86_PRESUME_SSE2 OPUS_X86_PRESUME_SSE4_1 OPUS_X86_PRESUME_AVX2"
-    sed -i 's/^CINCLUDES = /CINCLUDES = . /;s/^SRCS_C = .*/& $(CELT_SOURCES_SSE) $(CELT_SOURCES_SSE2) $(CELT_SOURCES_SSE4_1) $(CELT_SOURCES_AVX2) $(SILK_SOURCES_SSE4_1) $(SILK_SOURCES_AVX2) $(SILK_SOURCES_FLOAT_AVX2)/' "$tmp/opus/Makefile.unix"
+    sed -i 's/^CINCLUDES = /CINCLUDES = . /;s/^SRCS_C = .*/& $(CELT_SOURCES_SSE) $(CELT_SOURCES_SSE2) $(CELT_SOURCES_SSE4_1) $(CELT_SOURCES_AVX2) $(SILK_SOURCES_SSE4_1) $(SILK_SOURCES_AVX2)/' "$tmp/opus/Makefile.unix"
+    if [ "${FIXED:-0}" = 1 ]; then
+        sed -i 's/^SRCS_C = .*/& $(SILK_SOURCES_FIXED_SSE4_1)/' "$tmp/opus/Makefile.unix"
+    else
+        sed -i 's/^SRCS_C = .*/& $(SILK_SOURCES_FLOAT_AVX2)/' "$tmp/opus/Makefile.unix"
+    fi
 fi
 if [ "${FIXED:-0}" = 1 ]; then
-    test "$native" != avx2
     defs="$defs ENABLE_RES24"
     sed -i 's/ -DDISABLE_FLOAT_API//; /SILK_SOURCES += $(SILK_SOURCES_FIXED)/a OPUS_SOURCES += $(OPUS_SOURCES_FLOAT)' "$tmp/opus/Makefile.unix"
     make -s -C "$tmp/opus" -f Makefile.unix -j"${JOBS:-4}" FIXED_POINT=1 CDEFINES="$defs" libopus.a
