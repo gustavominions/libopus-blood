@@ -12,7 +12,7 @@ cc -O2 -ffp-contract=off -I"$opus/celt" "$opus/src/qext_compare.c" -lm -o "$tmp/
 cp "$root/package.blood" "$tmp/blood/"
 cp -R "$root/src" "$tmp/blood/"
 mkdir "$tmp/blood/tools"
-cp "$root/tools/qext_compare.blood" "$tmp/blood/tools/"
+cp "$root/tools/qext_compare.blood" "$root/tools/compare_fft.blood" "$tmp/blood/tools/"
 (cd "$tmp/blood"; blood build --release opus.tools.qext_compare.main -o "$tmp/port")
 python3 - "$tmp" <<'PY'
 import math

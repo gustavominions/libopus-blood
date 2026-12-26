@@ -1,0 +1,157 @@
+// Copyright (c) 2003-2010 Mark Borgerding.
+// Copyright (c) 2011-2012 Xiph.Org Foundation, Mozilla Corporation.
+// See LICENSE.FFT and LICENSE.
+namespace opus.tools.compare_fft
+
+@derive(Copy)
+pub struct Complex {pub r:f32=0.0,pub i:f32=0.0}
+
+@inline(always)
+priv fn add(a:Complex,b:Complex)->Complex {Complex {r:a.r+b.r,i:a.i+b.i}}
+@inline(always)
+priv fn sub(a:Complex,b:Complex)->Complex {Complex {r:a.r-b.r,i:a.i-b.i}}
+@inline(always)
+priv fn mul(a:Complex,b:Complex)->Complex {Complex {r:a.r*b.r-a.i*b.i,i:a.r*b.i+a.i*b.r}}
+@inline(always)
+priv fn scale(a:Complex,s:f32)->Complex {Complex {r:a.r*s,i:a.i*s}}
+
+pub struct Fft {
+    n:u64
+    factors:[u64;64]=[0;64]
+    levels:u64=0
+    tw:[Complex;480]=[Complex {};480]
+    super:[Complex;240]=[Complex {};240]
+    work:[Complex;480]=[Complex {};480]
+    reverse:[u64;480]=[0;480]
+}
+
+pub fn fft_new(size:u64)->Fft {
+    let n=size/2
+    let fft=Fft {n}
+    let p=4u64
+    let m=n
+    let limit=n.to_f64().sqrt().floor().to_u64()
+    while m>1 {
+        while m%p!=0 {
+            p=if p==4 {2} else if p==2 {3} else {p+2}
+            if p>limit {p=m}
+        }
+        m/=p
+        fft.factors[2*fft.levels]=p
+        fft.factors[2*fft.levels+1]=m
+        fft.levels+=1
+    }
+    for i in 0..n {
+        let at=i
+        let stride=1u64
+        let pos=0u64
+        for level in 0..fft.levels {
+            let m=fft.factors[2*level+1]
+            pos+=(at/m)*stride
+            at%=m
+            stride*=fft.factors[2*level]
+        }
+        fft.reverse[i]=pos
+    }
+    for i in 0..n {
+        let a= -2.0*3.141592653589793*i.to_f64()/n.to_f64()
+        fft.tw[i]=Complex {r:std.f64.cos(a).to_f32(),i:std.f64.sin(a).to_f32()}
+    }
+    for i in 0..n/2 {
+        let a= -3.141592653589793*((i+1).to_f64()/n.to_f64()+0.5)
+        fft.super[i]=Complex {r:std.f64.cos(a).to_f32(),i:std.f64.sin(a).to_f32()}
+    }
+    fft
+}
+
+@overflow(wrap)
+priv fn butterfly(mut out:[Complex],tw:[Complex],p:u64,m:u64,stride:u64) {
+    if p==2 {
+        for j in 0..m {
+            let a=out[j]
+            let b=mul(out[j+m],tw[j*stride])
+            out[j+m]=sub(a,b)
+            out[j]=add(a,b)
+        }
+    } else if p==3 {
+        for j in 0..m {
+            let a=out[j]
+            let b=mul(out[j+m],tw[j*stride])
+            let c=mul(out[j+2*m],tw[2*j*stride])
+            let sum=add(b,c)
+            let diff=scale(sub(b,c),tw[stride*m].i)
+            let v=sub(a,scale(sum,0.5))
+            out[j]=add(a,sum)
+            out[j+m]=Complex {r:v.r-diff.i,i:v.i+diff.r}
+            out[j+2*m]=Complex {r:v.r+diff.i,i:v.i-diff.r}
+        }
+    } else if p==4 {
+        for j in 0..m {
+            let a=out[j]
+            let b=mul(out[j+m],tw[j*stride])
+            let c=mul(out[j+2*m],tw[2*j*stride])
+            let d=mul(out[j+3*m],tw[3*j*stride])
+            let s=add(a,c)
+            let t=sub(a,c)
+            let u=add(b,d)
+            let v=sub(b,d)
+            out[j]=add(s,u)
+            out[j+m]=Complex {r:t.r+v.i,i:t.i-v.r}
+            out[j+2*m]=sub(s,u)
+            out[j+3*m]=Complex {r:t.r-v.i,i:t.i+v.r}
+        }
+    } else {
+        for j in 0..m {
+            let a=out[j]
+            let b=mul(out[j+m],tw[j*stride])
+            let c=mul(out[j+2*m],tw[2*j*stride])
+            let d=mul(out[j+3*m],tw[3*j*stride])
+            let e=mul(out[j+4*m],tw[4*j*stride])
+            let ya=tw[stride*m]
+            let yb=tw[2*stride*m]
+            let s7=add(b,e)
+            let s8=add(c,d)
+            let s9=sub(c,d)
+            let s10=sub(b,e)
+            out[j]=add(a,add(s7,s8))
+            let s5=add(add(a,scale(s7,ya.r)),scale(s8,yb.r))
+            let s6=Complex {r:s10.i*ya.i+s9.i*yb.i,i: -s10.r*ya.i-s9.r*yb.i}
+            out[j+m]=sub(s5,s6)
+            out[j+4*m]=add(s5,s6)
+            let s11=add(add(a,scale(s7,yb.r)),scale(s8,ya.r))
+            let s12=Complex {r: -s10.i*yb.i+s9.i*ya.i,i:s10.r*yb.i-s9.r*ya.i}
+            out[j+2*m]=add(s11,s12)
+            out[j+3*m]=sub(s11,s12)
+        }
+    }
+}
+
+pub fn real_fft(mut fft:Fft,input:[f32],mut output:[Complex]) {
+    let n=fft.n
+    for i in 0..n {
+        let j=2*fft.reverse[i]
+        fft.work[i]=Complex {r:input[j],i:input[j+1]}
+    }
+    let k=fft.levels
+    while k>0 {
+        k-=1
+        let p=fft.factors[2*k]
+        let m=fft.factors[2*k+1]
+        let span=p*m
+        for i in 0..n/span {
+            butterfly(mut fft.work[i*span..(i+1)*span],fft.tw,p,m,n/span)
+        }
+    }
+    let dc=fft.work[0]
+    output[0]=Complex {r:dc.r+dc.i,i:0.0}
+    output[n]=Complex {r:dc.r-dc.i,i:0.0}
+    for k in 1..n/2+1 {
+        let a=fft.work[k]
+        let b=Complex {r:fft.work[n-k].r,i: -fft.work[n-k].i}
+        let s=add(a,b)
+        let t=mul(sub(a,b),fft.super[k-1])
+        output[k]=scale(add(s,t),0.5)
+        output[n-k]=Complex {r:0.5*(s.r-t.r),i:0.5*(t.i-s.i)}
+    }
+}
+

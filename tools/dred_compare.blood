@@ -1,0 +1,340 @@
+// Copyright (c) 2011-2012 Xiph.Org Foundation, Mozilla Corporation.
+// See LICENSE.
+namespace opus.tools.dred_compare
+
+priv const PI:f32=3.14159265
+priv const BANDS:[u64;18]=[0,8,16,24,32,40,48,56,64,80,96,112,128,160,192,224,272,320]
+
+priv struct Options {
+    features:bool
+    size:u64=2
+    skip:u64=0
+    check:bool=false
+    thresholds:[f64;3]=[-1.0;3]
+}
+
+priv fn options(args:[str])->Option<Options> {
+    if args.len()<3||(args[0]!="-audio"&&args[0]!="-features") {return .None}
+    let o=Options {features:args[0]=="-features"}
+    let i=1u64
+    let end=args.len()-2
+    while i<end {
+        let flag=args[i]
+        i+=1
+        if !o.features&&flag=="-s16" {o.size=2}
+        else if !o.features&&flag=="-s24" {o.size=3}
+        else if !o.features&&flag=="-f32" {o.size=4}
+        else if !o.features&&flag=="-skip"&&i<end {
+            o.skip=try {std.num.parse_u64(args[i])?} catch {_=>return .None}
+            i+=1
+        } else if flag=="-thresholds"&&i+3<=end {
+            for j in 0..3u64 {
+                o.thresholds[j]=try {std.num.parse_f64(args[i+j])?} catch {_=>return .None}
+                if !o.thresholds[j].is_finite() {return .None}
+                if o.features {o.thresholds[j]=o.thresholds[j].to_f32().to_f64()}
+            }
+            o.check=true
+            i+=3
+        } else {return .None}
+    }
+    .Some(o)
+}
+
+@overflow(wrap)
+priv fn word(x:[u8],i:u64)->u32 {
+    x[i].to_u32()|(x[i+1].to_u32()<<8)|(x[i+2].to_u32()<<16)|(x[i+3].to_u32()<<24)
+}
+
+@overflow(wrap)
+priv fn pcm(bytes:[u8],size:u64)->Option<Vec<f32>> {
+    let out=Vec.filled(bytes.len()/size,0.0f32)
+    let mem=[0.0f32;2]
+    for i in 0..out.len() {
+        let at=i*size
+        let v=bytes[at].to_u32()|(bytes[at+1].to_u32()<<8)
+        let x=if size==2 {v.to_u16().to_i16().to_f32()}
+        else if size==3 {((v|(bytes[at+2].to_u32()<<16))<<8).to_i32().to_f32()*(1.0/65536.0)}
+        else {std.f32.from_bits(word(bytes,at))*32768.0}
+        if !x.is_finite() {return .None}
+        let y=x+mem[0]
+        mem[0]=(mem[1].to_f64()+(-2.0*x.to_f64()-(-1.97354f32).to_f64()*y.to_f64())).to_f32()
+        mem[1]=(x.to_f64()-(0.97417f32).to_f64()*y.to_f64()).to_f32()
+        out[i]=y
+    }
+    .Some(out)
+}
+
+priv fn inner(x:[f32],y:[f32])->f32 {
+    let sum=0.0f32
+    for i in 0..x.len() {sum+=x[i]*y[i]}
+    sum
+}
+
+priv fn pitch_filtered(x:[f32],at:u64,mut filtered:[f32]) {
+    for i in 0..576u64 {
+        filtered[i]=(x[at+i-256].to_f64()-0.8*x[at+i-257].to_f64()).to_f32()
+    }
+}
+
+priv fn pitch_corr(x:[f32],lag:u64,xx:f32)->f32 {
+    let a=x[256..576]
+    let b=x[256-lag..576-lag]
+    let xy=inner(a,b)
+    let yy=inner(b,b)
+    (xy.to_f64()/(xx*yy+320.0).to_f64().sqrt()).to_f32()
+}
+
+priv fn best_pitch(x:[f32],xx:f32)->(f32,u64) {
+    if xx==0.0 {return (0.0,32)}
+    let best= -1.0f32
+    let lag=0u64
+    let j=32u64
+    while j+8<=257 {
+        let xy=std.simd.f32x8.splat(0.0)
+        let yy=std.simd.f32x8.splat(0.0)
+        for k in 0..320u64 {
+            let v=std.simd.f32x8.load_slice(x,256-j-7+k)
+            xy+=std.simd.f32x8.splat(x[256+k])*v
+            yy+=v*v
+        }
+        let a=std.simd.f32x8.to_array(xy)
+        let b=std.simd.f32x8.to_array(yy)
+        for k in 0..8u64 {
+            let v=(a[7-k].to_f64()/(xx*b[7-k]+320.0).to_f64().sqrt()).to_f32()
+            if v>best {best=v;lag=j+k}
+        }
+        j+=8
+    }
+    while j<257 {
+        let v=pitch_corr(x,j,xx)
+        if v>best {best=v;lag=j}
+        j+=1
+    }
+    (best,lag)
+}
+
+priv fn pitch_error(x:[f32],y:[f32],frames:u64)->Option<f32> {
+    let err=0.0f32
+    let count=0u64
+    let fx=[0.0f32;576]
+    let fy=[0.0f32;576]
+    for i in 2..if frames>4 {frames-2} else {2} {
+        pitch_filtered(x,i*160,mut fx)
+        let xx=inner(fx[256..576],fx[256..576])
+        let (best,lag)=best_pitch(fx,xx)
+        if best.to_f64()>0.7 {
+            pitch_filtered(y,i*160,mut fy)
+            let yy=inner(fy[256..576],fy[256..576])
+            err+=(best-pitch_corr(fy,lag,yy)).abs()
+            count+=1
+        }
+    }
+    if count==0 {.None} else {.Some(err/count.to_f32())}
+}
+
+priv struct Masking {
+    left:[f32;320]=[0.0;320]
+    right:[f32;320]=[0.0;320]
+    norm:[f32;320]=[0.0;320]
+}
+
+priv fn masking()->Masking {
+    let m=Masking {}
+    let step=1.0f32/640.0
+    for i in 0..320u64 {
+        let f=(16000*i).to_f32()*step
+        let d=f.to_f64()
+        let deriv=((8.288e-8*d)/(3.4225e-16*d*d*d*d+1.0)+0.009694/(5.476e-7*d*d+1.0)+1e-4).to_f32()
+        deriv*=16000.0*step
+        m.right[i]=std.f64.pow((0.1f32).to_f64(),deriv.to_f64()).to_f32()
+        m.left[i]=std.f64.pow((0.0031623f32).to_f64(),deriv.to_f64()).to_f32()
+    }
+    m.norm[0]=1.0
+    for j in 1..320u64 {m.norm[j]=1.0+m.right[j]*m.norm[j-1]}
+    let j=319u64
+    while j>0 {j-=1;m.norm[j]+=m.left[j]*m.norm[j+1]}
+    for i in 0..320u64 {m.norm[i]=1.0/m.norm[i]}
+    m
+}
+
+priv fn spectrum(x:[f32],y:[f32],frames:u64)->(Vec<f32>,Vec<f32>) {
+    let a=Vec.filled(320*frames,0.0f32)
+    let b=Vec.filled(320*frames,0.0f32)
+    let fft=opus.tools.compare_fft.fft_new(640)
+    let window=[0.0f32;640]
+    let w=[0.0f32;640]
+    let out=[opus.tools.compare_fft.Complex {};321]
+    for i in 0..640u64 {
+        let t=(i.to_f64()+0.5)/640.0
+        window[i]=(0.35875-0.48829*std.f64.cos((2.0*PI).to_f64()*t)+0.14128*std.f64.cos((4.0*PI).to_f64()*t)-0.01168*std.f64.cos((6.0*PI).to_f64()*t)).to_f32()
+    }
+    let mask=masking()
+    for i in 0..frames {
+        let at=320*i
+        for j in 0..640u64 {w[j]=window[j]*x[i*160+j]}
+        opus.tools.compare_fft.real_fft(mut fft,w,mut out)
+        for j in 0..320u64 {a[at+j]=((out[j].r*out[j].r+out[j].i*out[j].i).to_f64()+0.1).to_f32()}
+        for j in 0..640u64 {w[j]=window[j]*y[i*160+j]}
+        opus.tools.compare_fft.real_fft(mut fft,w,mut out)
+        for j in 0..320u64 {b[at+j]=((out[j].r*out[j].r+out[j].i*out[j].i).to_f64()+0.1).to_f32()}
+        for j in 1..320u64 {
+            a[at+j]+=mask.right[j]*a[at+j-1]
+            b[at+j]+=mask.right[j]*b[at+j-1]
+        }
+        let j=319u64
+        while j>0 {
+            j-=1
+            a[at+j]+=mask.left[j]*a[at+j+1]
+            b[at+j]+=mask.left[j]*b[at+j+1]
+        }
+        for j in 0..320u64 {a[at+j]*=mask.norm[j];b[at+j]*=mask.norm[j]}
+        let peak=0.0f32
+        for j in 0..320u64 {peak=std.f32.max(peak,a[at+j])}
+        let floor=1e-8*peak.to_f64()
+        for j in 0..320u64 {
+            a[at+j]=std.f64.max(floor,a[at+j].to_f64()).to_f32()
+            b[at+j]=std.f64.max(floor,b[at+j].to_f64()).to_f32()
+            if i>0 {
+                a[at+j]+=0.5*a[at+j-320]
+                b[at+j]+=0.5*b[at+j-320]
+            }
+        }
+    }
+    let i=if frames>2 {frames-2} else {0}
+    while i>0 {
+        i-=1
+        for j in 0..320u64 {
+            let at=320*i+j
+            a[at]+=0.1*a[at+320]
+            b[at]+=0.1*b[at+320]
+        }
+    }
+    (a,b)
+}
+
+priv fn audio_score(x:[f32],y:[f32])->(f64,f64,Option<f32>) {
+    let frames=(x.len()-640+160)/160
+    let pitch=pitch_error(x,y,frames)
+    let (a,b)=spectrum(x,y,frames)
+    let err4=0.0f64
+    let err16=0.0f64
+    let t2=0.0f64
+    let power=(0.2f32).to_f64()
+    for i in 0..frames {
+        let e2=0.0f64
+        let e4=0.0f64
+        let t=0.0f64
+        for k in 0..17u64 {
+            let b2=0.0f64
+            let b4=0.0f64
+            let bt=0.0f64
+            let width=(BANDS[k+1]-BANDS[k]).to_f32()
+            let weight=(1.0f32/width).to_f64()
+            for j in BANDS[k]..BANDS[k+1] {
+                let at=i*320+j
+                let f=j.to_f32()*PI/960.0
+                let threshold=(0.1/(0.15*0.15+(f*f).to_f64())).to_f32()
+                let base=a[at]
+                let target=b[at]
+                let diff=(std.f64.pow((target+threshold).to_f64(),power)-std.f64.pow((base+threshold).to_f64(),power)).to_f32()
+                b2+=((diff*diff).to_f64()*weight).to_f32().to_f64()
+                bt+=weight*std.f64.pow((base+threshold).to_f64(),2.0*power)
+                let t10=10.0f32*threshold
+                let diff=(std.f64.pow((target+t10).to_f64(),power)-std.f64.pow((base+t10).to_f64(),power)).to_f32()
+                b4+=((diff*diff).to_f64()*weight).to_f32().to_f64()
+            }
+            b2/=width.to_f64();b4/=width.to_f64();bt/=width.to_f64()
+            e2+=b2;e4+=b4*b4;t+=bt
+        }
+        e2/=17.0;e4/=17.0;e4*=e4;t/=17.0
+        err4+=e2*e2;err16+=e4*e4;t2+=t
+    }
+    (100.0*std.f64.pow(err4/frames.to_f64(),0.25)/t2.sqrt(),
+        100.0*std.f64.pow(err16/frames.to_f64(),0.0625)/t2.sqrt(),pitch)
+}
+
+priv fn feature_score(x:[u8],y:[u8])->Option<(f64,f64,Option<f32>)> {
+    let count=x.len()/80
+    if count==0||y.len()/80<count {return .None}
+    let mse=[0.0f32;20]
+    let pitch=0.0f32
+    let voiced=0u64
+    for i in 0..count {
+        let a=[0.0f32;20]
+        let b=[0.0f32;20]
+        for j in 0..20u64 {
+            a[j]=std.f32.from_bits(word(x,80*i+4*j))
+            b[j]=std.f32.from_bits(word(y,80*i+4*j))
+            if !a[j].is_finite()||!b[j].is_finite() {return .None}
+            let e=a[j]-b[j]
+            mse[j]+=e*e
+        }
+        if a[19].to_f64()>0.2 {pitch+=(a[18]-b[18]).abs();voiced+=1}
+    }
+    let total=0.0f32
+    let peak=0.0f32
+    for j in 0..20u64 {
+        mse[j]/=count.to_f32()
+        if j!=18 {
+            total+=mse[j]
+            peak=std.f32.max(peak,mse[j])
+        }
+    }
+    .Some((total.to_f64().sqrt().to_f32().to_f64(),peak.to_f64().sqrt().to_f32().to_f64(),if voiced==0 {.None} else {.Some(pitch/voiced.to_f32())}))
+}
+
+priv fn fmt(x:f64)->str {std.text.fmt_f64_fixed_ties_even(x,6)}
+
+priv fn usage()->u8 needs {std.sys.Stdio} fails {std.sys.IoError} {
+    std.sys.Stdio.write_err_bytes(std.bytes.of_str("usage: dred_compare -audio [-s16|-s24|-f32] [-skip samples] [-thresholds err4 err16 pitch] ref test\n       dred_compare -features [-thresholds total max pitch] ref test\n"))?
+    1
+}
+
+pub fn main()->u8 needs {std.sys.Stdio,std.sys.Env,std.sys.Fs} fails {std.sys.IoError} {
+    let args=std.os.args()
+    let o=match options(args) {.Some(v)=>v,_=>return usage()?}
+    let raw_x=std.sys.Fs.read(args[args.len()-2])?
+    let raw_y=std.sys.Fs.read(args[args.len()-1])?
+    let (a,b,p)=if o.features {
+        if raw_y.len()/80<raw_x.len()/80 {
+            std.sys.Stdio.write_err_bytes(std.bytes.of_str("Error: truncated test file\n"))?
+            return 1
+        }
+        match feature_score(raw_x,raw_y) {.Some(v)=>v,_=>return 1}
+    } else {
+        let x=match pcm(raw_x,o.size) {.Some(v)=>v,_=>return 1}
+        let y=match pcm(raw_y,o.size) {.Some(v)=>v,_=>return 1}
+        if o.skip>y.len() {return 1}
+        let n=y.len()-o.skip
+        if n<x.len() {
+            let len=x.len()
+            std.sys.Stdio.write_err_bytes(std.bytes.of_str("Sample counts do not match ($len!=$n).\n"))?
+            return 1
+        }
+        if x.len()<640 {
+            let len=x.len()
+            std.sys.Stdio.write_err_bytes(std.bytes.of_str("Insufficient sample data ($len<640).\n"))?
+            return 1
+        }
+        audio_score(x,y[o.skip..o.skip+x.len()])
+    }
+    let pitch=if p is .Some(v) {fmt(v.to_f64())} else {"-nan"}
+    let sa=fmt(a)
+    let sb=fmt(b)
+    let line=if o.features {"total = $sa, max = $sb, pitch = $pitch\n"}
+        else {"err4 = $sa, err16 = $sb, pitch = $pitch\n"}
+    std.sys.Stdio.write_err_bytes(std.bytes.of_str(line))?
+    if o.check {
+        let pa=if p is .Some(v) {v.to_f64()<=o.thresholds[2]} else {false}
+        if a<=o.thresholds[0]&&b<=o.thresholds[1]&&pa {
+            std.sys.Stdio.write_err_bytes(std.bytes.of_str("Comparison PASSED\n"))?
+        } else {
+            let x=fmt(o.thresholds[0])
+            let y=fmt(o.thresholds[1])
+            let z=fmt(o.thresholds[2])
+            std.sys.Stdio.write_err_bytes(std.bytes.of_str("*** Comparison FAILED *** (thresholds were $x $y $z)\n"))?
+            return 1
+        }
+    }
+    0
+}
