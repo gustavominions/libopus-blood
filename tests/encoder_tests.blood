@@ -668,6 +668,8 @@ test "encoder scratch allocates only the active codec" {
     }
     assert k.celt.cap()==1&&f.celt.cap()==1&&k.silk.cap()==0&&f.silk.cap()==0
     assert s.silk.cap()==1&&t.silk.cap()==1&&s.celt.cap()==0&&t.celt.cap()==0
+    assert d.state.celt.pf.mem.is_empty()
+    assert b.state.celt.pf.mem.len()==1144
     assert c.encode(mut k,pcm[..320],mut p).is_some()
     assert d.encode(mut f,pcm[..320],mut p).is_some()
     assert a.encode(mut s,pcm,mut p).is_some()
@@ -721,5 +723,39 @@ test "rounded q31 fft products match scalar" {
         for j in 0..4u64 {seed=celt_rand(seed);a[j]=seed.to_i32();seed=celt_rand(seed);b[j]=seed.to_i32()}
         let v=std.simd.i32x4.to_array(celt_ff_mult4(std.simd.i32x4.from_array(a),std.simd.i32x4.from_array(b),true))
         for j in 0..4u64 {assert v[j]==celt_qext_p31(a[j],b[j])}
+    }
+}
+
+test "fixed prefilter history is lazy and survives reset" {
+    let seed:u32=0x351bfe3d
+    for rate in [48000u64,96000] {
+        for ch in [1u64,2] {
+            let e=match OpusFixedEncoder.new_qext(rate,ch,.LowDelay,true) {.Some(v)=>v,_=>{assert false;return}}
+            let f=match OpusFixedEncoder.new_qext(rate,ch,.LowDelay,true) {.Some(v)=>v,_=>{assert false;return}}
+            let config=OpusConfig {bitrate:64000*ch.to_i32(),complexity:6,signal:.Music}
+            e.configure(config)
+            f.configure(config)
+            assert e.state.celt.pf.mem.is_empty()&&f.state.celt.pf.mem.is_empty()
+            let a=OpusFixedEncScratch.new()
+            let b=OpusFixedEncScratch.new()
+            let n=rate/400
+            let pcm=Vec.filled(ch*n,0i32)
+            let p=[0u8;3826]
+            let q=[0u8;3826]
+            for i in 0..pcm.len() {seed=celt_rand(seed);pcm[i]=seed.to_i32()>>11}
+            assert e.encode24(mut a,pcm,mut p).is_some()
+            assert e.encode24(mut a,pcm,mut p).is_some()
+            let history=ch*1024*celt_mode_qscale(e.mode)
+            let size=history+ch*e.mode.overlap
+            assert e.state.celt.pf.history_len==history&&e.state.celt.pf.mem.len()==size
+            let cap=e.state.celt.pf.mem.cap()
+            e.reset()
+            assert e.state.celt.pf.mem.len()==size&&e.state.celt.pf.mem.cap()==cap
+            for v in e.state.celt.pf.mem {assert v==0}
+            let x=match e.encode24(mut a,pcm,mut p) {.Some(v)=>v,_=>{assert false;return}}
+            let y=match f.encode24(mut b,pcm,mut q) {.Some(v)=>v,_=>{assert false;return}}
+            assert x==y&&e.final_range()==f.final_range()
+            for i in 0..x {assert p[i]==q[i]}
+        }
     }
 }

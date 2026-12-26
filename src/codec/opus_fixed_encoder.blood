@@ -43,12 +43,12 @@ priv fn fixed_enc_copy_plain(mut dst:OpusFixedEncoderState,src:OpusFixedEncoderS
     dst.qext=src.qext
     dst.analysis_enabled=src.analysis_enabled
     dst.control=src.control.clone()
-    dst.celt=src.celt.clone()
     dst.s=src.s.clone()
 }
 
 priv fn fixed_enc_snapshot(mut dst:OpusFixedEncoderState,src:OpusFixedEncoderState) {
     fixed_enc_copy_plain(mut dst,src)
+    celt_fixed_encoder_snapshot(mut dst.celt,src.celt)
     if src.analysis.is_empty() {dst.analysis.clear()}
     else if dst.analysis.is_empty() {
         if dst.analysis.cap()==0 {dst.analysis=Vec.with_capacity<FixedInfoState>(1)}
@@ -63,6 +63,7 @@ priv fn fixed_enc_snapshot(mut dst:OpusFixedEncoderState,src:OpusFixedEncoderSta
 
 priv fn fixed_enc_commit(mut dst:OpusFixedEncoderState,mut tx:OpusFixedEncoderState) {
     fixed_enc_copy_plain(mut dst,tx)
+    celt_fixed_encoder_commit(mut dst.celt,mut tx.celt)
     let analysis=std.mem.take(mut tx.analysis)
     let silk=std.mem.take(mut tx.silk)
     tx.analysis=std.mem.replace(mut dst.analysis,move analysis)
@@ -1105,6 +1106,7 @@ priv fn fixed_enc_energy(x:[i16]) -> i32 {
 
 priv fn fixed_enc_reset_celt(mut c:CeltFixedEncoder) {
     c.s=CeltFixedEncState {}
+    celt_fixed_prefilter_reset(mut c.pf)
     c.silk_type=0
     c.silk_offset=0
 }

@@ -103,7 +103,7 @@ pub fn OpusCustomFixedEncoder.new_qext(rate:u64,frame_size:u64,channels:u64) -> 
     .Some(OpusCustomFixedEncoder {descriptor,mode,mdct,codec})
 }
 
-pub fn OpusCustomFixedEncoder.reset(mut e:OpusCustomFixedEncoder) {e.codec.s=CeltFixedEncState {}}
+pub fn OpusCustomFixedEncoder.reset(mut e:OpusCustomFixedEncoder) {e.codec.s=CeltFixedEncState {};celt_fixed_prefilter_reset(mut e.codec.pf)}
 pub fn OpusCustomFixedEncoder.set_signalling(mut e:OpusCustomFixedEncoder,v:bool) {e.codec.signalling=v}
 pub fn OpusCustomFixedEncoder.final_range(e:OpusCustomFixedEncoder) -> u32 {e.codec.s.rng}
 pub fn OpusCustomFixedEncoder.lookahead(e:OpusCustomFixedEncoder) -> u64 {e.mode.overlap}

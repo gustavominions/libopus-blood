@@ -5,7 +5,6 @@ namespace opus
 priv struct CeltFixedEncState {
     info:OpusInfo=OpusInfo {}
     preemph:[i32;2]=[0;2]
-    pf:CeltFixedPrefilter=CeltFixedPrefilter {}
     energy:CeltFixedEnergy=CeltFixedEnergy {delayed:1}
     qext_energy:CeltFixedEnergy=CeltFixedEnergy {}
     log1:[i32;50]=[-469762048;50]
@@ -46,7 +45,48 @@ priv struct CeltFixedEncoder {
     mask:[i32;42]=[0;42]
     silk_type:i32=0
     silk_offset:i32=0
+    pf:CeltFixedPrefilter=CeltFixedPrefilter {}
     s:CeltFixedEncState=CeltFixedEncState {}
+}
+
+priv fn celt_fixed_encoder_copy_plain(mut dst:CeltFixedEncoder,src:CeltFixedEncoder) {
+    dst.chans=src.chans
+    dst.coded=src.coded
+    dst.start=src.start
+    dst.end=src.end
+    dst.upsample=src.upsample
+    dst.signalling=src.signalling
+    dst.qext=src.qext
+    dst.bitrate=src.bitrate
+    dst.vbr=src.vbr
+    dst.constrained=src.constrained
+    dst.complexity=src.complexity
+    dst.prediction=src.prediction
+    dst.loss=src.loss
+    dst.lsb=src.lsb
+    dst.no_inversion=src.no_inversion
+    dst.lfe=src.lfe
+    dst.has_mask=src.has_mask
+    dst.mask=src.mask.clone()
+    dst.silk_type=src.silk_type
+    dst.silk_offset=src.silk_offset
+    dst.s=src.s.clone()
+    dst.pf.comb=src.pf.comb
+    dst.pf.history_len=src.pf.history_len
+}
+
+priv fn celt_fixed_encoder_snapshot(mut dst:CeltFixedEncoder,src:CeltFixedEncoder) {
+    celt_fixed_encoder_copy_plain(mut dst,src)
+    if dst.pf.mem.len()!=src.pf.mem.len() {dst.pf.mem=src.pf.mem.clone()}
+    else {fixed_multi_copy(mut dst.pf.mem[..],src.pf.mem[..])}
+}
+
+priv fn celt_fixed_encoder_commit(mut dst:CeltFixedEncoder,mut tx:CeltFixedEncoder) {
+    let old_history=dst.pf.history_len
+    celt_fixed_encoder_copy_plain(mut dst,tx)
+    let mem=std.mem.take(mut tx.pf.mem)
+    tx.pf.mem=std.mem.replace(mut dst.pf.mem,move mem)
+    tx.pf.history_len=old_history
 }
 
 priv struct CeltFixedEncScratch {
@@ -146,12 +186,13 @@ priv fn celt_fixed_encode_input(mut e:CeltFixedEncoder,mode:CeltMode,m:CeltFixed
         tell=total
         r.s.total_bits+=(tell-r.tell()).to_u32()
     }
+    celt_fixed_prefilter_prepare(mut e.pf,mode,cc)
     for c in 0..cc {
         let at=c*span
         e.s.preemph[c]=if res.is_empty() {
             celt_fixed_preemphasis_mode(mode.rate,mode.qext,pcm[c..],mut k.input[at+ov..at+span],cc,e.upsample,e.s.preemph[c])
         } else {celt_fixed_preemphasis24_mode(mode.rate,mode.qext,res[c..],mut k.input[at+ov..at+span],cc,e.upsample,e.s.preemph[c])}
-        for i in 0..ov {k.input[at+i]=e.s.pf.history[(c+1)*1024*scale-ov+i]}
+        fixed_multi_copy(mut k.input[at..at+ov],e.pf.mem[(c+1)*1024*scale-ov..(c+1)*1024*scale])
     }
     let tone=celt_fixed_tone_detect(k.input,span,cc,mode.rate,mut k.t)
     let tr=CeltFixedTransient {}
@@ -161,15 +202,15 @@ priv fn celt_fixed_encode_input(mut e:CeltFixedEncoder,mode:CeltMode,m:CeltFixed
     tone.strength=fix_min(tone.strength,536870912-(tr.estimate<<15))
     let enabled=((e.lfe && avail>3)||avail>12*ch)&&!hybrid&&!silence&&tell+16<=total&&e.prediction>1
     let tap=e.s.spread.tapset.to_u64()
-    let old=e.s.pf.comb
-    let code=celt_fixed_prefilter_info(mode,m,mut e.s.pf,mut k.pf,mut k.input,n,cc,tap,enabled,e.complexity,e.loss,tr.estimate,avail,tone,e.s.info)
-    let now=e.s.pf.comb
+    let old=e.pf.comb
+    let code=celt_fixed_prefilter_info(mode,m,mut e.pf,mut k.pf,mut k.input,n,cc,tap,enabled,e.complexity,e.loss,tr.estimate,avail,tone,e.s.info)
+    let now=e.pf.comb
     let pitch_change=(now.gain>13107||old.gain>13107)&&(!e.s.info.valid||e.s.info.tonality>0.3)&&(now.period.to_f64()>1.26*old.period.to_f64()||now.period.to_f64()<0.79*old.period.to_f64())
     if code==0 {
         if !hybrid && tell+16<=total {r.bit_logp(false,1)}
     } else {
         r.bit_logp(true,1)
-        let p=(e.s.pf.comb.period+1).to_u32()
+        let p=(e.pf.comb.period+1).to_u32()
         let octave=(32-p.leading_zeros())-5
         r.uint(octave,6)
         r.bits(p-(16u32<<octave),4+octave)

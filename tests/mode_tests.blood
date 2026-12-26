@@ -325,12 +325,13 @@ test "fixed celt transient and prefilter" {
             let t=[0i16;1536]
             assert !celt_fixed_transient(input,n+ov,1,false,-1,0,mut t).on
             let pf=CeltFixedPrefilter {}
+            celt_fixed_prefilter_prepare(mut pf,mode,1)
             let k=CeltFixedPrefilterScratch {}
             let mdct=CeltFixedMdctScratch {}
             let spectrum=[0i32;960]
             let active=false
             for frame in 0..4u64 {
-                for i in 0..ov {input[i]=pf.history[1024-ov+i]}
+                for i in 0..ov {input[i]=pf.mem[1024-ov+i]}
                 for i in 0..n {input[ov+i]=celt_fix_cos(((frame*n+i)*1491).to_i32())<<10}
                 let tone=celt_fixed_tone_detect(input,n+ov,1,48000,mut t)
                 if frame>0 {assert tone.strength>520000000}

@@ -19,6 +19,7 @@ pub fn main() -> u8 needs {std.sys.Stdio} fails {std.sys.IoError} {
                         let stride=n+ov
                         for chans in [1u64,2] {
                             let s=CeltFixedPrefilter {}
+                            celt_fixed_prefilter_prepare(mut s,mode,chans)
                             let k=CeltFixedPrefilterScratch {}
                             let mdct=CeltFixedMdctScratch {}
                             let input=[0i32;3072]
@@ -28,7 +29,7 @@ pub fn main() -> u8 needs {std.sys.Stdio} fails {std.sys.IoError} {
                             for trial in 0..12u64 {
                                 for c in 0..chans {
                                     let at=c*stride
-                                    for i in 0..ov {input[at+i]=s.history[(c+1)*1024-ov+i]}
+                                    for i in 0..ov {input[at+i]=s.mem[(c+1)*1024-ov+i]}
                                     for i in 0..n {
                                         seed=celt_rand(seed)
                                         let noise=((seed&65535).to_i32()-32768)<<10
@@ -51,7 +52,7 @@ pub fn main() -> u8 needs {std.sys.Stdio} fails {std.sys.IoError} {
                                 let tapset=trial%3
                                 let code=celt_fixed_prefilter(mode,m,mut s,mut k,mut input,n,chans,tapset,enabled,5,loss,estimate,bytes,tone)
                                 let h=fixed_prefilter_digest(input[..chans*stride])
-                                let past=fixed_prefilter_digest(s.history[..chans*1024])
+                                let past=fixed_prefilter_digest(s.mem[..chans*1024])
                                 let coded=if trial%2==0 {1} else {chans}
                                 let transient=trial%3==0 && lm!=0
                                 let tr:i32=if transient {1} else {0}
