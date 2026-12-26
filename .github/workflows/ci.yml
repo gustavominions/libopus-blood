@@ -1,0 +1,52 @@
+name: ci
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+    inputs:
+      native_oracle:
+        description: run the pinned c reference tests
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: install blood
+        shell: bash
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y clang-19 lld-19 libclang-rt-19-dev
+          curl -fLsS https://github.com/anomalyco/blood/releases/download/v0.0.22/blood-0.0.22-linux-x86_64.tar.gz -o "$RUNNER_TEMP/blood.tar.gz"
+          echo "f2189452575967f00d754e8a9c67dc6a915f9d8e8110b65514dcf52547e20b7b  $RUNNER_TEMP/blood.tar.gz" | sha256sum -c
+          mkdir -p "$RUNNER_TEMP/blood"
+          tar -xzf "$RUNNER_TEMP/blood.tar.gz" -C "$RUNNER_TEMP/blood"
+          printf '%s\n' "$RUNNER_TEMP/blood" /usr/lib/llvm-19/bin >> "$GITHUB_PATH"
+      - name: release tests
+        run: blood test --release
+      - name: wasm parity
+        run: sh tests/oracle/wasm_codec.sh
+      - name: native reference
+        if: ${{ github.event_name == 'workflow_dispatch' && inputs.native_oracle }}
+        shell: bash
+        run: |
+          git init -q "$RUNNER_TEMP/opus"
+          git -C "$RUNNER_TEMP/opus" fetch --depth=1 https://github.com/xiph/opus.git 02ba31e11009478dfde4a0604f2e56a8cefd7548
+          git -C "$RUNNER_TEMP/opus" checkout --detach FETCH_HEAD
+          for test in packet_header decoder_random fixed_encoder opus_demo; do
+            JOBS=4 sh "tests/oracle/$test.sh" "$RUNNER_TEMP/opus"
+          done
