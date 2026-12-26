@@ -60,6 +60,17 @@ int main(int argc,char **argv)
             for(int j=0;j<used;j++)h+=out[j];
         }
     }
+    if(decode){
+        uint64_t final=UINT64_C(14695981039346656037);
+        for(int j=0;j<sz;j++){
+            uint32_t v;
+            if(is_float)memcpy(&v,&fout[j],4);
+            else if(is24)v=(uint32_t)rout[j];
+            else v=(uint16_t)pcmout[j];
+            final=(final^v)*UINT64_C(1099511628211);
+        }
+        h+=final;
+    }
     printf("%" PRIu64 "\n",h);
     opus_projection_encoder_destroy(e);
     opus_projection_decoder_destroy(d);

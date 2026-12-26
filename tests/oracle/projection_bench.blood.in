@@ -42,6 +42,14 @@ pub fn main()->u8 needs {std.sys.Stdio,std.sys.Env} fails {std.sys.IoError} {
             for v in p {h+=v.to_u64()}
         }
     }
+    if decode {
+        let final:u64=14695981039346656037
+        for j in 0..channels*960 {
+            let v=if mode=="float" {outf[j].to_bits().to_u64()} else if mode=="24" {outr[j].to_u32().to_u64()} else {out[j].to_u16().to_u64()}
+            final=(final^v)*1099511628211
+        }
+        h+=final
+    }
     std.sys.Stdio.write_out(std.bytes.of_str("$h\n"))?
     0
 }

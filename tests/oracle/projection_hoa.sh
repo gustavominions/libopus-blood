@@ -19,6 +19,10 @@ mkdir -p "$tmp/blood"
 cp "$root/package.blood" "$tmp/blood/"
 cp -R "$root/src" "$tmp/blood/"
 cp "$test_dir/projection_hoa.blood.in" "$tmp/blood/main.blood"
+if [ "${BLOOD_PARALLEL:-0}" = 1 ]; then
+    sed -i 's/pub fn main()/priv fn run()/;s/std.sys.Stdio }/std.sys.Stdio,std.tasks.Tasks }/;s/e.encode(/e.encode_parallel(/;s/e.encode24(/e.encode24_parallel(/;s/e.encode_float(/e.encode_float_parallel(/;s/d.decode_float(/d.decode_float_parallel(/' "$tmp/blood/main.blood"
+    printf '\npub fn main()->u8 needs {std.sys.Stdio} fails {std.sys.IoError} {provide {std.tasks.PoolTasks} {run()?}}\n' >> "$tmp/blood/main.blood"
+fi
 cd "$tmp/blood"
 blood run --release opus.main > "$tmp/packets"
 "$tmp/multi" 28 < "$tmp/packets"
