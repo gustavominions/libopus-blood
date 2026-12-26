@@ -1,0 +1,33 @@
+namespace opus
+priv const QEXT:bool=false
+priv const RES24:bool=false
+@overflow(wrap)
+pub fn main()->u8 needs {std.sys.Stdio} fails {std.sys.IoError} {
+    let rates=if QEXT {[48000u64,96000,0,0,0]} else {[8000u64,16000,44100,48000,96000]}
+    let sizes=if QEXT {[720u64,1920,0,0,0]} else {[160u64,320,960,960,960]}
+    for r in 0..if QEXT {2u64} else {5u64} {for ch in 1..3u64 {for coded in 1..3u64 {
+        let n=sizes[r]
+        let mode=match OpusCustomMode.new_rate(rates[r],if QEXT {960} else {n},ch) {.Some(v)=>v,_=>return 1}
+        let d=if QEXT {match OpusCustomFixedDecoder.new_qext(rates[r],n,ch) {.Some(v)=>v,_=>return 1}} else {match OpusCustomFixedDecoder.new(mode) {.Some(v)=>v,_=>return 1}}
+        d.set_signalling(QEXT)
+        if !d.set_channels(coded) {return 2}
+        let seed=0x37a11c39u32+(r*100+ch*10+coded).to_u32()
+        for t in 0..512u64 {
+            if t%8==0 {d.reset()}
+            let p=[0u8;160]
+            seed=celt_rand(seed)
+            let len=(seed>>24).to_u64()%160
+            for i in 0..len {seed=celt_rand(seed);p[i]=(seed>>24).to_u8()}
+            if QEXT&&len>0 {p[0]=0xf8|((coded-1)<<2).to_u8()}
+            let pcm=[0i16;3840]
+            let pcm24=[0i32;3840]
+            let ret=if RES24 {d.decode_frame24(p[..len],n,mut pcm24[..n*ch])} else {d.decode_frame(p[..len],n,mut pcm[..n*ch])}
+            let got=match ret {.Some(v)=>v.to_i32(),_=>-1}
+            let a=if d.get_and_clear_error() {1u64} else {0u64}
+            let b=if d.get_and_clear_error() {1u64} else {0u64}
+            let range=if got>0 {d.final_range()} else {0u32}
+            std.sys.Stdio.write_out(std.bytes.of_str("$r $ch $coded $t $len $got $a $b $range\n"))?
+        }
+    }}}
+    0
+}

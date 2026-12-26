@@ -320,9 +320,9 @@ priv fn custom_decode(mut d: OpusCustomDecoder, packet: [u8], mut pcm: [f32], re
     let left = [0.0f32; 960]
     let right = [0.0f32; 960]
     if !d.codec[0].frame(mut d.scratch[0], mut range, bytes, mut left[..n], mut right[..n], n, d.coded, d.start, d.end) {
-        d.error = true
         return .None
     }
+    if range.error {d.error=true}
     for i in 0..n {
         pcm[i*d.mode.channels] = left[i]
         if d.mode.channels==2 { pcm[2*i+1] = right[i] }

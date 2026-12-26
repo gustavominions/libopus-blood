@@ -150,7 +150,6 @@ priv fn celt_dynamic_packet(mut s: CeltDynamicDecoder,mode: CeltModeView,mut k: 
         }
         let r=OpusRange.new(packet[p.offset..p.offset+p.size[0].to_u64()])
         if !celt_dynamic_decode_ext(mut s,mode,mut k,mut r,p.size[0].to_u64(),mut out0,mut out1,n,s.coded,s.start,s.end,padding[off..off+len]) {
-            s.error=true
             return .None
         }
         if r.error {s.error=true}
@@ -197,7 +196,6 @@ priv fn celt_dynamic_packet(mut s: CeltDynamicDecoder,mode: CeltModeView,mut k: 
     }
     let r=OpusRange.new(packet[offset..offset+bytes])
     if !celt_dynamic_decode(mut s,mode,mut k,mut r,bytes,mut out0,mut out1,n,s.coded,s.start,s.end) {
-        s.error=true
         return .None
     }
     if r.error { s.error=true }

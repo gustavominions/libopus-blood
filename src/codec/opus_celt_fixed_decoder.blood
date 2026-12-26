@@ -145,7 +145,6 @@ priv fn celt_fixed_packet_output(mut s:CeltFixedDecoder,mode:CeltModeView,m:Celt
         }
         let r=OpusRange.new(packet[p.offset..p.offset+p.size[0].to_u64()])
         if !celt_fixed_decode_output_ext(mut s,mode,m,mut k,mut r,p.size[0].to_u64(),mut pcm,mut res,n,s.coded,s.start,s.end,false,!res.is_empty(),padding[off..off+len]) {
-            s.error=true
             return .None
         }
         if r.error {s.error=true}
@@ -194,7 +193,6 @@ priv fn celt_fixed_packet_output(mut s:CeltFixedDecoder,mode:CeltModeView,m:Celt
     let good=if res.is_empty() {celt_fixed_decode(mut s,mode,m,mut k,mut r,bytes,mut pcm,n,s.coded,s.start,s.end)}
         else {celt_fixed_decode_res(mut s,mode,m,mut k,mut r,bytes,mut res,n,s.coded,s.start,s.end,false,true)}
     if !good {
-        s.error=true
         return .None
     }
     if r.error { s.error=true }
