@@ -65,7 +65,7 @@ pub fn fft_new(size:u64)->Fft {
 }
 
 @overflow(wrap)
-priv fn butterfly(mut out:[Complex],tw:[Complex],p:u64,m:u64,stride:u64) {
+priv fn butterfly(mut out:[Complex],tw:[Complex],p:u64,m:u64,stride:u64,inverse:bool) {
     if p==2 {
         for j in 0..m {
             let a=out[j]
@@ -96,9 +96,14 @@ priv fn butterfly(mut out:[Complex],tw:[Complex],p:u64,m:u64,stride:u64) {
             let u=add(b,d)
             let v=sub(b,d)
             out[j]=add(s,u)
-            out[j+m]=Complex {r:t.r+v.i,i:t.i-v.r}
             out[j+2*m]=sub(s,u)
-            out[j+3*m]=Complex {r:t.r-v.i,i:t.i+v.r}
+            if inverse {
+                out[j+m]=Complex {r:t.r-v.i,i:t.i+v.r}
+                out[j+3*m]=Complex {r:t.r+v.i,i:t.i-v.r}
+            } else {
+                out[j+m]=Complex {r:t.r+v.i,i:t.i-v.r}
+                out[j+3*m]=Complex {r:t.r-v.i,i:t.i+v.r}
+            }
         }
     } else {
         for j in 0..m {
@@ -139,7 +144,7 @@ pub fn real_fft(mut fft:Fft,input:[f32],mut output:[Complex]) {
         let m=fft.factors[2*k+1]
         let span=p*m
         for i in 0..n/span {
-            butterfly(mut fft.work[i*span..(i+1)*span],fft.tw,p,m,n/span)
+            butterfly(mut fft.work[i*span..(i+1)*span],fft.tw,p,m,n/span,false)
         }
     }
     let dc=fft.work[0]
@@ -155,3 +160,63 @@ pub fn real_fft(mut fft:Fft,input:[f32],mut output:[Complex]) {
     }
 }
 
+
+
+pub struct ComplexFft {
+    n:u64
+    inverse:bool
+    factors:[u64;64]=[0;64]
+    levels:u64=0
+    tw:Vec<Complex>
+    reverse:Vec<u64>
+}
+
+pub fn complex_fft_new(n:u64,inverse:bool)->Option<ComplexFft> {
+    if n<2||n>1048576 {return .None}
+    let fft=ComplexFft {n,inverse,tw:Vec.filled(n,Complex {}),reverse:Vec.filled(n,0u64)}
+    let p=4u64
+    let m=n
+    let limit=n.to_f64().sqrt().floor().to_u64()
+    while m>1 {
+        while m%p!=0 {
+            p=if p==4 {2} else if p==2 {3} else {p+2}
+            if p>limit {p=m}
+        }
+        if p>5 {return .None}
+        m/=p
+        fft.factors[2*fft.levels]=p
+        fft.factors[2*fft.levels+1]=m
+        fft.levels+=1
+    }
+    for i in 0..n {
+        let at=i
+        let stride=1u64
+        let pos=0u64
+        for level in 0..fft.levels {
+            let m=fft.factors[2*level+1]
+            pos+=(at/m)*stride
+            at%=m
+            stride*=fft.factors[2*level]
+        }
+        fft.reverse[i]=pos
+        let a= -2.0*3.141592653589793*i.to_f64()/n.to_f64()
+        if inverse {a= -a}
+        fft.tw[i]=Complex {r:std.f64.cos(a).to_f32(),i:std.f64.sin(a).to_f32()}
+    }
+    .Some(fft)
+}
+
+pub fn complex_fft(fft:ComplexFft,input:[Complex],mut out:[Complex])->bool {
+    let n=fft.n
+    if input.len()!=n||out.len()!=n {return false}
+    for i in 0..n {out[i]=input[fft.reverse[i]]}
+    let k=fft.levels
+    while k>0 {
+        k-=1
+        let p=fft.factors[2*k]
+        let m=fft.factors[2*k+1]
+        let span=p*m
+        for i in 0..n/span {butterfly(mut out[i*span..(i+1)*span],fft.tw,p,m,n/span,fft.inverse)}
+    }
+    true
+}

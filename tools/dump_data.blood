@@ -1,0 +1,357 @@
+// Copyright (c) 2017-2018 Mozilla.
+// See LICENSE.
+namespace opus.tools.dump_data
+
+priv const FRAMES:u64=2000
+priv const FRAME:u64=160
+priv const SAMPLES:u64=320000
+priv const RIR_N:u64=32000
+priv const RIR_H:u64=16000
+
+priv struct Random {
+    state:[u32;31]=[0;31]
+    at:u64=3
+    lag:u64=0
+    lcg:u32=0
+}
+
+@overflow(wrap)
+priv fn Random.next(mut r:Random)->u32 {
+    let x=r.state[r.at]+r.state[r.lag]
+    r.state[r.at]=x
+    r.at+=1;r.lag+=1
+    if r.at==31 {r.at=0}
+    if r.lag==31 {r.lag=0}
+    x>>1
+}
+
+@overflow(wrap)
+priv fn random_new(seed:u32)->Random {
+    let r=Random {lcg:seed}
+    let x=if seed==0 {1i64} else {seed.to_i32().to_i64()}
+    r.state[0]=x.to_u32()
+    for i in 1..31u64 {
+        x=(16807*x)%2147483647
+        if x<0 {x+=2147483647}
+        r.state[i]=x.to_u32()
+    }
+    for _ in 0..310u64 {let _=r.next()}
+    r
+}
+
+@overflow(wrap)
+priv fn Random.position(mut r:Random,size:u64)->u64 {
+    r.lcg=1664525*r.lcg+1013904223
+    std.num.min((r.lcg.to_f64()*2.3283e-10*size.to_f64()).to_u64(),size-2*SAMPLES)&~1u64
+}
+
+priv fn Random.uniform(mut r:Random)->f32 {(r.next().to_f64()/2147483647.0-0.5).to_f32()}
+priv fn Random.scaled(mut r:Random,x:f32)->f32 {((x*r.next().to_f32()).to_f64()/2147483647.0).to_f32()}
+
+priv fn random_filter(mut r:Random)->[f32;2] {
+    if r.next()%3!=0 {return [0.0,0.0]}
+    if r.uniform()>0.0 {
+        let radius=(r.next().to_f64()/2147483647.0).to_f32()
+        radius=(0.7*radius.to_f64()*radius.to_f64()).to_f32()
+        let theta=(r.next().to_f64()/2147483647.0).to_f32()
+        theta=(3.141592653589793*theta.to_f64()*theta.to_f64()).to_f32()
+        [((-2.0f32*radius).to_f64()*std.f64.cos(theta.to_f64())).to_f32(),radius*radius]
+    } else {
+        let a=(1.4*r.uniform().to_f64()).to_f32()
+        let b=(1.4*r.uniform().to_f64()).to_f32()
+        [-a-b,a*b]
+    }
+}
+
+priv fn biquad(mut x:[f32],b:[f32;2],a:[f32;2]) {
+    let m0=0.0f32
+    let m1=0.0f32
+    for i in 0..x.len() {
+        let xi=x[i]
+        let y=xi+m0
+        m0=(m1.to_f64()+(b[0].to_f64()*xi.to_f64()-a[0].to_f64()*y.to_f64())).to_f32()
+        m1=(b[1].to_f64()*xi.to_f64()-a[1].to_f64()*y.to_f64()).to_f32()
+        x[i]=y
+    }
+}
+
+priv fn weighted_rms(x:[f32])->f32 {
+    let m0=0.0f32
+    let m1=0.0f32
+    let mse=1.0e-15f32
+    for xi in x {
+        let y=xi+m0
+        m0=(m1.to_f64()+(-2.0*xi.to_f64()+1.89f32.to_f64()*y.to_f64())).to_f32()
+        m1=(xi.to_f64()-0.895f32.to_f64()*y.to_f64()).to_f32()
+        mse+=y*y
+    }
+    (0.9506*(mse/x.len().to_f32()).to_f64().sqrt()).to_f32()
+}
+
+@overflow(wrap)
+priv fn read_pcm(fd:std.os.Fd,at:u64,mut out:[f32],mut b:std.bytes.Bytes)->bool needs {std.sys.Fs} fails {std.sys.IoError} {
+    b.clear()
+    if std.sys.Fs.read_at(fd,at,2*out.len(),mut b)?!=2*out.len() {return false}
+    let src=b.view_of()
+    for i in 0..out.len() {out[i]=(src[2*i].to_u16()|(src[2*i+1].to_u16()<<8)).to_i16().to_f32()}
+    true
+}
+
+@overflow(wrap)
+priv fn write_f32(fd:std.os.Fd,values:[f32],mut b:std.bytes.Bytes) needs {std.sys.Fs} fails {std.sys.IoError} {
+    b.resize(4*values.len(),0)
+    let out=b.slice_mut(0,b.len())
+    for i in 0..values.len() {
+        let v=values[i].to_bits()
+        out[4*i]=v.to_u8();out[4*i+1]=(v>>8).to_u8();out[4*i+2]=(v>>16).to_u8();out[4*i+3]=(v>>24).to_u8()
+    }
+    std.sys.Fs.write_all(fd,b.view_of())?
+}
+
+@overflow(wrap)
+priv fn write_i16(fd:std.os.Fd,values:[i16],mut b:std.bytes.Bytes) needs {std.sys.Fs} fails {std.sys.IoError} {
+    b.resize(2*values.len(),0)
+    let out=b.slice_mut(0,b.len())
+    for i in 0..values.len() {
+        let v=values[i].to_u16()
+        out[2*i]=v.to_u8();out[2*i+1]=(v>>8).to_u8()
+    }
+    std.sys.Fs.write_all(fd,b.view_of())?
+}
+
+priv struct Rirs {
+    fft:opus.tools.compare_fft.ComplexFft
+    ifft:opus.tools.compare_fft.ComplexFft
+    full:Vec<Vec<opus.tools.compare_fft.Complex>>
+}
+
+@overflow(wrap)
+priv fn load_rirs(path:str)->Option<Rirs> needs {std.sys.Fs} fails {std.sys.IoError,std.Malformed} {
+    let names=std.text.split(std.sys.Fs.read_text(path)?,"\n")
+    let fft=opus.tools.compare_fft.complex_fft_new(RIR_N,false)?
+    let ifft=opus.tools.compare_fft.complex_fft_new(RIR_N,true)?
+    let r=Rirs {fft,ifft,full:Vec.new<Vec<opus.tools.compare_fft.Complex>>()}
+    let x=Vec.filled(RIR_N,opus.tools.compare_fft.Complex {})
+    let b=std.bytes.Bytes.with_capacity(4*RIR_H)
+    for name in names {
+        if name=="" {continue}
+        let fd=std.sys.Fs.open(name,.Read)?
+        defer {std.sys.Fs.close_quiet(move fd)}
+        let len=std.num.min(4*RIR_H,std.sys.Fs.size(fd)?)&~3u64
+        if len==0 {return .None}
+        b.clear()
+        if std.sys.Fs.read_at(fd,0,len,mut b)?!=len {return .None}
+        let src=b.view_of()
+        for j in 0..RIR_N {x[j]=opus.tools.compare_fft.Complex {}}
+        for i in 0..len/4 {
+            let at=4*i
+            let v=std.f32.from_bits(src[at].to_u32()|(src[at+1].to_u32()<<8)|(src[at+2].to_u32()<<16)|(src[at+3].to_u32()<<24))
+            if !v.is_finite() {return .None}
+            x[i].r=v
+        }
+        let y=Vec.filled(RIR_N,opus.tools.compare_fft.Complex {})
+        if !opus.tools.compare_fft.complex_fft(r.fft,x,mut y) {return .None}
+        r.full.push(move y)
+
+    }
+    if r.full.is_empty() {return .None}
+    .Some(r)
+}
+
+priv struct RirScratch {
+    x:Vec<opus.tools.compare_fft.Complex>
+    y:Vec<opus.tools.compare_fft.Complex>
+    work:Vec<opus.tools.compare_fft.Complex>
+}
+
+priv fn rir_scratch(n:u64)->RirScratch {
+    RirScratch {x:Vec.filled(n,opus.tools.compare_fft.Complex {}),y:Vec.filled(n,opus.tools.compare_fft.Complex {}),work:Vec.filled(n,opus.tools.compare_fft.Complex {})}
+}
+
+priv fn rir_filter(r:Rirs,mut k:RirScratch,mut audio:[f32],id:u64)->bool {
+    let h=r.full[id][..]
+    for j in 0..RIR_N {k.x[j]=opus.tools.compare_fft.Complex {}}
+    let i=0u64
+    while i<audio.len() {
+        for j in 0..RIR_H {k.x[j]=k.x[RIR_H+j]}
+        let n=std.num.min(RIR_H,audio.len()-i)
+        for j in 0..n {k.x[RIR_H+j].r=audio[i+j]}
+        for j in n..RIR_H {k.x[RIR_H+j].r=0.0}
+        if !opus.tools.compare_fft.complex_fft(r.fft,k.x,mut k.work) {return false}
+        let scale=1.0f32/(2.0*RIR_N.to_f32())
+        for j in 0..RIR_N {
+            let a=k.work[j];let b=h[j]
+            k.work[j]=opus.tools.compare_fft.Complex {r:(a.r*b.r-a.i*b.i)*scale,i:(a.r*b.i+a.i*b.r)*scale}
+        }
+        if !opus.tools.compare_fft.complex_fft(r.ifft,k.work,mut k.y) {return false}
+        for j in 0..n {audio[i+j]=k.y[RIR_H+j].r}
+        i+=RIR_H
+    }
+    true
+}
+
+priv struct Options {
+    train:bool=false
+    burg:bool=false
+    pitch:bool=false
+    noise:str=""
+    rir:str=""
+    speech:str
+    features:str
+    pcm:str=""
+    weights:str="weights_blob.bin"
+    count:u64=20000
+    seed:u32=1
+}
+
+priv fn options(args:Vec<str>)->Option<Options> needs {std.sys.Env,std.sys.Clock} {
+    if args.len()<3 {return .None}
+    let mode=args[0]
+    let o=Options {speech:"",features:""}
+    let n:u64=0
+    if mode=="-train" {o.train=true;n=6}
+    else if mode=="-btrain" {o.train=true;o.burg=true;n=4}
+    else if mode=="-ptrain" {o.train=true;o.pitch=true;n=4}
+    else if mode=="-test"||mode=="-btest"||mode=="-ptest" {o.burg=mode=="-btest";o.pitch=mode=="-ptest";n=3}
+    else {return .None}
+    if args.len()!=n&&args.len()!=n+1 {return .None}
+    let at=1u64
+    if mode=="-train" {o.noise=args[at].clone();o.rir=args[at+1].clone();at+=2}
+    if mode=="-ptrain" {o.noise=args[at].clone();at+=1}
+    o.speech=args[at].clone();o.features=args[at+1].clone();at+=2
+    if o.train&&!o.pitch {o.pcm=args[at].clone()}
+    if args.len()==n+1 {o.weights=args[n].clone()}
+    if o.features==o.speech||o.features==o.noise||o.features==o.rir||o.features==o.weights {return .None}
+    if o.pcm!=""&&(o.pcm==o.speech||o.pcm==o.noise||o.pcm==o.rir||o.pcm==o.features||o.pcm==o.weights) {return .None}
+    o.seed=std.sys.Clock.now().to_u32()
+    if std.sys.Env.var_non_empty("DUMP_DATA_SEED") is .Some(v) {
+        let s=std.num.parse_u64(v) ?? 4294967296
+        if s>4294967295 {return .None}
+        o.seed=s.to_u32()
+    }
+    if std.sys.Env.var_non_empty("DUMP_DATA_COUNT") is .Some(v) {
+        let c=std.num.parse_u64(v) ?? 0
+        if c<1||c>20000 {return .None}
+        o.count=c
+    }
+    .Some(o)
+}
+
+priv fn pcm16(x:f32)->i16 {std.f32.max(-32767.0,std.f32.min(32767.0,(0.5+x.to_f64()).floor().to_f32())).to_i16()}
+
+@overflow(wrap)
+priv fn run(o:Options)->u8 needs {std.sys.Fs,std.sys.Stdio} fails {std.sys.IoError,std.Malformed} {
+    let model:Option<opus.PitchDnnModel>=if o.pitch {.None} else {
+        let weights=std.sys.Fs.read(o.weights)?
+        let w=match opus.NeuralWeights.from_vec(move weights) {.Some(v)=>v,_=>return 1}
+        opus.PitchDnnModel.new(w)
+    }
+    if !o.pitch&&model.is_none() {return 1}
+    let speech=std.sys.Fs.open(o.speech,.Read)?
+    defer {std.sys.Fs.close_quiet(move speech)}
+    let speech_size=std.sys.Fs.size(speech)?
+    let noise=std.sys.Fs.open(if o.noise=="" {o.speech} else {o.noise},.Read)?
+    defer {std.sys.Fs.close_quiet(move noise)}
+    let noise_size=std.sys.Fs.size(noise)?
+    if speech_size<2*SAMPLES||(o.noise!=""&&noise_size<2*SAMPLES) {return 1}
+    let rirs:Option<Rirs>=if o.rir=="" {.None} else {load_rirs(o.rir)?}
+    if o.rir!=""&&rirs.is_none() {return 1}
+    let work=rir_scratch(if rirs.is_some() {RIR_N} else {0})
+    let feat=std.sys.Fs.open(o.features,.Truncate)?
+    defer {std.sys.Fs.close_quiet(move feat)}
+    let pcm_out=std.sys.Fs.open(if o.pcm=="" {o.speech} else {o.pcm},if o.pcm=="" {.Read} else {.Truncate})?
+    defer {std.sys.Fs.close_quiet(move pcm_out)}
+    let rng=random_new(o.seed)
+    let enc=opus.LpcnetFeatureState.new()
+    let mem=0.0f32
+    let pcm=[0i16;160]
+    let features=[0f32;36]
+    let pitch=[0i8;312]
+    let pitch_bytes=[0u8;312]
+    let x=Vec.filled(SAMPLES,0f32)
+    let n=Vec.filled(SAMPLES,0f32)
+    let xn=Vec.filled(SAMPLES,0f32)
+    let input=std.bytes.Bytes.with_capacity(2*SAMPLES)
+    let output=std.bytes.Bytes.with_capacity(320)
+    for seq in 0..o.count {
+        let pos=if o.train {rng.position(speech_size)} else {seq*2*SAMPLES}
+        if !read_pcm(speech,pos,mut x,mut input)? {
+            std.sys.Stdio.write_err_bytes(std.bytes.of_str("reading speech failed\n"))?
+            return 1
+        }
+        if o.noise!="" {if !read_pcm(noise,rng.position(noise_size),mut n,mut input)? {return 1}}
+        else {for j in 0..SAMPLES {n[j]=0.0}}
+        let speech_gain=1.0f32;let noise_gain=0.0f32
+        let a_sig=[0.0f32;2];let b_sig=[0.0f32;2]
+        let a_noise=[0.0f32;2];let b_noise=[0.0f32;2]
+        if o.train {
+            if seq%1000==0 {std.sys.Stdio.write_err_bytes(std.bytes.of_str("$seq\r"))?}
+            if rng.next()%4==0 {let _=rng.next()}
+            speech_gain=std.f64.pow(10.0,(-30+rng.next().to_i32()%40).to_f64()/20.0).to_f32()
+            if rng.next()&1!=0 {speech_gain= -speech_gain}
+            if rng.next()%20==0 {speech_gain=(speech_gain.to_f64()*0.01).to_f32()}
+            if !o.pitch&&rng.next()%100==0 {speech_gain=0.0}
+            noise_gain=std.f64.pow(10.0,(-40.0f32+rng.scaled(25.0)+rng.scaled(15.0)).to_f64()/20.0).to_f32()
+            if rng.next()%2!=0 {noise_gain=0.0}
+            if rng.next()%12==0 {noise_gain=(noise_gain.to_f64()*0.03).to_f32()}
+            noise_gain*=speech_gain
+            a_noise=random_filter(mut rng);b_noise=random_filter(mut rng)
+            a_sig=random_filter(mut rng);b_sig=random_filter(mut rng)
+        }
+        biquad(mut x,[-2.0,1.0],[-1.99599,0.99600]);biquad(mut x,b_sig,a_sig)
+        biquad(mut n,[-2.0,1.0],[-1.99599,0.99600]);biquad(mut n,b_noise,a_noise)
+        if o.train {
+            speech_gain*=3000.0/(1.0+weighted_rms(x))
+            noise_gain*=3000.0/(1.0+weighted_rms(n))
+            for j in 0..SAMPLES {x[j]*=speech_gain;n[j]*=noise_gain}
+        }
+        for j in 0..SAMPLES {xn[j]=x[j]+n[j]}
+        if o.train {
+            if rirs is .Some(r) {
+                if rng.next()%3==0 {
+                    let id=rng.next().to_u64()%r.full.len()
+                    // the early target is not written by dump_data.
+                    if !rir_filter(r,mut work,mut xn,id) {return 1}
+                }
+            }
+            if rng.next()%4==0 {for j in 0..SAMPLES {xn[j]=std.f32.min(32767.0,std.f32.max(-32767.0,xn[j]))}}
+            if rng.next()%2==0 {for j in 0..SAMPLES {xn[j]=(0.5f32+xn[j]).floor()}}
+        }
+        // native imin evaluates the selected random operand twice.
+        let frames=if o.train {let _=rng.next();1000+rng.next().to_u64()%1001} else {FRAMES}
+        for frame in 0..frames {
+            let src=xn[frame*FRAME..(frame+1)*FRAME]
+            if o.burg {
+                if !opus.lpcnet_burg_frame(src,mut features) {return 1}
+                write_f32(feat,features,mut output)?
+            }
+            for i in 0..FRAME {
+                let y=src[i]+mem
+                mem= -0.85*src[i]
+                if i<80 {pcm[80+i]=pcm16(y)}
+            }
+            if o.pitch {
+                if !enc.pitch_features(src,mut pitch) {return 1}
+                for i in 0..pitch.len() {pitch_bytes[i]=pitch[i].to_u8()}
+                std.sys.Fs.write_all(feat,pitch_bytes)?
+            } else {
+                if model is .Some(m) {if !enc.frame(m,src,mut features) {return 1}} else {return 1}
+                write_f32(feat,features,mut output)?
+            }
+            if o.pcm!="" {write_i16(pcm_out,pcm,mut output)?}
+            for i in 0..80u64 {pcm[i]=pcm16(src[i+80]-0.85*src[i+79])}
+        }
+    }
+    0
+}
+
+pub fn main()->u8 needs {std.sys.Stdio,std.sys.Env,std.sys.Fs,std.sys.Clock} fails {std.sys.IoError,std.Malformed} {
+    let o=match options(std.os.args()) {
+        .Some(v)=>v
+        _=>{
+            std.sys.Stdio.write_err_bytes(std.bytes.of_str("usage: dump_data -train noise rir_list speech features pcm [weights]\n       dump_data -ptrain noise speech features [weights]\n       dump_data -btrain speech features pcm [weights]\n       dump_data -test|-btest|-ptest speech features [weights]\n"))?
+            return 1
+        }
+    }
+    run(o)?
+}

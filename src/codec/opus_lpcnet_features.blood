@@ -23,15 +23,33 @@ priv fn lpcnet_dot32(x:[f32],y:[f32]) -> f32 {
     sum
 }
 
-pub fn LpcnetFeatureState.frame(mut s:LpcnetFeatureState,m:PitchDnnModel,pcm:[f32],mut out:[f32]) -> bool {
+pub fn LpcnetFeatureState.frame(mut s:LpcnetFeatureState,m:PitchDnnModel,pcm:[f32],mut out:[f32])->bool {
+    let ifs=[0f32;88]
+    let xcorr=[0f32;224]
+    if !lpcnet_feature_analysis(mut s,pcm,mut out,mut ifs,mut xcorr) {return false}
+    lpcnet_feature_finish(mut s,m,mut out,ifs,xcorr)
+}
+
+// pitch-only training state does not advance the pitch dnn.
+@overflow(wrap)
+pub fn LpcnetFeatureState.pitch_features(mut s:LpcnetFeatureState,pcm:[f32],mut pitch:[i8])->bool {
+    if pitch.len()!=312 {return false}
+    let out=[0f32;36]
+    let ifs=[0f32;88]
+    let xcorr=[0f32;224]
+    if !lpcnet_feature_analysis(mut s,pcm,mut out,mut ifs,mut xcorr) {return false}
+    for i in 0..224u64 {pitch[i]=(0.5f32+127.0*xcorr[i]).floor().to_i32().to_i8()}
+    for i in 0..88u64 {pitch[224+i]=(0.5f32+127.0*ifs[i]).floor().to_i32().to_i8()}
+    true
+}
+
+priv fn lpcnet_feature_analysis(mut s:LpcnetFeatureState,pcm:[f32],mut out:[f32],mut ifs:[f32],mut xcorr:[f32])->bool {
     if pcm.len()!=160||out.len()<36 {return false}
     for v in pcm {if !v.is_finite()||v.abs()>1.0e7 {return false}}
     let x=[0.0f32;320]
     let aligned=[0.0f32;176]
     let f=[LpcnetComplex {};161]
     let e=[0.0f32;18]
-    let ifs=[0.0f32;88]
-    let xcorr=[0.0f32;224]
     for i in 0..16u64 {aligned[i]=s.history[i]}
     for i in 0..160u64 {
         x[i]=s.analysis[i]
@@ -100,6 +118,10 @@ pub fn LpcnetFeatureState.frame(mut s:LpcnetFeatureState,m:PitchDnnModel,pcm:[f3
         xcorr[i]=2.0*xcorr[i]/ener
         ener1+=s.exc[i+160].to_f64()*s.exc[i+160].to_f64()-s.exc[i].to_f64()*s.exc[i].to_f64()
     }
+    true
+}
+
+priv fn lpcnet_feature_finish(mut s:LpcnetFeatureState,m:PitchDnnModel,mut out:[f32],ifs:[f32],xcorr:[f32])->bool {
     let p=match s.pitch.pitch(m,ifs,xcorr) {.Some(v)=>v,_=>return false}
     out[18]=p
     let period=fix_limit((0.5+256.0/std.f64.pow(2.0,((p.to_f64()+1.5)*60.0)*(1.0/60.0))).floor().to_i32(),32,256).to_u64()

@@ -304,3 +304,10 @@ priv fn lpcnet_burg_features(mut out:[f32],x:[f32]) {
         out[i+18]=a-b
     }
 }
+
+pub fn lpcnet_burg_frame(pcm:[f32],mut out:[f32])->bool {
+    if pcm.len()!=160||out.len()<36 {return false}
+    for v in pcm {if !v.is_finite()||v.abs()>1.0e7 {return false}}
+    lpcnet_burg_features(mut out[..36],pcm)
+    true
+}
