@@ -22,7 +22,7 @@ priv struct OpusFixedEncoderState {
     res24:bool=false
     qext:bool=false
     analysis_enabled:bool=false
-    analysis:FixedInfoState=FixedInfoState {}
+    analysis:Vec<FixedInfoState>=Vec.new<FixedInfoState>()
     control: SilkEncControl = SilkEncControl {}
     silk: SilkEncoder
     celt: CeltFixedEncoder
@@ -72,7 +72,7 @@ pub struct OpusFixedEncScratch {
     tmp16:Vec<i16>=Vec.new<i16>()
     depth:i32=16
     analysis_input:Vec<i32>=Vec.new<i32>()
-    analysis:FixedInfoScratch=FixedInfoScratch {}
+    analysis:Vec<FixedInfoScratch>=Vec.new<FixedInfoScratch>()
     range: OpusRangeEnc = OpusRangeEnc.new(1275)
     redundant: OpusRangeEnc = OpusRangeEnc.new(257)
     frames: [u8; 7680] = [0; 7680]
@@ -227,7 +227,7 @@ pub fn OpusFixedEncoder.in_dtx(e: OpusFixedEncoder) -> bool {
 
 pub fn OpusFixedEncoder.set_analysis_enabled(mut e:OpusFixedEncoder,enabled:bool) {
     if e.state.analysis_enabled!=enabled {
-        e.state.analysis=FixedInfoState {}
+        e.state.analysis.clear()
         e.state.s.voice=-1
         e.state.s.detected=-1
     }
@@ -243,7 +243,7 @@ priv fn fixed_enc_state_analysis_active(e:OpusFixedEncoderState) -> bool {
 }
 
 pub fn OpusFixedEncoder.reset(mut e: OpusFixedEncoder) {
-    e.state.analysis=FixedInfoState {}
+    e.state.analysis.clear()
     e.state.s = OpusFixedEncState { stream_channels: e.state.channels }
     e.state.silk=SilkEncoder {fixed:true}
     e.state.control = SilkEncControl {}
@@ -355,14 +355,24 @@ priv fn fixed_enc_packet_core(mut e:OpusFixedEncoderState,mode:CeltMode,mdct:Cel
     if k.input16.len()<n*chans {k.input16=Vec.filled(n*chans,0i16)}
     for i in 0..n*chans {k.input16[i]=opus_fixed_res16(k.input[i],e.res24)}
     let silent=fixed_enc_silent(k.input[..n*chans])
-    let read_pos=e.analysis.info.read_pos
-    let read_part=e.analysis.info.read_part
     let analysed=fixed_enc_state_analysis_active(e)
+    let read_pos=0u64
+    let read_part=0u64
     let info=OpusInfo {}
     if analysed {
-        fixed_info_run_lookahead(mut e.analysis,mut k.analysis,mdct.fft[3],k.analysis_input,chans,e.rate,e.celt.lsb,n)
-        info=info_get(mut e.analysis.info,n,e.rate)
-    } else if e.analysis.info.started {e.analysis=FixedInfoState {}}
+        if e.analysis.is_empty() {
+            if e.analysis.cap()==0 {e.analysis=Vec.with_capacity<FixedInfoState>(1)}
+            e.analysis.push(FixedInfoState {})
+        }
+        if k.analysis.is_empty() {
+            k.analysis=Vec.with_capacity<FixedInfoScratch>(1)
+            k.analysis.push(FixedInfoScratch {})
+        }
+        read_pos=e.analysis[0].info.read_pos
+        read_part=e.analysis[0].info.read_part
+        fixed_info_run_lookahead(mut e.analysis[0],mut k.analysis[0],mdct.fft[3],k.analysis_input,chans,e.rate,e.celt.lsb,n)
+        info=info_get(mut e.analysis[0].info,n,e.rate)
+    } else if !e.analysis.is_empty()&&e.analysis[0].info.started {e.analysis.clear()}
     if !silent||!e.analysis_enabled {e.s.voice=-1}
     e.s.detected=-1
     if info.valid {
@@ -473,7 +483,7 @@ priv fn fixed_enc_packet_core(mut e:OpusFixedEncoderState,mode:CeltMode,mdct:Cel
         if size == 6 * fiftieth { part = 3 * fiftieth }
     }
     let count = size / part
-    if analysed {e.analysis.info.read_pos=read_pos;e.analysis.info.read_part=read_part}
+    if analysed {e.analysis[0].info.read_pos=read_pos;e.analysis[0].info.read_part=read_part}
     let header: i32 = if count == 2 { 3 } else { 2 + (count - 1) * 2 }
     let room = limit
     let sum=count+room-header-if e.qext {count} else {0}
@@ -501,7 +511,7 @@ priv fn fixed_enc_packet_core(mut e:OpusFixedEncoderState,mode:CeltMode,mdct:Cel
         if e.qext {j.limit=fix_min(j.limit,if e.s.mode==.Celt {3826} else {1276})}
         let from = i.to_u64() * part.to_u64() * chans
         j.silent = fixed_enc_silent(k.input[from..from + part.to_u64() * chans])
-        if analysed {info=info_get(mut e.analysis.info,part.to_u64(),e.rate)}
+        if analysed {info=info_get(mut e.analysis[0].info,part.to_u64(),e.rate)}
         let used = fixed_enc_frame(mut e,mode,mdct, mut k, i.to_u64() * part.to_u64() * chans, part.to_u64(), j, info, mut toc, at)
         k.sizes[i.to_u64()]=used
         if used!=0&&k.celt.qext_len!=0 {fixed_enc_save_qext(mut k,i.to_u64())}

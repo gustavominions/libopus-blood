@@ -155,7 +155,7 @@ pub struct OpusEncScratch {
     celt: CeltEncScratch = CeltEncScratch {}
     celt96: Vec<CeltDynamicEncScratch> = Vec.new<CeltDynamicEncScratch>()
     silk: SilkEncScratch = SilkEncScratch {}
-    analysis: InfoScratch = InfoScratch {}
+    analysis: Vec<InfoScratch> = Vec.new<InfoScratch>()
     analysis_input:Vec<f32>=Vec.new<f32>()
 }
 
@@ -728,8 +728,9 @@ priv fn enc_packet(mut e: OpusEncoder, mut k: OpusEncScratch, n: u64, depth: i32
     let read_part = e.analysis.read_part
     let analysed = enc_analysis_active(e)
     if analysed {
-        if k.analysis_input.is_empty() {info_run_lookahead(mut e.analysis,mut k.analysis,k.input[..n*chans],chans,e.rate,e.celt.lsb,n)}
-        else {info_run_lookahead(mut e.analysis,mut k.analysis,k.analysis_input,chans,e.rate,e.celt.lsb,n)}
+        if k.analysis.is_empty() {k.analysis=Vec.with_capacity<InfoScratch>(1);k.analysis.push(InfoScratch {})}
+        if k.analysis_input.is_empty() {info_run_lookahead(mut e.analysis,mut k.analysis[0],k.input[..n*chans],chans,e.rate,e.celt.lsb,n)}
+        else {info_run_lookahead(mut e.analysis,mut k.analysis[0],k.analysis_input,chans,e.rate,e.celt.lsb,n)}
         info = info_get(mut e.analysis, n, e.rate)
     } else if e.analysis.started {
         e.analysis = InfoState {}
