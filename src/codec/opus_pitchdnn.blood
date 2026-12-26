@@ -39,23 +39,29 @@ pub fn PitchDnnState.reset(mut s:PitchDnnState) {s=PitchDnnState {}}
 
 priv fn pitch_conv(weights:[f32],bias:[f32],mut mem:[f32],x:[f32],mut y:[f32],ic:u64,oc:u64,stride:u64) {
     let n=226*ic
-    let buf=[0.0f32;2712]
-    for i in 0..2*n {buf[i]=mem[i]}
-    for i in 0..n {buf[2*n+i]=x[i]}
-    for i in 0..2*n {mem[i]=buf[n+i]}
     for c in 0..oc {
-        for j in 0..224u64 {
-            let sum:f32=0.0
+        let j=0u64
+        while j<224 {
+            let sum=std.simd.f32x8.splat(0.0)
             for m in 0..ic {
                 let w=9*(c*ic+m)
                 let a=m*226+j
-                sum+=weights[w]*buf[a]+weights[w+1]*buf[a+1]+weights[w+2]*buf[a+2]
-                    +weights[w+3]*buf[n+a]+weights[w+4]*buf[n+a+1]+weights[w+5]*buf[n+a+2]
-                    +weights[w+6]*buf[2*n+a]+weights[w+7]*buf[2*n+a+1]+weights[w+8]*buf[2*n+a+2]
+                let v=std.simd.f32x8.splat(weights[w])*std.simd.f32x8.load_slice(mem,a)
+                    +std.simd.f32x8.splat(weights[w+1])*std.simd.f32x8.load_slice(mem,a+1)
+                    +std.simd.f32x8.splat(weights[w+2])*std.simd.f32x8.load_slice(mem,a+2)
+                    +std.simd.f32x8.splat(weights[w+3])*std.simd.f32x8.load_slice(mem,n+a)
+                    +std.simd.f32x8.splat(weights[w+4])*std.simd.f32x8.load_slice(mem,n+a+1)
+                    +std.simd.f32x8.splat(weights[w+5])*std.simd.f32x8.load_slice(mem,n+a+2)
+                    +std.simd.f32x8.splat(weights[w+6])*std.simd.f32x8.load_slice(x,a)
+                    +std.simd.f32x8.splat(weights[w+7])*std.simd.f32x8.load_slice(x,a+1)
+                    +std.simd.f32x8.splat(weights[w+8])*std.simd.f32x8.load_slice(x,a+2)
+                sum+=v
             }
-            y[c*stride+j]=neural_tanh(sum+bias[c])
+            std.simd.f32x8.store_slice(neural_tanh8(sum+std.simd.f32x8.splat(bias[c])),mut y,c*stride+j)
+            j+=8
         }
     }
+    for i in 0..n {mem[i]=mem[n+i];mem[n+i]=x[i]}
 }
 
 pub fn PitchDnnState.pitch(mut s:PitchDnnState,m:PitchDnnModel,if_features:[f32],xcorr:[f32]) -> Option<f32> {

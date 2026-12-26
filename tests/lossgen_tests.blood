@@ -28,3 +28,50 @@ test "neural vector activations keep scalar bits" {
         }
     }
 }
+
+test "pitch convolution matches scalar accumulation" {
+    let seed=0x76dac512u32
+    let x=[0.0f32;904]
+    let mem=[0.0f32;1808]
+    let old=[0.0f32;1808]
+    let w=[0.0f32;36]
+    let b=[0.0f32;4]
+    let y=[0.0f32;904]
+    for ic in [1u64,4] {
+        let oc=4/ic
+        let n=226*ic
+        for frame in 0..64u64 {
+            for i in 0..n {
+                seed=celt_rand(seed)
+                x[i]=((seed>>16).to_i32()-32768).to_f32()/32768.0
+            }
+            for i in 0..36u64 {
+                seed=celt_rand(seed)
+                w[i]=((seed>>16).to_i32()-32768).to_f32()/16384.0
+            }
+            for i in 0..oc {
+                seed=celt_rand(seed)
+                b[i]=((seed>>16).to_i32()-32768).to_f32()/16384.0
+            }
+            for i in 0..2*n {old[i]=mem[i]}
+            pitch_conv(w,b,mut mem[..2*n],x[..n],mut y,ic,oc,226)
+            for c in 0..oc {
+                for j in 0..224u64 {
+                    let sum=0.0f32
+                    for m in 0..ic {
+                        let a=m*226+j
+                        let k=9*(c*ic+m)
+                        sum+=w[k]*old[a]+w[k+1]*old[a+1]+w[k+2]*old[a+2]
+                            +w[k+3]*old[n+a]+w[k+4]*old[n+a+1]+w[k+5]*old[n+a+2]
+                            +w[k+6]*x[a]+w[k+7]*x[a+1]+w[k+8]*x[a+2]
+                    }
+                    assert y[c*226+j].to_bits()==neural_tanh(sum+b[c]).to_bits()
+                }
+            }
+            for i in 0..n {
+                assert mem[i].to_bits()==old[n+i].to_bits()
+                assert mem[n+i].to_bits()==x[i].to_bits()
+            }
+        }
+    }
+}
