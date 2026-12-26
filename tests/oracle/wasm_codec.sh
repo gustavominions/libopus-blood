@@ -58,3 +58,17 @@ node --no-warnings "$tmp/run.mjs" "$tmp/codec.wasm" > "$tmp/actual"
 diff -u "$tmp/expected" "$tmp/actual"
 test "$(wc -l < "$tmp/actual")" = 2
 printf 'fixed projection encoder: native/wasm checksums match\n'
+for mode in float fixed; do
+    if [ "$mode" = float ]; then
+        sed 's/OpusProjectionEncoder.new_extended(48000,ch,.LowDelay)/OpusMultiEncoder.new_surround(48000,ch,255,.LowDelay)/' "$test_dir/wasm_projection_encode.blood.in" > main.blood
+    else
+        sed 's/OpusProjectionEncoder.new_extended(48000,ch,.LowDelay)/OpusFixedMultiEncoder.new_surround_res24(48000,ch,255,.LowDelay)/' "$test_dir/wasm_projection_encode.blood.in" > main.blood
+    fi
+    blood build opus.main --release -o "$tmp/native"
+    blood build opus.main --release --target wasm32-wasip1 -o "$tmp/codec.wasm"
+    BLOOD_THREADS=4 "$tmp/native" > "$tmp/expected"
+    node --no-warnings "$tmp/run.mjs" "$tmp/codec.wasm" > "$tmp/actual"
+    diff -u "$tmp/expected" "$tmp/actual"
+    test "$(wc -l < "$tmp/actual")" = 2
+    printf '%s multistream encoder: native/wasm checksums match\n' "$mode"
+done

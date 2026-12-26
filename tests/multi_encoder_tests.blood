@@ -514,3 +514,71 @@ test "parallel encoder commit stops at first failed stream" {
     assert e.encoders[0].s.range==1&&e.encoders[1].s.range==2
     assert e.encoders[2].s.range==0&&e.encoders[3].s.range==0
 }
+
+test "parallel raw multistream preserves mapping and packet budget" {
+    let ch=66u64
+    let mapping=[255u8;66]
+    for i in 0..64u64 {mapping[i]=((i*17)%64).to_u8()}
+    mapping[64]=0
+    let a=match OpusMultiEncoder.new(48000,ch,33,31,mapping,.Audio) {.Some(v)=>v,_=>{assert false;return}}
+    let b=match OpusMultiEncoder.new(48000,ch,33,31,mapping,.Audio) {.Some(v)=>v,_=>{assert false;return}}
+    let f=match OpusFixedMultiEncoder.new_res24(48000,ch,33,31,mapping,.Audio) {.Some(v)=>v,_=>{assert false;return}}
+    let g=match OpusFixedMultiEncoder.new_res24(48000,ch,33,31,mapping,.Audio) {.Some(v)=>v,_=>{assert false;return}}
+    let seed:u32=0x17fcab3e
+    let pcm=Vec.filled(ch*960,0i16)
+    let pcm24=Vec.filled(pcm.len(),0i32)
+    let fp=Vec.filled(pcm.len(),0f32)
+    f.set_analysis_enabled(true)
+    g.set_analysis_enabled(true)
+    provide {std.tasks.PoolTasks} {
+        for mode in 0..5u64 {
+            let bitrate=if mode==0 {-1i32} else if mode==1 {500*ch.to_i32()} else {(ch*32000).to_i32()}
+            let cfg=OpusConfig {complexity:10,bitrate,vbr:mode==2||mode==4,dtx:true}
+            assert a.configure_checked(cfg)&&b.configure_checked(cfg)&&f.configure_checked(cfg)&&g.configure_checked(cfg)
+            a.set_qext(mode==4)
+            b.set_qext(mode==4)
+            f.set_qext(mode==4)
+            g.set_qext(mode==4)
+            for units in [1u64,4,8] {
+                assert a.set_frame_duration(units)&&b.set_frame_duration(units)&&f.set_frame_duration(units)&&g.set_frame_duration(units)
+                let n=if units<8 {2*120*units} else {960u64}
+                for i in 0..ch*n {
+                    seed=celt_rand(seed)
+                    pcm24[i]=if units==4 {0} else {seed.to_i32()>>10}
+                    pcm[i]=(pcm24[i]>>8).to_i16()
+                    fp[i]=pcm24[i].to_f32()/8388608.0
+                }
+                let x=if units==1 {a.encode(pcm[..ch*n])} else if units==4 {a.encode24(pcm24[..ch*n])} else {a.encode_float(fp[..ch*n])}
+                let y=if units==1 {b.encode_parallel(pcm[..ch*n])} else if units==4 {b.encode24_parallel(pcm24[..ch*n])} else {b.encode_float_parallel(fp[..ch*n])}
+                assert x==y&&a.final_range()==b.final_range()
+                let xf=if units==1 {f.encode(pcm[..ch*n])} else if units==4 {f.encode24(pcm24[..ch*n])} else {f.encode_float(fp[..ch*n])}
+                let yf=if units==1 {g.encode_parallel(pcm[..ch*n])} else if units==4 {g.encode24_parallel(pcm24[..ch*n])} else {g.encode_float_parallel(fp[..ch*n])}
+                assert xf==yf&&f.final_range()==g.final_range()
+            }
+        }
+        if std.tasks.Tasks.width()>1 {assert !b.parallel.is_empty()&&!g.parallel.is_empty()}
+    }
+}
+
+test "raw ambisonics parallel stream encoding" {
+    let ch=64u64
+    let a=match OpusMultiEncoder.new_surround(48000,ch,2,.LowDelay) {.Some(v)=>v,_=>{assert false;return}}
+    let b=match OpusMultiEncoder.new_surround(48000,ch,2,.LowDelay) {.Some(v)=>v,_=>{assert false;return}}
+    let f=match OpusFixedMultiEncoder.new_surround_res24(48000,ch,2,.LowDelay) {.Some(v)=>v,_=>{assert false;return}}
+    let g=match OpusFixedMultiEncoder.new_surround_res24(48000,ch,2,.LowDelay) {.Some(v)=>v,_=>{assert false;return}}
+    let pcm=Vec.filled(ch*960,0i32)
+    let seed:u32=0x123859ab
+    for i in 0..pcm.len() {seed=celt_rand(seed);pcm[i]=seed.to_i32()>>10}
+    provide {std.tasks.PoolTasks} {
+        for vbr in [true,false] {
+            let cfg=OpusConfig {complexity:3,bitrate:(ch*32000).to_i32(),vbr}
+            assert a.configure_checked(cfg)&&b.configure_checked(cfg)&&f.configure_checked(cfg)&&g.configure_checked(cfg)
+            let x=a.encode24(pcm)
+            let y=b.encode24_parallel(pcm)
+            assert x==y&&x is .Some(_)&&a.final_range()==b.final_range()
+            let xf=f.encode24(pcm)
+            let yf=g.encode24_parallel(pcm)
+            assert xf==yf&&xf is .Some(_)&&f.final_range()==g.final_range()
+        }
+    }
+}
