@@ -73,14 +73,14 @@ priv fn run()->u8 needs {std.sys.Stdio,std.tasks.Tasks} fails {std.sys.IoError} 
                         let ignore=trial%4==3
                         a.set_ignore_extensions(ignore);b.set_ignore_extensions(ignore)
                         for i in 0..x.len() {x[i]=-12345.0;y[i]=-12345.0}
-                        let got=if fec {a.decode_fec_float(packet[..len],n,mut x)} else {a.decode_float(packet[..len],mut x)}
+                        let result=try {if fec {a.decode_fec_float_checked(packet[..len],n,mut x)?.to_i32()} else {a.decode_float_checked(packet[..len],mut x)?.to_i32()}} catch {err=>err.code()}
+                        let got:Option<u64>=if result>0 {.Some(result.to_u64())} else {.None}
                         let par=if fec {b.decode_fec_float_parallel(packet[..len],n,mut y)} else {b.decode_float_parallel(packet[..len],mut y)}
                         index+=1
                         if got!=par {
                             std.sys.Stdio.write_err_bytes(std.bytes.of_str("parallel status $index id $id trial $trial\n"))?
                             return 7
                         }
-                        let result=match got {.Some(v)=>v.to_i32(),_=>-1}
                         let range=if result>0 {a.final_range()} else {0u32}
                         if result>0 {
                             if range!=b.final_range() {return 8}

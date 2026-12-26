@@ -96,9 +96,17 @@ pub fn OpusMultiEncoder.new_surround(rate: u64, channels: u64, family: u64, appl
     .Some(e)
 }
 
+pub fn OpusMultiEncoder.new_surround_checked(rate: u64, channels: u64, family: u64, application: OpusApplication)->OpusMultiEncoder fails {OpusError} {
+    match OpusMultiEncoder.new_surround(rate,channels,family,application) {.Some(v)=>v,_=>fail .BadArgument}
+}
+
 pub fn OpusMultiDecoder.new_surround(rate: u64, channels: u64, family: u64) -> Option<OpusMultiDecoder> {
     let layout = opus_multistream_layout(channels, family)?
     OpusMultiDecoder.new_rate(rate, channels, layout.streams, layout.coupled, layout.mapping)
+}
+
+pub fn OpusMultiDecoder.new_surround_checked(rate: u64, channels: u64, family: u64)->OpusMultiDecoder fails {OpusError} {
+    match OpusMultiDecoder.new_surround(rate,channels,family) {.Some(v)=>v,_=>fail .BadArgument}
 }
 
 pub fn OpusMultiEncoder.streams(e: OpusMultiEncoder) -> u64 { e.streams }
@@ -125,8 +133,16 @@ pub fn OpusMultiEncoder.new(rate: u64, channels: u64, streams: u64, coupled: u64
     .Some(OpusMultiEncoder { rate, channels, streams, coupled, sources, encoders, scratch:OpusEncScratch.new(), application })
 }
 
+pub fn OpusMultiEncoder.new_checked(rate: u64, channels: u64, streams: u64, coupled: u64, mapping: [u8], application: OpusApplication)->OpusMultiEncoder fails {OpusError} {
+    match OpusMultiEncoder.new(rate,channels,streams,coupled,mapping,application) {.Some(v)=>v,_=>fail .BadArgument}
+}
+
 pub fn OpusMultiDecoder.new(channels: u64, streams: u64, coupled: u64, mapping: [u8]) -> Option<OpusMultiDecoder> {
     OpusMultiDecoder.new_rate(48000, channels, streams, coupled, mapping)
+}
+
+pub fn OpusMultiDecoder.new_checked(channels: u64, streams: u64, coupled: u64, mapping: [u8])->OpusMultiDecoder fails {OpusError} {
+    match OpusMultiDecoder.new(channels,streams,coupled,mapping) {.Some(v)=>v,_=>fail .BadArgument}
 }
 
 pub fn OpusMultiDecoder.new_rate(rate: u64, channels: u64, streams: u64, coupled: u64, mapping: [u8]) -> Option<OpusMultiDecoder> {
@@ -140,6 +156,10 @@ pub fn OpusMultiDecoder.new_rate(rate: u64, channels: u64, streams: u64, coupled
         if channel != 255 && channel.to_u64() >= streams + coupled { return .None }
     }
     .Some(OpusMultiDecoder { downsample:if rate==96000 {1} else {48000/rate},scale:if rate==96000 {2} else {1}, channels, streams, coupled, mapping: mapping.to_vec(), decoders, scratch:OpusScratch.new(), packets:Vec.with_capacity<OpusPacket>(streams) })
+}
+
+pub fn OpusMultiDecoder.new_rate_checked(rate: u64, channels: u64, streams: u64, coupled: u64, mapping: [u8])->OpusMultiDecoder fails {OpusError} {
+    match OpusMultiDecoder.new_rate(rate,channels,streams,coupled,mapping) {.Some(v)=>v,_=>fail .BadArgument}
 }
 
 pub fn OpusMultiEncoder.sample_rate(e: OpusMultiEncoder) -> u64 { e.rate }
@@ -914,10 +934,24 @@ pub fn OpusMultiDecoder.decode(mut d: OpusMultiDecoder, packet: [u8], mut pcm: [
     .Some(samples)
 }
 
+pub fn OpusMultiDecoder.decode_checked(mut d:OpusMultiDecoder,packet:[u8],mut pcm:[i16])->u64 fails {OpusError} {
+    if d.decode(packet,mut pcm) is .Some(v) {return v}
+    let unit=120*d.scale/d.downsample
+    opus_check_multi_packet(packet,d.streams,unit,pcm.len()/d.channels)?
+    fail .InvalidPacket
+}
+
 pub fn OpusMultiDecoder.decode_float(mut d: OpusMultiDecoder, packet: [u8], mut pcm: [f32]) -> Option<u64> {
     let samples = opus_multi_run(mut d, packet, pcm.len() / d.channels, 0, false)?
     opus_multi_write_float(d, samples, mut pcm)
     .Some(samples)
+}
+
+pub fn OpusMultiDecoder.decode_float_checked(mut d:OpusMultiDecoder,packet:[u8],mut pcm:[f32])->u64 fails {OpusError} {
+    if d.decode_float(packet,mut pcm) is .Some(v) {return v}
+    let unit=120*d.scale/d.downsample
+    opus_check_multi_packet(packet,d.streams,unit,pcm.len()/d.channels)?
+    fail .InvalidPacket
 }
 
 pub fn OpusMultiDecoder.decode_fec(mut d: OpusMultiDecoder, packet: [u8], samples: u64, mut pcm: [i16]) -> Option<u64> {
@@ -927,11 +961,27 @@ pub fn OpusMultiDecoder.decode_fec(mut d: OpusMultiDecoder, packet: [u8], sample
     .Some(n)
 }
 
+pub fn OpusMultiDecoder.decode_fec_checked(mut d:OpusMultiDecoder,packet:[u8],samples:u64,mut pcm:[i16])->u64 fails {OpusError} {
+    if d.decode_fec(packet,samples,mut pcm) is .Some(v) {return v}
+    let unit=120*d.scale/d.downsample
+    opus_check_recovery(samples,unit,pcm.len()/d.channels)?
+    if !packet.is_empty() {opus_check_multi_packet(packet,d.streams,unit,samples)?}
+    fail .InvalidPacket
+}
+
 pub fn OpusMultiDecoder.decode_fec_float(mut d: OpusMultiDecoder, packet: [u8], samples: u64, mut pcm: [f32]) -> Option<u64> {
     if samples == 0 || samples > pcm.len() / d.channels { return .None }
     let n = opus_multi_run(mut d, packet, samples, samples, false)?
     opus_multi_write_float(d, n, mut pcm)
     .Some(n)
+}
+
+pub fn OpusMultiDecoder.decode_fec_float_checked(mut d:OpusMultiDecoder,packet:[u8],samples:u64,mut pcm:[f32])->u64 fails {OpusError} {
+    if d.decode_fec_float(packet,samples,mut pcm) is .Some(v) {return v}
+    let unit=120*d.scale/d.downsample
+    opus_check_recovery(samples,unit,pcm.len()/d.channels)?
+    if !packet.is_empty() {opus_check_multi_packet(packet,d.streams,unit,samples)?}
+    fail .InvalidPacket
 }
 
 pub fn OpusMultiDecoder.decode24(mut d: OpusMultiDecoder, packet: [u8], mut pcm: [i32]) -> Option<u64> {
@@ -940,11 +990,26 @@ pub fn OpusMultiDecoder.decode24(mut d: OpusMultiDecoder, packet: [u8], mut pcm:
     .Some(samples)
 }
 
+pub fn OpusMultiDecoder.decode24_checked(mut d:OpusMultiDecoder,packet:[u8],mut pcm:[i32])->u64 fails {OpusError} {
+    if d.decode24(packet,mut pcm) is .Some(v) {return v}
+    let unit=120*d.scale/d.downsample
+    opus_check_multi_packet(packet,d.streams,unit,pcm.len()/d.channels)?
+    fail .InvalidPacket
+}
+
 pub fn OpusMultiDecoder.decode_fec24(mut d: OpusMultiDecoder, packet: [u8], samples: u64, mut pcm: [i32]) -> Option<u64> {
     if samples == 0 || samples > pcm.len() / d.channels { return .None }
     let n = opus_multi_run(mut d, packet, samples, samples, false)?
     opus_multi_write24(d, n, mut pcm)
     .Some(n)
+}
+
+pub fn OpusMultiDecoder.decode_fec24_checked(mut d:OpusMultiDecoder,packet:[u8],samples:u64,mut pcm:[i32])->u64 fails {OpusError} {
+    if d.decode_fec24(packet,samples,mut pcm) is .Some(v) {return v}
+    let unit=120*d.scale/d.downsample
+    opus_check_recovery(samples,unit,pcm.len()/d.channels)?
+    if !packet.is_empty() {opus_check_multi_packet(packet,d.streams,unit,samples)?}
+    fail .InvalidPacket
 }
 
 pub fn OpusMultiDecoder.conceal24(mut d: OpusMultiDecoder, samples: u64, mut pcm: [i32]) -> u64 {
@@ -1392,4 +1457,41 @@ pub fn OpusMultiEncoder.set_application(mut e:OpusMultiEncoder,application:OpusA
     for i in 0..e.streams {e.encoders[i].set_application(application)}
     e.application=application
     true
+}
+
+priv fn multi_encode_error(e:OpusMultiEncoder,length:u64,fp:[f32])->OpusError {
+    if length==0||length%e.channels!=0 {return .BadArgument}
+    let samples=match enc_frame_size(e.encoders[0],length/e.channels*e.encoders[0].channels,OPUS_MAX_PACKET) {.Some(v)=>v,_=>return .BadArgument}
+    for i in 0..std.num.min(fp.len(),samples*e.channels) {if !fp[i].is_finite() {return .BadArgument}}
+    .InternalError
+}
+
+pub fn OpusMultiEncoder.encode_checked(mut e:OpusMultiEncoder,pcm:[i16])->Vec<u8> fails {OpusError} {
+    if e.encode(pcm) is .Some(v) {return v}
+    fail multi_encode_error(e,pcm.len(),[])
+}
+
+pub fn OpusMultiEncoder.encode_into_checked(mut e:OpusMultiEncoder,pcm:[i16],mut out:Vec<u8>)->u64 fails {OpusError} {
+    if e.encode_into(pcm,mut out) is .Some(v) {return v}
+    fail multi_encode_error(e,pcm.len(),[])
+}
+
+pub fn OpusMultiEncoder.encode24_checked(mut e:OpusMultiEncoder,pcm:[i32])->Vec<u8> fails {OpusError} {
+    if e.encode24(pcm) is .Some(v) {return v}
+    fail multi_encode_error(e,pcm.len(),[])
+}
+
+pub fn OpusMultiEncoder.encode24_into_checked(mut e:OpusMultiEncoder,pcm:[i32],mut out:Vec<u8>)->u64 fails {OpusError} {
+    if e.encode24_into(pcm,mut out) is .Some(v) {return v}
+    fail multi_encode_error(e,pcm.len(),[])
+}
+
+pub fn OpusMultiEncoder.encode_float_checked(mut e:OpusMultiEncoder,pcm:[f32])->Vec<u8> fails {OpusError} {
+    if e.encode_float(pcm) is .Some(v) {return v}
+    fail multi_encode_error(e,pcm.len(),pcm)
+}
+
+pub fn OpusMultiEncoder.encode_float_into_checked(mut e:OpusMultiEncoder,pcm:[f32],mut out:Vec<u8>)->u64 fails {OpusError} {
+    if e.encode_float_into(pcm,mut out) is .Some(v) {return v}
+    fail multi_encode_error(e,pcm.len(),pcm)
 }

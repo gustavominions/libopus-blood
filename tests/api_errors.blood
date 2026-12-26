@@ -89,3 +89,52 @@ test "checked recovery distinguishes invalid duration and output" {
     assert d.decode_fec_float_checked(mut a,[],960,mut fp)?==960
     assert f.decode_fec_float_checked(mut b,[],960,mut fp)?==960
 }
+
+test "checked multistream encoders and decoders" {
+    let e=OpusMultiEncoder.new_checked(48000,2,2,0,[0u8,1],.Audio)?
+    let f=OpusFixedMultiEncoder.new_res24_checked(48000,2,2,0,[0u8,1],.Audio)?
+    let d=OpusMultiDecoder.new_rate_checked(48000,2,2,0,[0u8,1])?
+    let g=OpusFixedMultiDecoder.new_res24_checked(48000,2,2,0,[0u8,1])?
+    let pcm=[0i16;1920]
+    let res=[0i32;1920]
+    let fp=[0f32;1920]
+    let bad=[3u8]
+    let packet=e.encode_checked(pcm)?
+    let fixed=f.encode24_checked(res)?
+    assert packet.len()>0&&fixed.len()>0
+    assert try {let _=e.encode_checked(pcm[..121])?;false} catch {OpusError.BadArgument=>true,_=>false}
+    assert try {let _=f.encode24_checked(res[..121])?;false} catch {OpusError.BadArgument=>true,_=>false}
+    fp[2]=std.f32.from_bits(0x7fc00000)
+    assert try {let _=e.encode_float_checked(fp)?;false} catch {OpusError.BadArgument=>true,_=>false}
+    assert try {let _=f.encode_float_checked(fp)?;false} catch {OpusError.BadArgument=>true,_=>false}
+    assert try {let _=d.decode_checked(bad,mut pcm)?;false} catch {OpusError.InvalidPacket=>true,_=>false}
+    assert try {let _=g.decode24_checked(bad,mut res)?;false} catch {OpusError.InvalidPacket=>true,_=>false}
+    assert try {let _=d.decode_checked(packet[..],mut pcm[..2])?;false} catch {OpusError.BufferTooSmall=>true,_=>false}
+    assert try {let _=g.decode24_checked(fixed[..],mut res[..2])?;false} catch {OpusError.BufferTooSmall=>true,_=>false}
+    assert d.decode_checked(packet[..],mut pcm)?==960
+    assert g.decode24_checked(fixed[..],mut res)?==960
+    assert d.decode_fec_float_checked([],960,mut fp)?==960
+    assert g.decode_fec24_checked([],960,mut res)?==960
+}
+
+test "checked projection codec" {
+    let e=OpusProjectionEncoder.new_checked(48000,4,.Audio)?
+    let f=OpusFixedProjectionEncoder.new_res24_checked(48000,4,.Audio)?
+    let d=OpusProjectionDecoder.new_checked(4)?
+    let g=OpusFixedProjectionDecoder.new_extended_res24_checked(48000,4)?
+    let pcm=[0i16;3840]
+    let res=[0i32;3840]
+    let fp=[0f32;3840]
+    let packet=Vec.new<u8>()
+    let fixed=Vec.new<u8>()
+    assert e.encode_into_checked(pcm,mut packet)?>0
+    assert f.encode24_into_checked(res,mut fixed)?>0
+    assert try {let _=e.encode_into_checked(pcm[..121],mut packet)?;false} catch {OpusError.BadArgument=>true,_=>false}
+    assert try {let _=f.encode24_into_checked(res[..121],mut fixed)?;false} catch {OpusError.BadArgument=>true,_=>false}
+    assert e.encode_float_into_checked(fp,mut packet)?>0
+    assert f.encode_float_into_checked(fp,mut fixed)?>0
+    assert try {let _=d.decode_checked(packet[..],mut pcm[..4])?;false} catch {OpusError.BufferTooSmall=>true,_=>false}
+    assert try {let _=g.decode24_checked(fixed[..],mut res[..4])?;false} catch {OpusError.BufferTooSmall=>true,_=>false}
+    assert d.decode_checked(packet[..],mut pcm)?==960
+    assert g.decode24_checked(fixed[..],mut res)?==960
+}

@@ -220,9 +220,17 @@ pub fn OpusFixedMultiDecoder.new_res24(rate:u64,channels:u64,streams:u64,coupled
     opus_fixed_multi_decoder_new(rate,channels,streams,coupled,mapping,true,false)
 }
 
+pub fn OpusFixedMultiDecoder.new_res24_checked(rate:u64,channels:u64,streams:u64,coupled:u64,mapping:[u8])->OpusFixedMultiDecoder fails {OpusError} {
+    match OpusFixedMultiDecoder.new_res24(rate,channels,streams,coupled,mapping) {.Some(v)=>v,_=>fail .BadArgument}
+}
+
 pub fn OpusFixedMultiDecoder.new_surround_res24(rate:u64,channels:u64,family:u64) -> Option<OpusFixedMultiDecoder> {
     let layout=opus_multistream_layout(channels,family)?
     OpusFixedMultiDecoder.new_res24(rate,channels,layout.streams,layout.coupled,layout.mapping)
+}
+
+pub fn OpusFixedMultiDecoder.new_surround_res24_checked(rate:u64,channels:u64,family:u64)->OpusFixedMultiDecoder fails {OpusError} {
+    match OpusFixedMultiDecoder.new_surround_res24(rate,channels,family) {.Some(v)=>v,_=>fail .BadArgument}
 }
 
 priv fn opus_fixed_multi_sample24(d:OpusFixedMultiDecoder,map:u64,i:u64) -> i32 {
@@ -260,6 +268,13 @@ pub fn OpusFixedMultiDecoder.decode24(mut d:OpusFixedMultiDecoder,packet:[u8],mu
     .Some(n)
 }
 
+pub fn OpusFixedMultiDecoder.decode24_checked(mut d:OpusFixedMultiDecoder,packet:[u8],mut pcm:[i32])->u64 fails {OpusError} {
+    if d.decode24(packet,mut pcm) is .Some(v) {return v}
+    let unit=120*d.scale/d.downsample
+    opus_check_multi_packet(packet,d.streams,unit,pcm.len()/d.channels)?
+    fail .InvalidPacket
+}
+
 pub fn OpusFixedMultiDecoder.decode24_parallel(mut d:OpusFixedMultiDecoder,packet:[u8],mut pcm:[i32]) -> Option<u64> needs {std.tasks.Tasks} {
     let n=opus_fixed_multi_run_parallel(mut d,packet,pcm.len()/d.channels)?
     opus_fixed_multi_write24(d,n,mut pcm)
@@ -271,6 +286,14 @@ pub fn OpusFixedMultiDecoder.decode_fec24(mut d:OpusFixedMultiDecoder,packet:[u8
     let n=opus_fixed_multi_run(mut d,packet,samples,samples)?
     opus_fixed_multi_write24(d,n,mut pcm)
     .Some(n)
+}
+
+pub fn OpusFixedMultiDecoder.decode_fec24_checked(mut d:OpusFixedMultiDecoder,packet:[u8],samples:u64,mut pcm:[i32])->u64 fails {OpusError} {
+    if d.decode_fec24(packet,samples,mut pcm) is .Some(v) {return v}
+    let unit=120*d.scale/d.downsample
+    opus_check_recovery(samples,unit,pcm.len()/d.channels)?
+    if !packet.is_empty() {opus_check_multi_packet(packet,d.streams,unit,samples)?}
+    fail .InvalidPacket
 }
 
 pub fn OpusFixedMultiDecoder.decode_fec24_parallel(mut d:OpusFixedMultiDecoder,packet:[u8],samples:u64,mut pcm:[i32])->Option<u64> needs {std.tasks.Tasks} {
@@ -314,6 +337,13 @@ pub fn OpusFixedMultiDecoder.decode_float(mut d:OpusFixedMultiDecoder,packet:[u8
     .Some(n)
 }
 
+pub fn OpusFixedMultiDecoder.decode_float_checked(mut d:OpusFixedMultiDecoder,packet:[u8],mut pcm:[f32])->u64 fails {OpusError} {
+    if d.decode_float(packet,mut pcm) is .Some(v) {return v}
+    let unit=120*d.scale/d.downsample
+    opus_check_multi_packet(packet,d.streams,unit,pcm.len()/d.channels)?
+    fail .InvalidPacket
+}
+
 pub fn OpusFixedMultiDecoder.decode_float_parallel(mut d:OpusFixedMultiDecoder,packet:[u8],mut pcm:[f32]) -> Option<u64> needs {std.tasks.Tasks} {
     let n=opus_fixed_multi_run_parallel(mut d,packet,pcm.len()/d.channels)?
     opus_fixed_multi_write_float(d,n,mut pcm)
@@ -325,6 +355,14 @@ pub fn OpusFixedMultiDecoder.decode_fec_float(mut d:OpusFixedMultiDecoder,packet
     let n=opus_fixed_multi_run(mut d,packet,samples,samples)?
     opus_fixed_multi_write_float(d,n,mut pcm)
     .Some(n)
+}
+
+pub fn OpusFixedMultiDecoder.decode_fec_float_checked(mut d:OpusFixedMultiDecoder,packet:[u8],samples:u64,mut pcm:[f32])->u64 fails {OpusError} {
+    if d.decode_fec_float(packet,samples,mut pcm) is .Some(v) {return v}
+    let unit=120*d.scale/d.downsample
+    opus_check_recovery(samples,unit,pcm.len()/d.channels)?
+    if !packet.is_empty() {opus_check_multi_packet(packet,d.streams,unit,samples)?}
+    fail .InvalidPacket
 }
 
 pub fn OpusFixedMultiDecoder.decode_fec_float_parallel(mut d:OpusFixedMultiDecoder,packet:[u8],samples:u64,mut pcm:[f32])->Option<u64> needs {std.tasks.Tasks} {
@@ -343,8 +381,16 @@ pub fn OpusFixedProjectionDecoder.new_res24(rate:u64,channels:u64,streams:u64,co
     opus_fixed_projection_decoder_new(rate,channels,streams,coupled,demixing,true,false)
 }
 
+pub fn OpusFixedProjectionDecoder.new_res24_checked(rate:u64,channels:u64,streams:u64,coupled:u64,demixing:[u8])->OpusFixedProjectionDecoder fails {OpusError} {
+    match OpusFixedProjectionDecoder.new_res24(rate,channels,streams,coupled,demixing) {.Some(v)=>v,_=>fail .BadArgument}
+}
+
 pub fn OpusFixedProjectionDecoder.new_extended_res24(rate:u64,channels:u64) -> Option<OpusFixedProjectionDecoder> {
     opus_fixed_projection_decoder_extended_new(rate,channels,true,false)
+}
+
+pub fn OpusFixedProjectionDecoder.new_extended_res24_checked(rate:u64,channels:u64)->OpusFixedProjectionDecoder fails {OpusError} {
+    match OpusFixedProjectionDecoder.new_extended_res24(rate,channels) {.Some(v)=>v,_=>fail .BadArgument}
 }
 
 @overflow(wrap)
@@ -410,11 +456,26 @@ pub fn OpusFixedProjectionDecoder.decode24(mut d:OpusFixedProjectionDecoder,pack
     .Some(n)
 }
 
+pub fn OpusFixedProjectionDecoder.decode24_checked(mut d:OpusFixedProjectionDecoder,packet:[u8],mut pcm:[i32])->u64 fails {OpusError} {
+    if d.decode24(packet,mut pcm) is .Some(v) {return v}
+    let unit=120*d.decoder.scale/d.decoder.downsample
+    opus_check_multi_packet(packet,d.decoder.streams,unit,pcm.len()/d.matrix.rows)?
+    fail .InvalidPacket
+}
+
 pub fn OpusFixedProjectionDecoder.decode_fec24(mut d:OpusFixedProjectionDecoder,packet:[u8],samples:u64,mut pcm:[i32]) -> Option<u64> {
     if samples==0||samples>pcm.len()/d.matrix.rows {return .None}
     let n=opus_fixed_multi_run(mut d.decoder,packet,samples,samples)?
     fixed_project_write24(d,n,mut pcm)
     .Some(n)
+}
+
+pub fn OpusFixedProjectionDecoder.decode_fec24_checked(mut d:OpusFixedProjectionDecoder,packet:[u8],samples:u64,mut pcm:[i32])->u64 fails {OpusError} {
+    if d.decode_fec24(packet,samples,mut pcm) is .Some(v) {return v}
+    let unit=120*d.decoder.scale/d.decoder.downsample
+    opus_check_recovery(samples,unit,pcm.len()/d.matrix.rows)?
+    if !packet.is_empty() {opus_check_multi_packet(packet,d.decoder.streams,unit,samples)?}
+    fail .InvalidPacket
 }
 
 pub fn OpusFixedProjectionDecoder.conceal24(mut d:OpusFixedProjectionDecoder,samples:u64,mut pcm:[i32]) -> u64 {
@@ -484,11 +545,26 @@ pub fn OpusFixedProjectionDecoder.decode_float(mut d:OpusFixedProjectionDecoder,
     .Some(n)
 }
 
+pub fn OpusFixedProjectionDecoder.decode_float_checked(mut d:OpusFixedProjectionDecoder,packet:[u8],mut pcm:[f32])->u64 fails {OpusError} {
+    if d.decode_float(packet,mut pcm) is .Some(v) {return v}
+    let unit=120*d.decoder.scale/d.decoder.downsample
+    opus_check_multi_packet(packet,d.decoder.streams,unit,pcm.len()/d.matrix.rows)?
+    fail .InvalidPacket
+}
+
 pub fn OpusFixedProjectionDecoder.decode_fec_float(mut d:OpusFixedProjectionDecoder,packet:[u8],samples:u64,mut pcm:[f32]) -> Option<u64> {
     if samples==0||samples>pcm.len()/d.matrix.rows {return .None}
     let n=opus_fixed_multi_run(mut d.decoder,packet,samples,samples)?
     fixed_project_write_float(d,n,mut pcm)
     .Some(n)
+}
+
+pub fn OpusFixedProjectionDecoder.decode_fec_float_checked(mut d:OpusFixedProjectionDecoder,packet:[u8],samples:u64,mut pcm:[f32])->u64 fails {OpusError} {
+    if d.decode_fec_float(packet,samples,mut pcm) is .Some(v) {return v}
+    let unit=120*d.decoder.scale/d.decoder.downsample
+    opus_check_recovery(samples,unit,pcm.len()/d.matrix.rows)?
+    if !packet.is_empty() {opus_check_multi_packet(packet,d.decoder.streams,unit,samples)?}
+    fail .InvalidPacket
 }
 
 pub fn OpusFixedProjectionDecoder.conceal_float(mut d:OpusFixedProjectionDecoder,samples:u64,mut pcm:[f32]) -> u64 {

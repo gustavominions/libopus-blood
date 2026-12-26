@@ -10,12 +10,24 @@ pub fn OpusFixedProjectionDecoder.new(channels: u64) -> Option<OpusFixedProjecti
     OpusFixedProjectionDecoder.new_extended(48000,channels)
 }
 
+pub fn OpusFixedProjectionDecoder.new_checked(channels: u64)->OpusFixedProjectionDecoder fails {OpusError} {
+    match OpusFixedProjectionDecoder.new(channels) {.Some(v)=>v,_=>fail .BadArgument}
+}
+
 pub fn OpusFixedProjectionDecoder.new_extended(rate: u64, channels: u64) -> Option<OpusFixedProjectionDecoder> {
     opus_fixed_projection_decoder_extended_new(rate,channels,false,false)
 }
 
+pub fn OpusFixedProjectionDecoder.new_extended_checked(rate: u64, channels: u64)->OpusFixedProjectionDecoder fails {OpusError} {
+    match OpusFixedProjectionDecoder.new_extended(rate,channels) {.Some(v)=>v,_=>fail .BadArgument}
+}
+
 pub fn OpusFixedProjectionDecoder.new_extended_qext(rate:u64,channels:u64,res24:bool)->Option<OpusFixedProjectionDecoder> {
     opus_fixed_projection_decoder_extended_new(rate,channels,res24,true)
+}
+
+pub fn OpusFixedProjectionDecoder.new_extended_qext_checked(rate:u64,channels:u64,res24:bool)->OpusFixedProjectionDecoder fails {OpusError} {
+    match OpusFixedProjectionDecoder.new_extended_qext(rate,channels,res24) {.Some(v)=>v,_=>fail .BadArgument}
 }
 
 priv fn opus_fixed_projection_decoder_extended_new(rate:u64,channels:u64,res24:bool,qext:bool)->Option<OpusFixedProjectionDecoder> {
@@ -33,8 +45,16 @@ pub fn OpusFixedProjectionDecoder.new_rate(rate: u64, channels: u64, streams: u6
     opus_fixed_projection_decoder_new(rate,channels,streams,coupled,demixing,false,false)
 }
 
+pub fn OpusFixedProjectionDecoder.new_rate_checked(rate: u64, channels: u64, streams: u64, coupled: u64, demixing: [u8])->OpusFixedProjectionDecoder fails {OpusError} {
+    match OpusFixedProjectionDecoder.new_rate(rate,channels,streams,coupled,demixing) {.Some(v)=>v,_=>fail .BadArgument}
+}
+
 pub fn OpusFixedProjectionDecoder.new_qext(rate:u64,channels:u64,streams:u64,coupled:u64,demixing:[u8],res24:bool)->Option<OpusFixedProjectionDecoder> {
     opus_fixed_projection_decoder_new(rate,channels,streams,coupled,demixing,res24,true)
+}
+
+pub fn OpusFixedProjectionDecoder.new_qext_checked(rate:u64,channels:u64,streams:u64,coupled:u64,demixing:[u8],res24:bool)->OpusFixedProjectionDecoder fails {OpusError} {
+    match OpusFixedProjectionDecoder.new_qext(rate,channels,streams,coupled,demixing,res24) {.Some(v)=>v,_=>fail .BadArgument}
 }
 
 priv fn opus_fixed_projection_decoder_new(rate:u64,channels:u64,streams:u64,coupled:u64,demixing:[u8],res24:bool,qext:bool)->Option<OpusFixedProjectionDecoder> {
@@ -68,11 +88,26 @@ pub fn OpusFixedProjectionDecoder.decode(mut d: OpusFixedProjectionDecoder, pack
     .Some(n)
 }
 
+pub fn OpusFixedProjectionDecoder.decode_checked(mut d:OpusFixedProjectionDecoder,packet:[u8],mut pcm:[i16])->u64 fails {OpusError} {
+    if d.decode(packet,mut pcm) is .Some(v) {return v}
+    let unit=120*d.decoder.scale/d.decoder.downsample
+    opus_check_multi_packet(packet,d.decoder.streams,unit,pcm.len()/d.matrix.rows)?
+    fail .InvalidPacket
+}
+
 pub fn OpusFixedProjectionDecoder.decode_fec(mut d: OpusFixedProjectionDecoder, packet: [u8], samples: u64, mut pcm: [i16]) -> Option<u64> {
     if samples == 0 || samples > pcm.len() / d.matrix.rows { return .None }
     let n = opus_fixed_multi_run(mut d.decoder, packet, samples, samples)?
     fixed_project_write(d, n, mut pcm)
     .Some(n)
+}
+
+pub fn OpusFixedProjectionDecoder.decode_fec_checked(mut d:OpusFixedProjectionDecoder,packet:[u8],samples:u64,mut pcm:[i16])->u64 fails {OpusError} {
+    if d.decode_fec(packet,samples,mut pcm) is .Some(v) {return v}
+    let unit=120*d.decoder.scale/d.decoder.downsample
+    opus_check_recovery(samples,unit,pcm.len()/d.matrix.rows)?
+    if !packet.is_empty() {opus_check_multi_packet(packet,d.decoder.streams,unit,samples)?}
+    fail .InvalidPacket
 }
 
 pub fn OpusFixedProjectionDecoder.conceal(mut d: OpusFixedProjectionDecoder, samples: u64, mut pcm: [i16]) -> u64 {
@@ -158,8 +193,16 @@ pub fn OpusFixedProjectionEncoder.new(rate: u64, channels: u64, application: Opu
     OpusFixedProjectionEncoder.new_extended(rate,channels,application)
 }
 
+pub fn OpusFixedProjectionEncoder.new_checked(rate: u64, channels: u64, application: OpusApplication)->OpusFixedProjectionEncoder fails {OpusError} {
+    match OpusFixedProjectionEncoder.new(rate,channels,application) {.Some(v)=>v,_=>fail .BadArgument}
+}
+
 pub fn OpusFixedProjectionEncoder.new_extended(rate: u64, channels: u64, application: OpusApplication) -> Option<OpusFixedProjectionEncoder> {
     opus_fixed_projection_encoder_new(rate,channels,application,false,false)
+}
+
+pub fn OpusFixedProjectionEncoder.new_extended_checked(rate: u64, channels: u64, application: OpusApplication)->OpusFixedProjectionEncoder fails {OpusError} {
+    match OpusFixedProjectionEncoder.new_extended(rate,channels,application) {.Some(v)=>v,_=>fail .BadArgument}
 }
 
 pub fn OpusFixedProjectionEncoder.new_qext(rate:u64,channels:u64,application:OpusApplication,res24:bool)->Option<OpusFixedProjectionEncoder> {
@@ -167,8 +210,16 @@ pub fn OpusFixedProjectionEncoder.new_qext(rate:u64,channels:u64,application:Opu
     OpusFixedProjectionEncoder.new_extended_qext(rate,channels,application,res24)
 }
 
+pub fn OpusFixedProjectionEncoder.new_qext_checked(rate:u64,channels:u64,application:OpusApplication,res24:bool)->OpusFixedProjectionEncoder fails {OpusError} {
+    match OpusFixedProjectionEncoder.new_qext(rate,channels,application,res24) {.Some(v)=>v,_=>fail .BadArgument}
+}
+
 pub fn OpusFixedProjectionEncoder.new_extended_qext(rate:u64,channels:u64,application:OpusApplication,res24:bool)->Option<OpusFixedProjectionEncoder> {
     opus_fixed_projection_encoder_new(rate,channels,application,res24,true)
+}
+
+pub fn OpusFixedProjectionEncoder.new_extended_qext_checked(rate:u64,channels:u64,application:OpusApplication,res24:bool)->OpusFixedProjectionEncoder fails {OpusError} {
+    match OpusFixedProjectionEncoder.new_extended_qext(rate,channels,application,res24) {.Some(v)=>v,_=>fail .BadArgument}
 }
 
 priv fn opus_fixed_projection_encoder_new(rate:u64,channels:u64,application:OpusApplication,res24:bool,qext:bool)->Option<OpusFixedProjectionEncoder> {
@@ -218,8 +269,16 @@ pub fn OpusFixedProjectionEncoder.new_res24(rate:u64,channels:u64,application:Op
     OpusFixedProjectionEncoder.new_extended_res24(rate,channels,application)
 }
 
+pub fn OpusFixedProjectionEncoder.new_res24_checked(rate:u64,channels:u64,application:OpusApplication)->OpusFixedProjectionEncoder fails {OpusError} {
+    match OpusFixedProjectionEncoder.new_res24(rate,channels,application) {.Some(v)=>v,_=>fail .BadArgument}
+}
+
 pub fn OpusFixedProjectionEncoder.new_extended_res24(rate:u64,channels:u64,application:OpusApplication) -> Option<OpusFixedProjectionEncoder> {
     opus_fixed_projection_encoder_new(rate,channels,application,true,false)
+}
+
+pub fn OpusFixedProjectionEncoder.new_extended_res24_checked(rate:u64,channels:u64,application:OpusApplication)->OpusFixedProjectionEncoder fails {OpusError} {
+    match OpusFixedProjectionEncoder.new_extended_res24(rate,channels,application) {.Some(v)=>v,_=>fail .BadArgument}
 }
 
 pub fn OpusFixedProjectionEncoder.encode24(mut e:OpusFixedProjectionEncoder,pcm:[i32]) -> Option<Vec<u8>> {
@@ -292,3 +351,33 @@ pub fn OpusFixedProjectionEncoder.lsb_depth(e:OpusFixedProjectionEncoder) -> i32
 pub fn OpusFixedProjectionEncoder.set_lsb_depth(mut e:OpusFixedProjectionEncoder,depth:i32) -> bool {e.multistream.set_lsb_depth(depth)}
 pub fn OpusFixedProjectionEncoder.prediction_disabled(e:OpusFixedProjectionEncoder) -> bool {e.multistream.prediction_disabled()}
 pub fn OpusFixedProjectionEncoder.set_prediction_disabled(mut e:OpusFixedProjectionEncoder,value:bool) {e.multistream.set_prediction_disabled(value)}
+
+pub fn OpusFixedProjectionEncoder.encode_checked(mut e:OpusFixedProjectionEncoder,pcm:[i16])->Vec<u8> fails {OpusError} {
+    if e.encode(pcm) is .Some(v) {return v}
+    fail fixed_multi_encode_error(e.multistream,pcm.len(),[])
+}
+
+pub fn OpusFixedProjectionEncoder.encode_into_checked(mut e:OpusFixedProjectionEncoder,pcm:[i16],mut out:Vec<u8>)->u64 fails {OpusError} {
+    if e.encode_into(pcm,mut out) is .Some(v) {return v}
+    fail fixed_multi_encode_error(e.multistream,pcm.len(),[])
+}
+
+pub fn OpusFixedProjectionEncoder.encode24_checked(mut e:OpusFixedProjectionEncoder,pcm:[i32])->Vec<u8> fails {OpusError} {
+    if e.encode24(pcm) is .Some(v) {return v}
+    fail fixed_multi_encode_error(e.multistream,pcm.len(),[])
+}
+
+pub fn OpusFixedProjectionEncoder.encode24_into_checked(mut e:OpusFixedProjectionEncoder,pcm:[i32],mut out:Vec<u8>)->u64 fails {OpusError} {
+    if e.encode24_into(pcm,mut out) is .Some(v) {return v}
+    fail fixed_multi_encode_error(e.multistream,pcm.len(),[])
+}
+
+pub fn OpusFixedProjectionEncoder.encode_float_checked(mut e:OpusFixedProjectionEncoder,pcm:[f32])->Vec<u8> fails {OpusError} {
+    if e.encode_float(pcm) is .Some(v) {return v}
+    fail fixed_multi_encode_error(e.multistream,pcm.len(),pcm)
+}
+
+pub fn OpusFixedProjectionEncoder.encode_float_into_checked(mut e:OpusFixedProjectionEncoder,pcm:[f32],mut out:Vec<u8>)->u64 fails {OpusError} {
+    if e.encode_float_into(pcm,mut out) is .Some(v) {return v}
+    fail fixed_multi_encode_error(e.multistream,pcm.len(),pcm)
+}

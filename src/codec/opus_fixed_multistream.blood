@@ -20,21 +20,41 @@ pub fn OpusFixedMultiDecoder.new_surround(rate: u64, channels: u64, family: u64)
     OpusFixedMultiDecoder.new_rate(rate, channels, layout.streams, layout.coupled, layout.mapping)
 }
 
+pub fn OpusFixedMultiDecoder.new_surround_checked(rate: u64, channels: u64, family: u64)->OpusFixedMultiDecoder fails {OpusError} {
+    match OpusFixedMultiDecoder.new_surround(rate,channels,family) {.Some(v)=>v,_=>fail .BadArgument}
+}
+
 pub fn OpusFixedMultiDecoder.new(channels: u64, streams: u64, coupled: u64, mapping: [u8]) -> Option<OpusFixedMultiDecoder> {
     OpusFixedMultiDecoder.new_rate(48000, channels, streams, coupled, mapping)
+}
+
+pub fn OpusFixedMultiDecoder.new_checked(channels: u64, streams: u64, coupled: u64, mapping: [u8])->OpusFixedMultiDecoder fails {OpusError} {
+    match OpusFixedMultiDecoder.new(channels,streams,coupled,mapping) {.Some(v)=>v,_=>fail .BadArgument}
 }
 
 pub fn OpusFixedMultiDecoder.new_rate(rate: u64, channels: u64, streams: u64, coupled: u64, mapping: [u8]) -> Option<OpusFixedMultiDecoder> {
     opus_fixed_multi_decoder_new(rate,channels,streams,coupled,mapping,false,false)
 }
 
+pub fn OpusFixedMultiDecoder.new_rate_checked(rate: u64, channels: u64, streams: u64, coupled: u64, mapping: [u8])->OpusFixedMultiDecoder fails {OpusError} {
+    match OpusFixedMultiDecoder.new_rate(rate,channels,streams,coupled,mapping) {.Some(v)=>v,_=>fail .BadArgument}
+}
+
 pub fn OpusFixedMultiDecoder.new_qext(rate:u64,channels:u64,streams:u64,coupled:u64,mapping:[u8],res24:bool)->Option<OpusFixedMultiDecoder> {
     opus_fixed_multi_decoder_new(rate,channels,streams,coupled,mapping,res24,true)
+}
+
+pub fn OpusFixedMultiDecoder.new_qext_checked(rate:u64,channels:u64,streams:u64,coupled:u64,mapping:[u8],res24:bool)->OpusFixedMultiDecoder fails {OpusError} {
+    match OpusFixedMultiDecoder.new_qext(rate,channels,streams,coupled,mapping,res24) {.Some(v)=>v,_=>fail .BadArgument}
 }
 
 pub fn OpusFixedMultiDecoder.new_surround_qext(rate:u64,channels:u64,family:u64,res24:bool)->Option<OpusFixedMultiDecoder> {
     let layout=opus_multistream_layout(channels,family)?
     OpusFixedMultiDecoder.new_qext(rate,channels,layout.streams,layout.coupled,layout.mapping,res24)
+}
+
+pub fn OpusFixedMultiDecoder.new_surround_qext_checked(rate:u64,channels:u64,family:u64,res24:bool)->OpusFixedMultiDecoder fails {OpusError} {
+    match OpusFixedMultiDecoder.new_surround_qext(rate,channels,family,res24) {.Some(v)=>v,_=>fail .BadArgument}
 }
 
 priv fn opus_fixed_multi_decoder_new(rate:u64,channels:u64,streams:u64,coupled:u64,mapping:[u8],res24:bool,qext:bool)->Option<OpusFixedMultiDecoder> {
@@ -95,11 +115,26 @@ pub fn OpusFixedMultiDecoder.decode(mut d: OpusFixedMultiDecoder, packet: [u8], 
     .Some(samples)
 }
 
+pub fn OpusFixedMultiDecoder.decode_checked(mut d:OpusFixedMultiDecoder,packet:[u8],mut pcm:[i16])->u64 fails {OpusError} {
+    if d.decode(packet,mut pcm) is .Some(v) {return v}
+    let unit=120*d.scale/d.downsample
+    opus_check_multi_packet(packet,d.streams,unit,pcm.len()/d.channels)?
+    fail .InvalidPacket
+}
+
 pub fn OpusFixedMultiDecoder.decode_fec(mut d: OpusFixedMultiDecoder, packet: [u8], samples: u64, mut pcm: [i16]) -> Option<u64> {
     if samples == 0 || samples > pcm.len() / d.channels { return .None }
     let n = opus_fixed_multi_run(mut d, packet, samples, samples)?
     opus_fixed_multi_write(d, n, mut pcm)
     .Some(n)
+}
+
+pub fn OpusFixedMultiDecoder.decode_fec_checked(mut d:OpusFixedMultiDecoder,packet:[u8],samples:u64,mut pcm:[i16])->u64 fails {OpusError} {
+    if d.decode_fec(packet,samples,mut pcm) is .Some(v) {return v}
+    let unit=120*d.scale/d.downsample
+    opus_check_recovery(samples,unit,pcm.len()/d.channels)?
+    if !packet.is_empty() {opus_check_multi_packet(packet,d.streams,unit,samples)?}
+    fail .InvalidPacket
 }
 
 pub fn OpusFixedMultiDecoder.conceal(mut d: OpusFixedMultiDecoder, samples: u64, mut pcm: [i16]) -> u64 {
@@ -385,8 +420,16 @@ pub fn OpusFixedMultiEncoder.new_surround(rate: u64, channels: u64, family: u64,
     opus_fixed_multi_surround_new(rate,channels,family,application,false,false)
 }
 
+pub fn OpusFixedMultiEncoder.new_surround_checked(rate: u64, channels: u64, family: u64, application: OpusApplication)->OpusFixedMultiEncoder fails {OpusError} {
+    match OpusFixedMultiEncoder.new_surround(rate,channels,family,application) {.Some(v)=>v,_=>fail .BadArgument}
+}
+
 pub fn OpusFixedMultiEncoder.new_surround_qext(rate:u64,channels:u64,family:u64,application:OpusApplication,res24:bool)->Option<OpusFixedMultiEncoder> {
     opus_fixed_multi_surround_new(rate,channels,family,application,res24,true)
+}
+
+pub fn OpusFixedMultiEncoder.new_surround_qext_checked(rate:u64,channels:u64,family:u64,application:OpusApplication,res24:bool)->OpusFixedMultiEncoder fails {OpusError} {
+    match OpusFixedMultiEncoder.new_surround_qext(rate,channels,family,application,res24) {.Some(v)=>v,_=>fail .BadArgument}
 }
 
 priv fn opus_fixed_multi_surround_new(rate:u64,channels:u64,family:u64,application:OpusApplication,res24:bool,qext:bool)->Option<OpusFixedMultiEncoder> {
@@ -404,8 +447,16 @@ pub fn OpusFixedMultiEncoder.new(rate: u64, channels: u64, streams: u64, coupled
     opus_fixed_multi_encoder_new(rate,channels,streams,coupled,mapping,application,false,false)
 }
 
+pub fn OpusFixedMultiEncoder.new_checked(rate: u64, channels: u64, streams: u64, coupled: u64, mapping: [u8], application: OpusApplication)->OpusFixedMultiEncoder fails {OpusError} {
+    match OpusFixedMultiEncoder.new(rate,channels,streams,coupled,mapping,application) {.Some(v)=>v,_=>fail .BadArgument}
+}
+
 pub fn OpusFixedMultiEncoder.new_qext(rate:u64,channels:u64,streams:u64,coupled:u64,mapping:[u8],application:OpusApplication,res24:bool)->Option<OpusFixedMultiEncoder> {
     opus_fixed_multi_encoder_new(rate,channels,streams,coupled,mapping,application,res24,true)
+}
+
+pub fn OpusFixedMultiEncoder.new_qext_checked(rate:u64,channels:u64,streams:u64,coupled:u64,mapping:[u8],application:OpusApplication,res24:bool)->OpusFixedMultiEncoder fails {OpusError} {
+    match OpusFixedMultiEncoder.new_qext(rate,channels,streams,coupled,mapping,application,res24) {.Some(v)=>v,_=>fail .BadArgument}
 }
 
 priv fn opus_fixed_multi_encoder_new(rate:u64,channels:u64,streams:u64,coupled:u64,mapping:[u8],application:OpusApplication,res24:bool,qext:bool)->Option<OpusFixedMultiEncoder> {
@@ -433,8 +484,16 @@ pub fn OpusFixedMultiEncoder.new_res24(rate:u64,channels:u64,streams:u64,coupled
     opus_fixed_multi_encoder_new(rate,channels,streams,coupled,mapping,application,true,false)
 }
 
+pub fn OpusFixedMultiEncoder.new_res24_checked(rate:u64,channels:u64,streams:u64,coupled:u64,mapping:[u8],application:OpusApplication)->OpusFixedMultiEncoder fails {OpusError} {
+    match OpusFixedMultiEncoder.new_res24(rate,channels,streams,coupled,mapping,application) {.Some(v)=>v,_=>fail .BadArgument}
+}
+
 pub fn OpusFixedMultiEncoder.new_surround_res24(rate:u64,channels:u64,family:u64,application:OpusApplication) -> Option<OpusFixedMultiEncoder> {
     opus_fixed_multi_surround_new(rate,channels,family,application,true,false)
+}
+
+pub fn OpusFixedMultiEncoder.new_surround_res24_checked(rate:u64,channels:u64,family:u64,application:OpusApplication)->OpusFixedMultiEncoder fails {OpusError} {
+    match OpusFixedMultiEncoder.new_surround_res24(rate,channels,family,application) {.Some(v)=>v,_=>fail .BadArgument}
 }
 
 pub fn OpusFixedMultiEncoder.sample_rate(e: OpusFixedMultiEncoder) -> u64 { e.rate }
@@ -1099,4 +1158,41 @@ pub fn OpusFixedMultiEncoder.set_application(mut e:OpusFixedMultiEncoder,applica
     for i in 0..e.streams {e.encoders[i].set_application(application)}
     e.application=application
     true
+}
+
+priv fn fixed_multi_encode_error(e:OpusFixedMultiEncoder,length:u64,fp:[f32])->OpusError {
+    if length==0||length%e.channels!=0 {return .BadArgument}
+    let samples=match fixed_enc_frame_size(e.encoders[0],length/e.channels*e.encoders[0].state.channels,OPUS_MAX_PACKET) {.Some(v)=>v,_=>return .BadArgument}
+    for i in 0..std.num.min(fp.len(),samples*e.channels) {if !fp[i].is_finite() {return .BadArgument}}
+    .InternalError
+}
+
+pub fn OpusFixedMultiEncoder.encode_checked(mut e:OpusFixedMultiEncoder,pcm:[i16])->Vec<u8> fails {OpusError} {
+    if e.encode(pcm) is .Some(v) {return v}
+    fail fixed_multi_encode_error(e,pcm.len(),[])
+}
+
+pub fn OpusFixedMultiEncoder.encode_into_checked(mut e:OpusFixedMultiEncoder,pcm:[i16],mut out:Vec<u8>)->u64 fails {OpusError} {
+    if e.encode_into(pcm,mut out) is .Some(v) {return v}
+    fail fixed_multi_encode_error(e,pcm.len(),[])
+}
+
+pub fn OpusFixedMultiEncoder.encode24_checked(mut e:OpusFixedMultiEncoder,pcm:[i32])->Vec<u8> fails {OpusError} {
+    if e.encode24(pcm) is .Some(v) {return v}
+    fail fixed_multi_encode_error(e,pcm.len(),[])
+}
+
+pub fn OpusFixedMultiEncoder.encode24_into_checked(mut e:OpusFixedMultiEncoder,pcm:[i32],mut out:Vec<u8>)->u64 fails {OpusError} {
+    if e.encode24_into(pcm,mut out) is .Some(v) {return v}
+    fail fixed_multi_encode_error(e,pcm.len(),[])
+}
+
+pub fn OpusFixedMultiEncoder.encode_float_checked(mut e:OpusFixedMultiEncoder,pcm:[f32])->Vec<u8> fails {OpusError} {
+    if e.encode_float(pcm) is .Some(v) {return v}
+    fail fixed_multi_encode_error(e,pcm.len(),pcm)
+}
+
+pub fn OpusFixedMultiEncoder.encode_float_into_checked(mut e:OpusFixedMultiEncoder,pcm:[f32],mut out:Vec<u8>)->u64 fails {OpusError} {
+    if e.encode_float_into(pcm,mut out) is .Some(v) {return v}
+    fail fixed_multi_encode_error(e,pcm.len(),pcm)
 }

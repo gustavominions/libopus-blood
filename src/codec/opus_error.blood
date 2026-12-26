@@ -35,3 +35,20 @@ priv fn opus_check_recovery(samples:u64,unit:u64,capacity:u64) fails {OpusError}
     if samples==0||samples>48*unit||samples%unit!=0 {fail .BadArgument}
     if samples>capacity {fail .BufferTooSmall}
 }
+
+
+priv fn opus_check_multi_packet(packet:[u8],streams:u64,unit:u64,capacity:u64) fails {OpusError} {
+    if capacity==0 {fail .BadArgument}
+    let at=0u64
+    let samples=0u64
+    for stream in 0..streams {
+        if at>=packet.len() {fail .InvalidPacket}
+        let p=match opus_parse_framed_packet(packet[at..],stream+1<streams) {.Some(v)=>v,_=>fail .InvalidPacket}
+        let count=p.count*p.frame*unit/120
+        if samples!=0&&count!=samples {fail .InvalidPacket}
+        samples=count
+        at+=p.consumed
+    }
+    if at!=packet.len() {fail .InvalidPacket}
+    if samples>capacity {fail .BufferTooSmall}
+}

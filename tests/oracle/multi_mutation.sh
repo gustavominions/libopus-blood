@@ -27,10 +27,10 @@ cp "$root/package.blood" "$tmp/blood/"
 cp -R "$root/src" "$tmp/blood/"
 cp "$test_dir/multi_mutation.blood.in" "$tmp/blood/main.blood"
 if [ "${FIXED:-0}" = 1 ]; then
-    sed -i 's/OpusMultiEncoder.new(/OpusFixedMultiEncoder.new(/;s/OpusMultiDecoder.new_rate(/OpusFixedMultiDecoder.new_rate(/;s/Vec.filled(max\*ch,0f32)/Vec.filled(max*ch,0i16)/g;s/=-12345.0/=-12345/g;s/!x\[i\].is_finite()||x\[i\].to_bits()!=y\[i\].to_bits()/x[i]!=y[i]/;s/!= -12345.0/!= -12345/g;s/decode_fec_float/decode_fec/g;s/\.decode_float(/.decode(/g;s/decode_float_parallel/decode_parallel/g' "$tmp/blood/main.blood"
+    sed -i 's/OpusMultiEncoder.new(/OpusFixedMultiEncoder.new(/;s/OpusMultiDecoder.new_rate(/OpusFixedMultiDecoder.new_rate(/;s/Vec.filled(max\*ch,0f32)/Vec.filled(max*ch,0i16)/g;s/=-12345.0/=-12345/g;s/!x\[i\].is_finite()||x\[i\].to_bits()!=y\[i\].to_bits()/x[i]!=y[i]/;s/!= -12345.0/!= -12345/g;s/decode_fec_float/decode_fec/g;s/\.decode_float(/.decode(/g;s/\.decode_float_checked(/.decode_checked(/g;s/decode_float_parallel/decode_parallel/g' "$tmp/blood/main.blood"
 fi
 if [ "${RES24:-0}" = 1 ]; then
-    sed -i 's/OpusFixedMultiEncoder.new(/OpusFixedMultiEncoder.new_res24(/;s/OpusFixedMultiDecoder.new_rate(/OpusFixedMultiDecoder.new_res24(/;s/Vec.filled(max\*ch,0i16)/Vec.filled(max*ch,0i32)/g;s/decode_fec_parallel/decode_fec24_parallel/g;s/decode_fec(/decode_fec24(/g;s/decode_parallel/decode24_parallel/g;s/\.decode(/.decode24(/g' "$tmp/blood/main.blood"
+    sed -i 's/OpusFixedMultiEncoder.new(/OpusFixedMultiEncoder.new_res24(/;s/OpusFixedMultiDecoder.new_rate(/OpusFixedMultiDecoder.new_res24(/;s/Vec.filled(max\*ch,0i16)/Vec.filled(max*ch,0i32)/g;s/decode_fec_parallel/decode_fec24_parallel/g;s/decode_fec(/decode_fec24(/g;s/decode_parallel/decode24_parallel/g;s/\.decode(/.decode24(/g;s/\.decode_checked(/.decode24_checked(/g;s/decode_fec_checked(/decode_fec24_checked(/g' "$tmp/blood/main.blood"
 fi
 cd "$tmp/blood"
 if [ "${ASAN:-0}" = 1 ]; then

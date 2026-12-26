@@ -54,7 +54,6 @@ int main(void)
 #endif
             if(got<max&&pcm[got*ch]!=-12345)return 8;
         }
-        if(got<0)got=-1;
         if(got!=want) {
             printf("mismatch %d id %d rate %d ch %d reset %d ignore %d fec %d len %d blood %d native %d\n",index,id,rate,ch,reset,ignore,fec,len,want,got);
             fail++;
