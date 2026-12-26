@@ -398,7 +398,69 @@ priv fn multi_alloc_rates(mut e: OpusMultiEncoder, samples: u64) -> i32 {
 }
 
 @overflow(wrap)
-priv fn multi_encode(mut e: OpusMultiEncoder, pcm16: [i16], pcmf: [f32], pcm24: [i32], length: u64, projection: [i16], dimension: u64,projection24:[f64]) -> Option<Vec<u8>> {
+priv fn project_mix_input(projection:[i16],dimension:u64,channels:u64,pcm16:[i16],pcmf:[f32],pcm24:[i32],projection24:[f64],mut out:[f32]) {
+    let samples=out.len()/channels
+    let values=[0f32;1020]
+    let scale=if pcm16.is_empty() {1.0/32768.0} else {1.0/1073741824.0}
+    let i=0u64
+    if pcm24.is_empty() {
+        while i+4<=samples {
+            for j in 0..4*channels {values[j]=if pcm16.is_empty() {pcmf[i*channels+j]} else {pcm16[i*channels+j].to_f32()}}
+            project_mix_float4(projection,dimension,values[..4*channels],mut out[i*channels..(i+4)*channels],1.0,scale)
+            i+=4
+        }
+    }
+    else {
+        while i+4<=samples {
+            if projection24.is_empty() {
+                project_mix_encode24x4(projection,dimension,pcm24[i*channels..(i+4)*channels],mut out[i*channels..(i+4)*channels])
+            } else {
+                project_mix_encode24x4_cached(projection24,dimension,pcm24[i*channels..(i+4)*channels],mut out[i*channels..(i+4)*channels])
+            }
+            i+=4
+        }
+    }
+    while i<samples {
+        if !pcm24.is_empty() {
+            project_mix_encode24(projection,dimension,pcm24[i*channels..(i+1)*channels],mut out[i*channels..(i+1)*channels])
+        } else {
+            for col in 0..channels {values[col]=if pcm16.is_empty() {pcmf[i*channels+col]} else {pcm16[i*channels+col].to_f32()}}
+            project_mix_float(projection,dimension,values[..channels],mut out[i*channels..(i+1)*channels],1.0,scale)
+        }
+        i+=1
+    }
+}
+
+priv fn multi_encode(mut e:OpusMultiEncoder,pcm16:[i16],pcmf:[f32],pcm24:[i32],length:u64,projection:[i16],dimension:u64,projection24:[f64]) -> Option<Vec<u8>> {
+    multi_encode_mixed(mut e,pcm16,pcmf,pcm24,length,projection,dimension,projection24,false)
+}
+
+priv fn multi_encode_parallel(mut e:OpusMultiEncoder,pcm16:[i16],pcmf:[f32],pcm24:[i32],length:u64,projection:[i16],dimension:u64,projection24:[f64]) -> Option<Vec<u8>> needs {std.tasks.Tasks} {
+    let channels=e.channels
+    let width=std.tasks.Tasks.width()
+    if dimension==0||channels<64||width<=1 {
+        return multi_encode(mut e,pcm16,pcmf,pcm24,length,projection,dimension,projection24)
+    }
+    if length==0||length%channels!=0 {return .None}
+    let coded=e.encoders[0].channels
+    let samples=enc_frame_size(e.encoders[0],length/channels*coded,OPUS_MAX_PACKET)?
+    if samples<64 {return multi_encode(mut e,pcm16,pcmf,pcm24,length,projection,dimension,projection24)}
+    if !pcmf.is_empty() {for i in 0..samples*channels {if !pcmf[i].is_finite() {return .None}}}
+    if e.mixed.len()<samples*channels {e.mixed=Vec.filled(samples*channels,0f32)}
+    let chunk=((samples+width-1)/width+3)/4*4*channels
+    std.tasks.par_for_chunks_mut(mut e.mixed[..samples*channels],chunk,|i,mut out| {
+        let at=i*chunk
+        let end=at+out.len()
+        project_mix_input(projection,dimension,channels,
+            if pcm16.is_empty() {pcm16[..0]} else {pcm16[at..end]},
+            if pcmf.is_empty() {pcmf[..0]} else {pcmf[at..end]},
+            if pcm24.is_empty() {pcm24[..0]} else {pcm24[at..end]},projection24,mut out)
+    })
+    multi_encode_mixed(mut e,pcm16,pcmf,pcm24,length,projection,dimension,projection24,true)
+}
+
+@overflow(wrap)
+priv fn multi_encode_mixed(mut e: OpusMultiEncoder, pcm16: [i16], pcmf: [f32], pcm24: [i32], length: u64, projection: [i16], dimension: u64,projection24:[f64],ready:bool) -> Option<Vec<u8>> {
     if length == 0 || length % e.channels != 0 { return .None }
     let coded = e.encoders[0].channels
     let samples = enc_frame_size(e.encoders[0], length / e.channels * coded, OPUS_MAX_PACKET)?
@@ -430,37 +492,9 @@ priv fn multi_encode(mut e: OpusMultiEncoder, pcm16: [i16], pcmf: [f32], pcm24: 
         budget = std.num.min(budget, std.num.max(minimum, bytes.to_u64()))
     }
     let mixed=dimension!=0&&e.channels>=8
-    if mixed {
+    if mixed&&!ready {
         if e.mixed.len()<samples*e.channels {e.mixed=Vec.filled(samples*e.channels,0f32)}
-        let values=[0f32;1020]
-        let scale=if pcm16.is_empty() {1.0/32768.0} else {1.0/1073741824.0}
-        let i=0u64
-        if pcm24.is_empty() {
-            while i+4<=samples {
-                for j in 0..4*e.channels {values[j]=if pcm16.is_empty() {pcmf[i*e.channels+j]} else {pcm16[i*e.channels+j].to_f32()}}
-                project_mix_float4(projection,dimension,values[..4*e.channels],mut e.mixed[i*e.channels..(i+4)*e.channels],1.0,scale)
-                i+=4
-            }
-        }
-        else {
-            while i+4<=samples {
-                if projection24.is_empty() {
-                    project_mix_encode24x4(projection,dimension,pcm24[i*e.channels..(i+4)*e.channels],mut e.mixed[i*e.channels..(i+4)*e.channels])
-                } else {
-                    project_mix_encode24x4_cached(projection24,dimension,pcm24[i*e.channels..(i+4)*e.channels],mut e.mixed[i*e.channels..(i+4)*e.channels])
-                }
-                i+=4
-            }
-        }
-        while i<samples {
-            if !pcm24.is_empty() {
-                project_mix_encode24(projection,dimension,pcm24[i*e.channels..(i+1)*e.channels],mut e.mixed[i*e.channels..(i+1)*e.channels])
-            } else {
-                for col in 0..e.channels {values[col]=if pcm16.is_empty() {pcmf[i*e.channels+col]} else {pcm16[i*e.channels+col].to_f32()}}
-                project_mix_float(projection,dimension,values[..e.channels],mut e.mixed[i*e.channels..(i+1)*e.channels],1.0,scale)
-            }
-            i+=1
-        }
+        project_mix_input(projection,dimension,e.channels,pcm16,pcmf,pcm24,projection24,mut e.mixed[..samples*e.channels])
     }
     let out=Vec.with_capacity<u8>(if cbr&&e.bitrate!=-1 {budget} else {0})
     let packet=[0u8;22956]

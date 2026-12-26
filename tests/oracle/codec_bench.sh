@@ -41,7 +41,7 @@ cp -R "$root/src" "$tmp/blood/"
 cp "$test_dir/${bench}_bench.blood.in" "$tmp/blood/main.blood"
 if [ "${BLOOD_PARALLEL:-0}" = 1 ]; then
     test "$bench" = projection
-    sed -i 's/pub fn main()/priv fn run()/;s/std.sys.Env}/std.sys.Env,std.tasks.Tasks}/;s/dec.decode_float(/dec.decode_float_parallel(/;s/dec.decode24(/dec.decode24_parallel(/;s/dec.decode(/dec.decode_parallel(/' "$tmp/blood/main.blood"
+    sed -i 's/pub fn main()/priv fn run()/;s/std.sys.Env}/std.sys.Env,std.tasks.Tasks}/;s/dec.decode_float(/dec.decode_float_parallel(/;s/dec.decode24(/dec.decode24_parallel(/;s/dec.decode(/dec.decode_parallel(/;s/enc.encode_float(/enc.encode_float_parallel(/;s/enc.encode24(/enc.encode24_parallel(/;s/enc.encode(/enc.encode_parallel(/' "$tmp/blood/main.blood"
     printf '\npub fn main()->u8 needs {std.sys.Stdio,std.sys.Env} fails {std.sys.IoError} {provide {std.tasks.PoolTasks} {run()?}}\n' >> "$tmp/blood/main.blood"
 fi
 (cd "$tmp/blood"; blood build opus.main --release -o "$tmp/port")

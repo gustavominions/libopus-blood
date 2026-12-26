@@ -375,3 +375,49 @@ test "fixed parallel projection decode preserves packet and loss state" {
         assert a.decode24([],mut r)==.None&&b.decode24_parallel([],mut s)==.None
     }
 }
+
+test "parallel projection input preserves frame and analysis state" {
+    let ch=64u64
+    let a=match OpusProjectionEncoder.new_extended(48000,ch,.Audio) {.Some(v)=>v,_=>{assert false;return}}
+    let b=match OpusProjectionEncoder.new_extended(48000,ch,.Audio) {.Some(v)=>v,_=>{assert false;return}}
+    let fa=match OpusFixedProjectionEncoder.new_extended_res24(48000,ch,.Audio) {.Some(v)=>v,_=>{assert false;return}}
+    let fb=match OpusFixedProjectionEncoder.new_extended_res24(48000,ch,.Audio) {.Some(v)=>v,_=>{assert false;return}}
+    let cfg=OpusConfig {complexity:9,bitrate:(ch*28000).to_i32(),vbr:true}
+    assert a.configure_checked(cfg)&&b.configure_checked(cfg)&&fa.configure_checked(cfg)&&fb.configure_checked(cfg)
+    fa.set_analysis_enabled(true)
+    fb.set_analysis_enabled(true)
+    let pcm=Vec.filled(ch*960,0i16)
+    let pcm24=Vec.filled(ch*960,0i32)
+    let fp=Vec.filled(ch*960,0f32)
+    let seed:u32=0x65e21732
+    provide {std.tasks.PoolTasks} {
+        for n in [120u64,480,960] {
+            assert a.set_frame_duration(n/120)&&b.set_frame_duration(n/120)
+            assert fa.set_frame_duration(n/120)&&fb.set_frame_duration(n/120)
+            let length=if n==960 {n} else {n*2}
+            for i in 0..ch*length {
+                seed=celt_rand(seed)
+                pcm[i]=seed.to_i16()>>4
+                pcm24[i]=pcm[i].to_i32()<<8
+                fp[i]=pcm[i].to_f32()/32768.0
+            }
+            for kind in [0u64,1,2] {
+                let x=match if kind==0 {a.encode(pcm[..ch*length])} else if kind==1 {a.encode24(pcm24[..ch*length])} else {a.encode_float(fp[..ch*length])} {.Some(v)=>v,_=>{assert false;return}}
+                let y=match if kind==0 {b.encode_parallel(pcm[..ch*length])} else if kind==1 {b.encode24_parallel(pcm24[..ch*length])} else {b.encode_float_parallel(fp[..ch*length])} {.Some(v)=>v,_=>{assert false;return}}
+                assert x.len()==y.len()&&a.final_range()==b.final_range()
+                for i in 0..x.len() {assert x[i]==y[i]}
+                let x=match if kind==0 {fa.encode(pcm[..ch*length])} else if kind==1 {fa.encode24(pcm24[..ch*length])} else {fa.encode_float(fp[..ch*length])} {.Some(v)=>v,_=>{assert false;return}}
+                let y=match if kind==0 {fb.encode_parallel(pcm[..ch*length])} else if kind==1 {fb.encode24_parallel(pcm24[..ch*length])} else {fb.encode_float_parallel(fp[..ch*length])} {.Some(v)=>v,_=>{assert false;return}}
+                assert x.len()==y.len()&&fa.final_range()==fb.final_range()
+                for i in 0..x.len() {assert x[i]==y[i]}
+            }
+        }
+        assert a.encode([]) is .None
+        assert b.encode_parallel([]) is .None
+        fp[0]=std.f32.from_bits(0x7fc00000)
+        assert a.encode_float(fp) is .None
+        assert b.encode_float_parallel(fp) is .None
+        assert fa.encode_float(fp) is .None
+        assert fb.encode_float_parallel(fp) is .None
+    }
+}

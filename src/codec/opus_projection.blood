@@ -1101,6 +1101,23 @@ pub fn OpusProjectionEncoder.encode24(mut e: OpusProjectionEncoder, pcm: [i32]) 
     multi_encode(mut e.multistream, [], [], pcm, pcm.len(), e.matrix, e.dimension,e.matrix24)
 }
 
+/// opt-in parallel matrix input; packet encoding remains ordered.
+pub fn OpusProjectionEncoder.encode_parallel(mut e:OpusProjectionEncoder,pcm:[i16]) -> Option<Vec<u8>> needs {std.tasks.Tasks} {
+    multi_encode_parallel(mut e.multistream,pcm,[],[],pcm.len(),e.matrix,e.dimension,[])
+}
+
+pub fn OpusProjectionEncoder.encode_float_parallel(mut e:OpusProjectionEncoder,pcm:[f32]) -> Option<Vec<u8>> needs {std.tasks.Tasks} {
+    multi_encode_parallel(mut e.multistream,[],pcm,[],pcm.len(),e.matrix,e.dimension,[])
+}
+
+pub fn OpusProjectionEncoder.encode24_parallel(mut e:OpusProjectionEncoder,pcm:[i32]) -> Option<Vec<u8>> needs {std.tasks.Tasks} {
+    if e.channels>=64&&pcm.len()>=e.channels&&pcm.len()%e.channels==0&&e.matrix24.is_empty() {
+        e.matrix24=Vec.with_capacity<f64>(e.matrix.len())
+        for v in e.matrix {e.matrix24.push(v.to_f64())}
+    }
+    multi_encode_parallel(mut e.multistream,[],[],pcm,pcm.len(),e.matrix,e.dimension,e.matrix24)
+}
+
 @overflow(wrap)
 priv fn project_input(matrix: [i16], dim: u64, row: u64, channels: u64, i: u64, pcm16: [i16], pcmf: [f32], pcm24: [i32]) -> f32 {
     if pcm24.len() != 0 {

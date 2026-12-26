@@ -205,6 +205,19 @@ pub fn OpusFixedProjectionEncoder.encode_float(mut e:OpusFixedProjectionEncoder,
     fixed_multi_encode_input(mut e.multistream,[],[],pcm,e.matrix,e.dimension)
 }
 
+/// opt-in parallel matrix input; packet encoding remains ordered.
+pub fn OpusFixedProjectionEncoder.encode_parallel(mut e:OpusFixedProjectionEncoder,pcm:[i16]) -> Option<Vec<u8>> needs {std.tasks.Tasks} {
+    fixed_multi_encode_parallel(mut e.multistream,pcm,[],[],e.matrix,e.dimension)
+}
+
+pub fn OpusFixedProjectionEncoder.encode24_parallel(mut e:OpusFixedProjectionEncoder,pcm:[i32]) -> Option<Vec<u8>> needs {std.tasks.Tasks} {
+    fixed_multi_encode_parallel(mut e.multistream,[],pcm,[],e.matrix,e.dimension)
+}
+
+pub fn OpusFixedProjectionEncoder.encode_float_parallel(mut e:OpusFixedProjectionEncoder,pcm:[f32]) -> Option<Vec<u8>> needs {std.tasks.Tasks} {
+    fixed_multi_encode_parallel(mut e.multistream,[],[],pcm,e.matrix,e.dimension)
+}
+
 pub fn OpusFixedProjectionEncoder.with_stream<R>(mut e:OpusFixedProjectionEncoder,stream:u64,f:(mut OpusFixedEncoder)->R) -> Option<R> {
     e.multistream.with_stream(stream,f)
 }
