@@ -1037,6 +1037,11 @@ priv fn multi_channel(stream:u64,coupled:u64)->u64 {
     if stream<coupled {2*stream} else {stream+coupled}
 }
 
+@inline(always)
+priv fn multi_stream_at_channel(at:u64,coupled:u64)->u64 {
+    if at<2*coupled {at/2} else {at-coupled}
+}
+
 @overflow(wrap)
 priv fn opus_multi_run_parallel(mut d:OpusMultiDecoder,packet:[u8],capacity:u64,clip:bool)->Option<u64> needs {std.tasks.Tasks} {
     opus_multi_run_parallel_mode(mut d,packet,capacity,0,clip)
@@ -1045,7 +1050,7 @@ priv fn opus_multi_run_parallel(mut d:OpusMultiDecoder,packet:[u8],capacity:u64,
 @overflow(wrap)
 priv fn opus_multi_run_parallel_mode(mut d:OpusMultiDecoder,packet:[u8],capacity:u64,fec:u64,clip:bool)->Option<u64> needs {std.tasks.Tasks} {
     let width=std.tasks.Tasks.width()
-    let minimum=if fec>=480*d.scale/d.downsample {16u64} else {32u64}
+    let minimum=if fec>=480*d.scale/d.downsample||fec==0&&!packet.is_empty()&&opus.packet.frame_samples(packet[0])>=480 {16u64} else {32u64}
     if d.streams<minimum||width<=1 {return opus_multi_run(mut d,packet,capacity,fec,clip)}
     if fec!=0&&(fec>OPUS_MAX_SAMPLES*d.scale/d.downsample||fec%(120*d.scale/d.downsample)!=0) {return .None}
     let at=0u64
@@ -1070,15 +1075,20 @@ priv fn opus_multi_run_parallel_mode(mut d:OpusMultiDecoder,packet:[u8],capacity
         if fec!=0 {samples=fec}
     }
     multi_pcm_prepare(mut d,samples)
-    let chunk=(d.streams+width-1)/width
-    let count=(d.streams+chunk-1)/chunk
+    let mixed=d.coupled>0&&d.coupled<d.streams
+    let work=if mixed {d.streams+d.coupled} else {d.streams}
+    let chunk=std.num.max((work+width-1)/width,if mixed {2u64} else {1u64})
+    let count=(work+chunk-1)/chunk
     let groups=std.mem.take(mut d.parallel)
     if groups.cap()<count {groups=Vec.with_capacity<ParallelDecodeGroup>(count)}
     while groups.len()<count {groups.push(ParallelDecodeGroup {start:0,end:0})}
     for g in 0..count {
-        if groups[g].start!=g*chunk {groups[g].valid.fill(false)}
-        groups[g].start=g*chunk
-        groups[g].end=std.num.min((g+1)*chunk,d.streams)
+        let start=if mixed {multi_stream_at_channel(g*chunk,d.coupled)} else {g*chunk}
+        let last=std.num.min((g+1)*chunk,work)
+        let end=if mixed {multi_stream_at_channel(last,d.coupled)} else {last}
+        if groups[g].start!=start {groups[g].valid.fill(false)}
+        groups[g].start=start
+        groups[g].end=end
     }
     let decoders:[OpusDecoder]=d.decoders[..]
     let parsed:[OpusPacket]=d.packets[..]

@@ -611,6 +611,7 @@ test "parallel medium projection decode preserves packet and loss state" {
     let pcm=Vec.filled(rows*960,0i16)
     let seed:u32=0x79a31f27
     for i in 0..pcm.len() {seed=celt_rand(seed);pcm[i]=seed.to_i16()>>4}
+    let short=match e.encode(pcm[..rows*120]) {.Some(v)=>v,_=>{assert false;return}}
     let packet=match e.encode(pcm) {.Some(v)=>v,_=>{assert false;return}}
     let x=Vec.filled(pcm.len(),0i16)
     let y=Vec.filled(pcm.len(),0i16)
@@ -619,10 +620,16 @@ test "parallel medium projection decode preserves packet and loss state" {
     let f=Vec.filled(pcm.len(),0f32)
     let g=Vec.filled(pcm.len(),0f32)
     provide {std.tasks.PoolTasks} {
+        assert a.decode(short,mut x)==.Some(120)
+        assert b.decode_parallel(short,mut y)==.Some(120)
+        assert a.final_range()==b.final_range()
+        for i in 0..rows*120 {assert x[i]==y[i]}
+        assert b.decoder.parallel.is_empty()
         for loss in [false,true] {
             let n=if loss {a.decode_fec([],960,mut x)} else {a.decode(packet,mut x)}
             let m=if loss {b.decode_fec_parallel([],960,mut y)} else {b.decode_parallel(packet,mut y)}
             assert n==.Some(960)&&n==m&&a.final_range()==b.final_range()
+            if std.tasks.Tasks.width()>1 {assert !b.decoder.parallel.is_empty()}
             for i in 0..x.len() {assert x[i]==y[i]}
             let n24=if loss {a.decode_fec24([],960,mut r)} else {a.decode24(packet,mut r)}
             let m24=if loss {b.decode_fec24_parallel([],960,mut s)} else {b.decode24_parallel(packet,mut s)}
@@ -646,6 +653,7 @@ test "fixed parallel medium projection decode preserves packet and loss state" {
     let pcm=Vec.filled(rows*960,0i16)
     let seed:u32=0x79a31f27
     for i in 0..pcm.len() {seed=celt_rand(seed);pcm[i]=seed.to_i16()>>4}
+    let short=match e.encode(pcm[..rows*120]) {.Some(v)=>v,_=>{assert false;return}}
     let packet=match e.encode(pcm) {.Some(v)=>v,_=>{assert false;return}}
     let x=Vec.filled(pcm.len(),0i16)
     let y=Vec.filled(pcm.len(),0i16)
@@ -654,10 +662,16 @@ test "fixed parallel medium projection decode preserves packet and loss state" {
     let f=Vec.filled(pcm.len(),0f32)
     let g=Vec.filled(pcm.len(),0f32)
     provide {std.tasks.PoolTasks} {
+        assert a.decode(short,mut x)==.Some(120)
+        assert b.decode_parallel(short,mut y)==.Some(120)
+        assert a.final_range()==b.final_range()
+        for i in 0..rows*120 {assert x[i]==y[i]}
+        assert b.decoder.parallel.is_empty()
         for loss in [false,true] {
             let n=if loss {a.decode_fec([],960,mut x)} else {a.decode(packet,mut x)}
             let m=if loss {b.decode_fec_parallel([],960,mut y)} else {b.decode_parallel(packet,mut y)}
             assert n==.Some(960)&&n==m&&a.final_range()==b.final_range()
+            if std.tasks.Tasks.width()>1 {assert !b.decoder.parallel.is_empty()}
             for i in 0..x.len() {assert x[i]==y[i]}
             let n24=if loss {a.decode_fec24([],960,mut r)} else {a.decode24(packet,mut r)}
             let m24=if loss {b.decode_fec24_parallel([],960,mut s)} else {b.decode24_parallel(packet,mut s)}

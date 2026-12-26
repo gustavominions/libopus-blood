@@ -313,50 +313,54 @@ test "parallel stream commit stops at first decoder error" {
 
 test "parallel multistream decoding preserves output and recovery state" {
     let ch=64u64
-    let e=match OpusMultiEncoder.new_surround(48000,ch,255,.LowDelay) {.Some(v)=>v,_=>{assert false;return}}
-    let a=match OpusMultiDecoder.new_surround(48000,ch,255) {.Some(v)=>v,_=>{assert false;return}}
-    let b=match OpusMultiDecoder.new_surround(48000,ch,255) {.Some(v)=>v,_=>{assert false;return}}
-    let input=Vec.filled(ch*960,0i16)
-    let pcm=Vec.filled(ch*960,0i16)
-    let other=Vec.filled(ch*960,0i16)
-    let r=Vec.filled(ch*960,0i32)
-    let s=Vec.filled(ch*960,0i32)
-    let f=Vec.filled(ch*960,0f32)
-    let g=Vec.filled(ch*960,0f32)
-    let seed:u32=0x25baf892
-    assert b.parallel.is_empty()
-    provide {std.tasks.PoolTasks} {
-        for n in [120u64,960,240,480] {
-            for i in 0..ch*n {seed=celt_rand(seed);input[i]=seed.to_i16()>>4}
-            let packet=match e.encode(input[..ch*n]) {.Some(v)=>v,_=>{assert false;return}}
-            for trial in 0..3u64 {
-                let corrupt=packet.clone()
-                if trial==1 {
-                    let at=0u64
-                    for stream in 0..10u64 {
-                        let p=match opus_parse_framed_packet(corrupt[at..],true) {.Some(v)=>v,_=>{assert false;return}}
-                        if stream==9 {
-                            for j in at+p.offset..at+p.offset+p.size[0].to_u64() {seed=celt_rand(seed);corrupt[j]=seed.to_u8()}
+    let mapping=Vec.filled(ch,0u8)
+    for i in 0..ch {mapping[i]=i.to_u8()}
+    for coupled in [0u64,16] {
+        let e=match OpusMultiEncoder.new(48000,ch,ch-coupled,coupled,mapping,.LowDelay) {.Some(v)=>v,_=>{assert false;return}}
+        let a=match OpusMultiDecoder.new_rate(48000,ch,ch-coupled,coupled,mapping) {.Some(v)=>v,_=>{assert false;return}}
+        let b=match OpusMultiDecoder.new_rate(48000,ch,ch-coupled,coupled,mapping) {.Some(v)=>v,_=>{assert false;return}}
+        let input=Vec.filled(ch*960,0i16)
+        let pcm=Vec.filled(ch*960,0i16)
+        let other=Vec.filled(ch*960,0i16)
+        let r=Vec.filled(ch*960,0i32)
+        let s=Vec.filled(ch*960,0i32)
+        let f=Vec.filled(ch*960,0f32)
+        let g=Vec.filled(ch*960,0f32)
+        let seed:u32=0x25baf892
+        assert b.parallel.is_empty()
+        provide {std.tasks.PoolTasks} {
+            for n in [120u64,960,240,480] {
+                for i in 0..ch*n {seed=celt_rand(seed);input[i]=seed.to_i16()>>4}
+                let packet=match e.encode(input[..ch*n]) {.Some(v)=>v,_=>{assert false;return}}
+                for trial in 0..3u64 {
+                    let corrupt=packet.clone()
+                    if trial==1 {
+                        let at=0u64
+                        for stream in 0..10u64 {
+                            let p=match opus_parse_framed_packet(corrupt[at..],true) {.Some(v)=>v,_=>{assert false;return}}
+                            if stream==9 {
+                                for j in at+p.offset..at+p.offset+p.size[0].to_u64() {seed=celt_rand(seed);corrupt[j]=seed.to_u8()}
+                            }
+                            at+=p.consumed
                         }
-                        at+=p.consumed
                     }
-                }
-                let data=if trial==2 {corrupt[..corrupt.len()-1]} else {corrupt[..]}
-                let x=a.decode(data,mut pcm)
-                let y=b.decode_parallel(data,mut other)
-                assert x==y&&a.final_range()==b.final_range()
-                if x is .Some(v) {for i in 0..v*ch {assert pcm[i]==other[i]}}
-                let x=a.decode24(packet,mut r)
-                let y=b.decode24_parallel(packet,mut s)
-                assert x==.Some(n)&&x==y&&a.final_range()==b.final_range()
-                for i in 0..n*ch {assert r[i]==s[i]}
-                let x=a.decode_float(packet,mut f)
-                let y=b.decode_float_parallel(packet,mut g)
-                assert x==.Some(n)&&x==y&&a.final_range()==b.final_range()
-                for i in 0..n*ch {assert f[i].to_bits()==g[i].to_bits()}
-                if std.tasks.Tasks.width()>1 {
-                    assert !b.parallel.is_empty()
-                    for group in b.parallel {assert group.decoders.len()>=group.done&&group.done==group.end-group.start&&group.pcm.len()>0}
+                    let data=if trial==2 {corrupt[..corrupt.len()-1]} else {corrupt[..]}
+                    let x=a.decode(data,mut pcm)
+                    let y=b.decode_parallel(data,mut other)
+                    assert x==y&&a.final_range()==b.final_range()
+                    if x is .Some(v) {for i in 0..v*ch {assert pcm[i]==other[i]}}
+                    let x=a.decode24(packet,mut r)
+                    let y=b.decode24_parallel(packet,mut s)
+                    assert x==.Some(n)&&x==y&&a.final_range()==b.final_range()
+                    for i in 0..n*ch {assert r[i]==s[i]}
+                    let x=a.decode_float(packet,mut f)
+                    let y=b.decode_float_parallel(packet,mut g)
+                    assert x==.Some(n)&&x==y&&a.final_range()==b.final_range()
+                    for i in 0..n*ch {assert f[i].to_bits()==g[i].to_bits()}
+                    if std.tasks.Tasks.width()>1 {
+                        assert !b.parallel.is_empty()
+                        for group in b.parallel {assert group.decoders.len()>=group.done&&group.done==group.end-group.start&&group.pcm.len()>0}
+                    }
                 }
             }
         }
@@ -391,53 +395,57 @@ test "fixed parallel stream commit stops at first decoder error" {
 
 test "fixed parallel multistream decoding preserves output and recovery state" {
     let ch=64u64
-    let e=match OpusFixedMultiEncoder.new_surround(48000,ch,255,.LowDelay) {.Some(v)=>v,_=>{assert false;return}}
-    let a=match OpusFixedMultiDecoder.new_surround(48000,ch,255) {.Some(v)=>v,_=>{assert false;return}}
-    let b=match OpusFixedMultiDecoder.new_surround(48000,ch,255) {.Some(v)=>v,_=>{assert false;return}}
-    let input=Vec.filled(ch*960,0i16)
-    let pcm=Vec.filled(ch*960,0i16)
-    let other=Vec.filled(ch*960,0i16)
-    let r=Vec.filled(ch*960,0i32)
-    let s=Vec.filled(ch*960,0i32)
-    let f=Vec.filled(ch*960,0f32)
-    let g=Vec.filled(ch*960,0f32)
-    for stream in 0..b.streams {
-        if stream%3==0 {a.decoders[stream].state.res24=true;b.decoders[stream].state.res24=true}
-    }
-    let seed:u32=0x25baf892
-    assert b.parallel.is_empty()
-    provide {std.tasks.PoolTasks} {
-        for n in [120u64,960,240,480] {
-            for i in 0..ch*n {seed=celt_rand(seed);input[i]=seed.to_i16()>>4}
-            let packet=match e.encode(input[..ch*n]) {.Some(v)=>v,_=>{assert false;return}}
-            for trial in 0..3u64 {
-                let corrupt=packet.clone()
-                if trial==1 {
-                    let at=0u64
-                    for stream in 0..10u64 {
-                        let p=match opus_parse_framed_packet(corrupt[at..],true) {.Some(v)=>v,_=>{assert false;return}}
-                        if stream==9 {
-                            for j in at+p.offset..at+p.offset+p.size[0].to_u64() {seed=celt_rand(seed);corrupt[j]=seed.to_u8()}
+    let mapping=Vec.filled(ch,0u8)
+    for i in 0..ch {mapping[i]=i.to_u8()}
+    for coupled in [0u64,16] {
+        let e=match OpusFixedMultiEncoder.new(48000,ch,ch-coupled,coupled,mapping,.LowDelay) {.Some(v)=>v,_=>{assert false;return}}
+        let a=match OpusFixedMultiDecoder.new_rate(48000,ch,ch-coupled,coupled,mapping) {.Some(v)=>v,_=>{assert false;return}}
+        let b=match OpusFixedMultiDecoder.new_rate(48000,ch,ch-coupled,coupled,mapping) {.Some(v)=>v,_=>{assert false;return}}
+        let input=Vec.filled(ch*960,0i16)
+        let pcm=Vec.filled(ch*960,0i16)
+        let other=Vec.filled(ch*960,0i16)
+        let r=Vec.filled(ch*960,0i32)
+        let s=Vec.filled(ch*960,0i32)
+        let f=Vec.filled(ch*960,0f32)
+        let g=Vec.filled(ch*960,0f32)
+        for stream in 0..b.streams {
+            if stream%3==0 {a.decoders[stream].state.res24=true;b.decoders[stream].state.res24=true}
+        }
+        let seed:u32=0x25baf892
+        assert b.parallel.is_empty()
+        provide {std.tasks.PoolTasks} {
+            for n in [120u64,960,240,480] {
+                for i in 0..ch*n {seed=celt_rand(seed);input[i]=seed.to_i16()>>4}
+                let packet=match e.encode(input[..ch*n]) {.Some(v)=>v,_=>{assert false;return}}
+                for trial in 0..3u64 {
+                    let corrupt=packet.clone()
+                    if trial==1 {
+                        let at=0u64
+                        for stream in 0..10u64 {
+                            let p=match opus_parse_framed_packet(corrupt[at..],true) {.Some(v)=>v,_=>{assert false;return}}
+                            if stream==9 {
+                                for j in at+p.offset..at+p.offset+p.size[0].to_u64() {seed=celt_rand(seed);corrupt[j]=seed.to_u8()}
+                            }
+                            at+=p.consumed
                         }
-                        at+=p.consumed
                     }
-                }
-                let data=if trial==2 {corrupt[..corrupt.len()-1]} else {corrupt[..]}
-                let x=a.decode(data,mut pcm)
-                let y=b.decode_parallel(data,mut other)
-                assert x==y&&a.final_range()==b.final_range()
-                if x is .Some(v) {for i in 0..v*ch {assert pcm[i]==other[i]}}
-                let x=a.decode24(packet,mut r)
-                let y=b.decode24_parallel(packet,mut s)
-                assert x==.Some(n)&&x==y&&a.final_range()==b.final_range()
-                for i in 0..n*ch {assert r[i]==s[i]}
-                let x=a.decode_float(packet,mut f)
-                let y=b.decode_float_parallel(packet,mut g)
-                assert x==.Some(n)&&x==y&&a.final_range()==b.final_range()
-                for i in 0..n*ch {assert f[i].to_bits()==g[i].to_bits()}
-                if std.tasks.Tasks.width()>1 {
-                    assert !b.parallel.is_empty()
-                    for group in b.parallel {assert group.decoders.len()>=group.done&&group.done==group.end-group.start&&group.pcm.len()>0}
+                    let data=if trial==2 {corrupt[..corrupt.len()-1]} else {corrupt[..]}
+                    let x=a.decode(data,mut pcm)
+                    let y=b.decode_parallel(data,mut other)
+                    assert x==y&&a.final_range()==b.final_range()
+                    if x is .Some(v) {for i in 0..v*ch {assert pcm[i]==other[i]}}
+                    let x=a.decode24(packet,mut r)
+                    let y=b.decode24_parallel(packet,mut s)
+                    assert x==.Some(n)&&x==y&&a.final_range()==b.final_range()
+                    for i in 0..n*ch {assert r[i]==s[i]}
+                    let x=a.decode_float(packet,mut f)
+                    let y=b.decode_float_parallel(packet,mut g)
+                    assert x==.Some(n)&&x==y&&a.final_range()==b.final_range()
+                    for i in 0..n*ch {assert f[i].to_bits()==g[i].to_bits()}
+                    if std.tasks.Tasks.width()>1 {
+                        assert !b.parallel.is_empty()
+                        for group in b.parallel {assert group.decoders.len()>=group.done&&group.done==group.end-group.start&&group.pcm.len()>0}
+                    }
                 }
             }
         }
@@ -843,4 +851,26 @@ test "fixed parallel fec and concealment matches ordered decoding" {
         if std.tasks.Tasks.width()>1 {assert !b.parallel.is_empty()}
     }
     assert lbrr
+}
+
+test "mixed stream partitions cover all channels" {
+    for streams in [16u64,32,48,96,127,255] {
+        for coupled in [1u64,streams/2,streams-1] {
+            for width in [2u64,3,4,8,16,32,64,128] {
+                let work=streams+coupled
+                let chunk=std.num.max((work+width-1)/width,2u64)
+                let count=(work+chunk-1)/chunk
+                let previous=0u64
+                for g in 0..count {
+                    let start=multi_stream_at_channel(g*chunk,coupled)
+                    let end=multi_stream_at_channel(std.num.min((g+1)*chunk,work),coupled)
+                    assert start==previous&&end>start&&end<=streams
+                    let channels=multi_channel(end,coupled)-multi_channel(start,coupled)
+                    assert channels<=chunk+1
+                    previous=end
+                }
+                assert previous==streams
+            }
+        }
+    }
 }

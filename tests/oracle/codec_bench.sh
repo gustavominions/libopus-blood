@@ -19,7 +19,7 @@ case "$bench" in
     projection) defs=OPUS_AMBISONICS_MAX_ORDER=12 ;;
     *) echo "bench must be codec, projection or multistream" >&2; exit 1 ;;
 esac
-if [ "${RECOVERY:-0}" = 1 ]; then test "$bench" = projection; fi
+if [ "${RECOVERY:-0}" = 1 ]; then test "$bench" = projection || test "$bench" = multistream; fi
 fixture="$bench"
 if [ "${QEXT96:-0}" = 1 ]; then
     test "$bench" = codec
@@ -59,15 +59,20 @@ if [ "${VBR:-0}" = 1 ]; then
     sed 's/OPUS_SET_VBR(0)/OPUS_SET_VBR(1)/' "$source" >"$tmp/vbr_bench.c"
     source="$tmp/vbr_bench.c"
 fi
+if [ "${MIXED:-0}" = 1 ]; then
+    test "$bench" = multistream
+    flags="$flags -DORACLE_MIXED"
+fi
 cc $flags -I"$tmp/opus/include" "$source" "$tmp/opus/libopus.a" -lm -o "$tmp/native"
 cp "$root/package.blood" "$tmp/blood/"
 cp -R "$root/src" "$tmp/blood/"
 cp "$test_dir/${fixture}_bench.blood.in" "$tmp/blood/main.blood"
+if [ "${MIXED:-0}" = 1 ]; then sed -i 's/let coupled=0u64/let coupled=channels\/4/' "$tmp/blood/main.blood"; fi
 if [ "${VBR:-0}" = 1 ]; then sed -i 's/vbr:false/vbr:true/' "$tmp/blood/main.blood"; fi
 if [ "${FIXED:-0}" = 1 ]; then
     case "$bench" in
         codec) sed -i 's/OpusEncoder.new(/OpusFixedEncoder.new_res24(/;s/OpusDecoder.new_rate(/OpusFixedDecoder.new_res24(/;s/OpusEncScratch/OpusFixedEncScratch/;s/OpusScratch/OpusFixedScratch/' "$tmp/blood/main.blood" ;;
-        multistream) sed -i 's/OpusMultiEncoder.new_surround/OpusFixedMultiEncoder.new_surround_res24/;s/OpusMultiDecoder.new_surround/OpusFixedMultiDecoder.new_surround_res24/' "$tmp/blood/main.blood" ;;
+        multistream) sed -i 's/OpusMultiEncoder.new(/OpusFixedMultiEncoder.new_res24(/;s/OpusMultiDecoder.new_rate(/OpusFixedMultiDecoder.new_res24(/' "$tmp/blood/main.blood" ;;
         projection) sed -i 's/OpusProjectionEncoder.new_extended/OpusFixedProjectionEncoder.new_extended_res24/;s/OpusProjectionDecoder.new_extended/OpusFixedProjectionDecoder.new_extended_res24/' "$tmp/blood/main.blood" ;;
     esac
 fi
@@ -115,7 +120,7 @@ repeats = int(os.environ.get("REPEATS", "5"))
 if repeats < 3:
     raise SystemExit("use at least three repeats")
 
-print(f"native build: {native_mode}, fixed: {os.environ.get('FIXED', '0')}, blood parallel: {os.environ.get('BLOOD_PARALLEL', '0')}, vbr: {os.environ.get('VBR', '0')}, qext96: {os.environ.get('QEXT96', '0')}, blood pgo: {os.environ.get('BLOOD_PGO', '0')}, blood cpu: {os.environ.get('BLOOD_CPU', 'default')}, recovery: {os.environ.get('RECOVERY', '0')}", flush=True)
+print(f"native build: {native_mode}, fixed: {os.environ.get('FIXED', '0')}, blood parallel: {os.environ.get('BLOOD_PARALLEL', '0')}, vbr: {os.environ.get('VBR', '0')}, qext96: {os.environ.get('QEXT96', '0')}, blood pgo: {os.environ.get('BLOOD_PGO', '0')}, blood cpu: {os.environ.get('BLOOD_CPU', 'default')}, recovery: {os.environ.get('RECOVERY', '0')}, mixed: {os.environ.get('MIXED', '0')}", flush=True)
 print("mode action format frames native_ms blood_ms blood/native checksum native_cpu_ms blood_cpu_ms cpu_ratio", flush=True)
 if bench == "codec" and os.environ.get("QEXT96") == "1":
     cases = [("celt96", a, d + "/" + s) for a in ("encode", "decode") for d, s in (("2.5", "noise"), ("10", "impulse"), ("20", "noise"), ("20", "ramp"))]
