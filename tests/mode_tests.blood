@@ -623,6 +623,38 @@ test "neural weight validation" {
     assert NeuralWeights.new(data) is .None
 }
 
+test "neural weight index preserves first duplicate and bounded colliding lookup" {
+    let names=Vec.new<str>()
+    for i in 0..8192u64 {
+        let name="weight_$i"
+        if neural_name_hash(std.bytes.of_str(name))&63==0 {names.push(name.clone())}
+        if names.len()==31 {break}
+    }
+    assert names.len()==31
+    names.push(names[0].clone())
+    let data=Vec.filled(128*names.len(),0u8)
+    for i in 0..names.len() {
+        let at=128*i
+        data[at+12]=1
+        data[at+16]=64
+        let label=std.bytes.of_str(names[i])
+        for j in 0..label.len() {data[at+20+j]=label[j]}
+        data[at+64]=i.to_u8()
+    }
+    let own=data.clone()
+    let w=match NeuralWeights.new(data) {.Some(v)=>v,_=>{assert false;return}}
+    let v=match NeuralWeights.from_vec(move own) {.Some(v)=>v,_=>{assert false;return}}
+    assert w.count()==32&&v.count()==32
+    assert w.overflow&&v.overflow
+    for i in 0..31u64 {
+        let a=match neural_find(w,names[i]) {.Some(r)=>r,_=>{assert false;return}}
+        let b=match neural_find(v,names[i]) {.Some(r)=>r,_=>{assert false;return}}
+        assert a.offset==128*i+64&&a.offset==b.offset
+        assert w.blob[a.offset]==i.to_u8()&&v.blob[b.offset]==i.to_u8()
+    }
+    assert neural_find(w,"not_a_weight").is_none()
+}
+
 test "fargan pitch bounds and reset" {
     let features=[0.0f32;20]
     features[18]=-12.0

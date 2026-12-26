@@ -2,7 +2,9 @@
 // See LICENSE.
 namespace opus
 
+@derive(Copy)
 priv struct NeuralWeightRecord {
+    hash:u64
     name:u64
     name_len:u64
     kind:i32
@@ -13,6 +15,8 @@ priv struct NeuralWeightRecord {
 pub struct NeuralWeights {
     blob:Vec<u8>
     records:Vec<NeuralWeightRecord>
+    index:Vec<u64>
+    overflow:bool
 }
 
 @inline
@@ -20,7 +24,24 @@ priv fn neural_u32(data:[u8],at:u64) -> u32 {
     data[at].to_u32()|(data[at+1].to_u32()<<8)|(data[at+2].to_u32()<<16)|(data[at+3].to_u32()<<24)
 }
 
-pub fn NeuralWeights.new(data:[u8]) -> Option<NeuralWeights> {
+@overflow(wrap)
+priv fn neural_name_hash(data:[u8])->u64 {
+    let h=14695981039346656037u64^data.len()
+    let i=0u64
+    while i+8<=data.len() {
+        let v=neural_u32(data,i).to_u64()|(neural_u32(data,i+4).to_u64()<<32)
+        h=(h^v)*1099511628211
+        i+=8
+    }
+    if i+4<=data.len() {
+        h=(h^neural_u32(data,i).to_u64())*1099511628211
+        i+=4
+    }
+    for j in i..data.len() {h=(h^data[j].to_u64())*1099511628211}
+    h
+}
+
+priv fn neural_records(data:[u8])->Option<Vec<NeuralWeightRecord>> {
     let records=Vec.new<NeuralWeightRecord>()
     let pos:u64=0
     while pos<data.len() {
@@ -31,18 +52,63 @@ pub fn NeuralWeights.new(data:[u8]) -> Option<NeuralWeights> {
         let name=pos+20
         let n:u64=0
         while n<44&&data[name+n]!=0 {n+=1}
-        records.push(NeuralWeightRecord {name,name_len:n,kind:neural_u32(data,pos+8).to_i32(),offset:pos+64,size:size.to_u64()})
+        records.push(NeuralWeightRecord {hash:neural_name_hash(data[name..name+n]),name,name_len:n,kind:neural_u32(data,pos+8).to_i32(),offset:pos+64,size:size.to_u64()})
         pos+=64+block.to_u64()
     }
-    .Some(NeuralWeights {blob:data.to_vec(),records})
+    .Some(records)
+}
+
+priv fn neural_index(records:[NeuralWeightRecord])->(Vec<u64>,bool) {
+    if records.len()<8 {return (Vec.new<u64>(),true)}
+    let size=16u64
+    while size<2*records.len() {size*=2}
+    let table=Vec.filled(size,0u64)
+    let mask=size-1
+    let overflow=false
+    for i in 0..records.len() {
+        let at=records[i].hash&mask
+        let found=false
+        for _ in 0..16u64 {
+            if table[at]==0 {table[at]=i+1;found=true;break}
+            at=(at+1)&mask
+        }
+        if !found {overflow=true}
+    }
+    (table,overflow)
+}
+
+pub fn NeuralWeights.new(data:[u8]) -> Option<NeuralWeights> {
+    let records=neural_records(data)?
+    let (index,overflow)=neural_index(records)
+    .Some(NeuralWeights {blob:data.to_vec(),records,index,overflow})
+}
+
+pub fn NeuralWeights.from_vec(move data:Vec<u8>)->Option<NeuralWeights> {
+    let records=neural_records(data)?
+    let (index,overflow)=neural_index(records)
+    .Some(NeuralWeights {blob:move data,records,index,overflow})
 }
 
 pub fn NeuralWeights.count(w:NeuralWeights) -> u64 {w.records.len()}
 
 priv fn neural_find(w:NeuralWeights,name:str) -> Option<NeuralWeightRecord> {
     let label=std.bytes.of_str(name)
-    for r in w.records {
-        if r.name_len==label.len()&&w.blob[r.name..r.name+r.name_len]==label {return .Some(r)}
+    let hash=neural_name_hash(label)
+    if !w.index.is_empty() {
+        let mask=w.index.len()-1
+        let at=hash&mask
+        for _ in 0..16u64 {
+            let i=w.index[at]
+            if i==0 {break}
+            let r=w.records[i-1]
+            if r.hash==hash&&r.name_len==label.len()&&w.blob[r.name..r.name+r.name_len]==label {return .Some(r)}
+            at=(at+1)&mask
+        }
+    }
+    if w.overflow {
+        for r in w.records {
+            if r.hash==hash&&r.name_len==label.len()&&w.blob[r.name..r.name+r.name_len]==label {return .Some(r)}
+        }
     }
     .None
 }
@@ -54,13 +120,23 @@ priv fn neural_floats(w:NeuralWeights,name:str,count:u64,optional:bool) -> Optio
         _=>{if optional {return .Some(Vec.new<f32>())};return .None}
     }
     if r.size!=count*4 {return .None}
-    let out=Vec.with_capacity<f32>(count)
+    let out=Vec.filled(count,0.0f32)
     for i in 0..count {
         let v=std.f32.from_bits(neural_u32(w.blob,r.offset+4*i))
         if !v.is_finite() {return .None}
-        out.push(v)
+        out[i]=v
     }
     .Some(out)
+}
+
+priv fn neural_validate_floats(w:NeuralWeights,name:str,count:u64)->bool {
+    if name.is_empty() {return true}
+    let r=match neural_find(w,name) {.Some(v)=>v,_=>return false}
+    if r.size!=count*4 {return false}
+    for i in 0..count {
+        if !std.f32.from_bits(neural_u32(w.blob,r.offset+4*i)).is_finite() {return false}
+    }
+    true
 }
 
 priv struct NeuralLinear {
@@ -92,13 +168,14 @@ priv fn neural_load_linear(w:NeuralWeights,s:NeuralLinearSpec) -> Option<NeuralL
     if s.inputs==0||s.inputs>2048||s.outputs==0||s.outputs>4096 {return .None}
     let l=NeuralLinear {inputs:s.inputs,outputs:s.outputs}
     l.bias=neural_floats(w,s.bias,s.outputs,false)?
-    let _=neural_floats(w,s.subias,s.outputs,false)?
+    if !neural_validate_floats(w,s.subias,s.outputs) {return .None}
     l.diag=neural_floats(w,s.diag,s.outputs,false)?
     if l.diag.len()!=0&&s.outputs!=3*s.inputs {return .None}
     let n=s.inputs*s.outputs
     if !s.indices.is_empty() {
         let r=neural_find(w,s.indices)?
-        if r.size%4!=0||s.outputs%8!=0 {return .None}
+        if r.size%4!=0||s.outputs%8!=0||r.size/4>s.outputs/8*(1+s.inputs/4) {return .None}
+        l.indices=Vec.with_capacity<u64>(r.size/4)
         let pos:u64=0
         let blocks:u64=0
         for _ in 0..s.outputs/8 {
@@ -122,7 +199,9 @@ priv fn neural_load_linear(w:NeuralWeights,s:NeuralLinearSpec) -> Option<NeuralL
     if !s.weights.is_empty() {
         let r=neural_find(w,s.weights)?
         if r.size!=n||s.outputs%8!=0||s.inputs%4!=0 {return .None}
-        for v in w.blob[r.offset..r.offset+r.size] {l.weights.push(v.to_i8())}
+        l.weights=Vec.filled(r.size,0i8)
+        let data=w.blob[r.offset..r.offset+r.size]
+        for i in 0..data.len() {l.weights[i]=data[i].to_i8()}
         l.scale=neural_floats(w,s.scale,s.outputs,false)?
         if l.scale.len()!=s.outputs {return .None}
     }
@@ -150,13 +229,13 @@ priv fn neural_weight_offsets(mut l:NeuralLinear) {
     for group in 0..l.outputs/8 {
         let n=l.inputs/4
         if !l.indices.is_empty() {n=l.indices[pos];pos+=1+n}
+        let sums=std.simd.i32x8.splat(0)
+        let one=std.simd.u8x32.splat(1)
         for _ in 0..n {
-            for row in 0..8u64 {
-                let at=w+row*4
-                l.offsets[group*8+row]+=128*(l.weights[at].to_i32()+l.weights[at+1].to_i32()+l.weights[at+2].to_i32()+l.weights[at+3].to_i32())
-            }
+            sums=std.simd.u8x32.usdot(sums,one,std.simd.i8x32.load_slice(l.weights,w))
             w+=32
         }
+        std.simd.i32x8.store_slice(sums*std.simd.i32x8.splat(128),mut l.offsets,group*8)
     }
 }
 
