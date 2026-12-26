@@ -1,0 +1,213 @@
+// Copyright (c) 2011-2012 Xiph.Org Foundation, Mozilla Corporation
+// See LICENSE.
+namespace opus.tools.compare
+
+priv const BANDS:[u64;22]=[0,2,4,6,8,10,12,14,16,20,24,28,32,40,48,56,68,80,96,120,156,200]
+priv const PI:f32=3.14159265
+
+@overflow(wrap)
+priv fn sample(bytes:[u8],i:u64)->f32 {
+    (bytes[2*i].to_u16()|(bytes[2*i+1].to_u16()<<8)).to_i16().to_f32()
+}
+
+priv struct Spectrum {
+    win:[f32;480]=[0.0;480]
+    cos:Vec<f32>
+    sin:Vec<f32>
+    work:[f32;960]=[0.0;960]
+    power:[f32;480]=[0.0;480]
+    previous:[f32;480]=[0.0;480]
+    energy:[f32;42]=[0.0;42]
+}
+
+priv fn Spectrum.new(n:u64,bands:u64)->Spectrum {
+    let groups=(BANDS[bands]+7)/8
+    let s=Spectrum {cos:Vec.filled(groups*n*8,0.0f32),sin:Vec.filled(groups*n*8,0.0f32)}
+    let cos=[0.0f32;480]
+    let sin=[0.0f32;480]
+    for i in 0..n {
+        let phase=((2.0*PI/n.to_f32())*i.to_f32()).to_f64()
+        cos[i]=std.f64.cos(phase).to_f32()
+        sin[i]=std.f64.sin(phase).to_f32()
+        s.win[i]=0.5-0.5*std.f64.cos(((2.0*PI/(n-1).to_f32())*i.to_f32()).to_f64()).to_f32()
+    }
+    for j in 0..groups*8 {
+        let ti=0u64
+        for k in 0..n {
+            let at=(j/8*n+k)*8+j%8
+            s.cos[at]=cos[ti]
+            s.sin[at]=sin[ti]
+            ti+=j
+            if ti>=n {ti-=n}
+        }
+    }
+    s
+}
+
+@overflow(wrap)
+priv fn spectrum(mut s:Spectrum,pcm:[u8],at:u64,n:u64,ch:u64,src_ch:u64,down:u64,bands:u64) {
+    for c in 0..ch {
+        for i in 0..n {
+            let v=if ch==1&&src_ch==2 {0.5*(sample(pcm,2*(at+i))+sample(pcm,2*(at+i)+1))}
+                else {sample(pcm,src_ch*(at+i)+c)}
+            s.work[c*n+i]=s.win[i]*v
+        }
+    }
+    let groups=(BANDS[bands]+7)/8
+    let scale=std.simd.f32x8.splat(down.to_f32())
+    let floor=std.simd.f32x8.splat(100000.0)
+    for g in 0..groups {
+        if ch==2 {
+            let rl=std.simd.f32x8.splat(0.0)
+            let il=std.simd.f32x8.splat(0.0)
+            let rr=std.simd.f32x8.splat(0.0)
+            let ir=std.simd.f32x8.splat(0.0)
+            let at=g*n*8
+            for k in 0..n {
+                let l=std.simd.f32x8.splat(s.work[k])
+                let r=std.simd.f32x8.splat(s.work[n+k])
+                let c=std.simd.f32x8.load_slice(s.cos,at)
+                let si=std.simd.f32x8.load_slice(s.sin,at)
+                rl+=c*l
+                il-=si*l
+                rr+=c*r
+                ir-=si*r
+                at+=8
+            }
+            rl*=scale
+            il*=scale
+            rr*=scale
+            ir*=scale
+            let el=rl*rl+il*il+floor
+            let er=rr*rr+ir*ir+floor
+            for lane in 0..std.num.min(8,BANDS[bands]-g*8) {
+                let i=2*(g*8+lane)
+                s.power[i]=std.simd.f32x8.lane(el,lane)
+                s.power[i+1]=std.simd.f32x8.lane(er,lane)
+            }
+        } else {
+            let re=std.simd.f32x8.splat(0.0)
+            let im=std.simd.f32x8.splat(0.0)
+            let at=g*n*8
+            for k in 0..n {
+                let v=std.simd.f32x8.splat(s.work[k])
+                re+=std.simd.f32x8.load_slice(s.cos,at)*v
+                im-=std.simd.f32x8.load_slice(s.sin,at)*v
+                at+=8
+            }
+            re*=scale
+            im*=scale
+            let e=re*re+im*im+floor
+            for lane in 0..std.num.min(8,BANDS[bands]-g*8) {
+                s.power[g*8+lane]=std.simd.f32x8.lane(e,lane)
+            }
+        }
+    }
+    for b in 0..bands {
+        for c in 0..ch {
+            let p=0.0f32
+            for j in BANDS[b]..BANDS[b+1] {p+=s.power[j*ch+c]}
+            s.energy[b*ch+c]=p/(BANDS[b+1]-BANDS[b]).to_f32()
+        }
+    }
+}
+
+@overflow(wrap)
+priv fn quality(x:[u8],y:[u8],rate:u64,ch:u64)->Option<(f32,f64)> {
+    let down=48000/rate
+    let bands=match rate {8000=>13u64,12000=>15,16000=>17,24000=>19,_=>21}
+    let last=if rate==48000||rate==12000 {BANDS[bands]} else {BANDS[bands]-3}
+    let nx=x.len()/4
+    let ny=y.len()/(2*ch)
+    if nx!=ny*down||nx<480 {return .None}
+    let frames=(nx-480+120)/120
+    let a=Spectrum.new(480,21)
+    let b=Spectrum.new(480/down,bands)
+    let mask=[0.0f32;42]
+    let err=0.0f64
+    for f in 0..frames {
+        spectrum(mut a,x,f*120,480,ch,2,1,21)
+        spectrum(mut b,y,f*120/down,480/down,ch,ch,down,bands)
+        for band in 1..21u64 {
+            for c in 0..ch {a.energy[band*ch+c]+=0.1*a.energy[(band-1)*ch+c]}
+        }
+        let band=20u64
+        while band>0 {
+            band-=1
+            for c in 0..ch {a.energy[band*ch+c]+=0.03*a.energy[(band+1)*ch+c]}
+        }
+        if f>0 {for i in 0..21*ch {a.energy[i]+=0.5*mask[i]}}
+        if ch==2 {
+            for band in 0..21u64 {
+                let l=a.energy[2*band]
+                let r=a.energy[2*band+1]
+                a.energy[2*band]+=0.01*r
+                a.energy[2*band+1]+=0.01*l
+            }
+        }
+        for i in 0..21*ch {mask[i]=a.energy[i]}
+        let ef=0.0f64
+        for band in 0..bands {
+            let eb=0.0f64
+            for j in BANDS[band]..BANDS[band+1] {
+                for c in 0..ch {
+                    let i=j*ch+c
+                    let m=0.1*a.energy[band*ch+c]
+                    let xv=a.power[i]+m
+                    let yv=b.power[i]+m
+                    let xx=if f>0 {xv+a.previous[i]} else {xv}
+                    let yy=if f>0 {yv+b.previous[i]} else {yv}
+                    a.previous[i]=xv
+                    b.previous[i]=yv
+                    if j<last {
+                        let re=yy/xx
+                        let im=(re.to_f64()-re.to_f64().ln()-1.0).to_f32()
+                        if j>=79&&j<=81 {im*=0.1}
+                        if j==80 {im*=0.1}
+                        eb+=im.to_f64()
+                    }
+                }
+            }
+            eb/=((BANDS[band+1]-BANDS[band])*ch).to_f64()
+            ef+=eb*eb
+        }
+        ef/=21.0
+        ef*=ef
+        err+=ef*ef
+    }
+    err=std.f64.pow(err/frames.to_f64(),1.0/16.0)
+    let q=(100.0*(1.0-0.5*(1.0+err).ln()/1.13f64.ln())).to_f32()
+    .Some((q,err))
+}
+
+priv fn usage()->u8 needs {std.sys.Stdio} fails {std.sys.IoError} {
+    std.sys.Stdio.write_err_bytes(std.bytes.of_str("usage: opus_compare [-s] [-r rate2] reference decoded\n"))?
+    1
+}
+
+pub fn main()->u8 needs {std.sys.Stdio,std.sys.Env,std.sys.Fs} fails {std.sys.IoError} {
+    let args=std.os.args()
+    let ch=1u64
+    let rate=48000u64
+    let at=0u64
+    if args.len()>0&&args[0]=="-s" {ch=2;at+=1}
+    if at+1<args.len()&&args[at]=="-r" {
+        rate=std.num.parse_u64(args[at+1]) ?? 0
+        at+=2
+    }
+    if at+2!=args.len()||!(rate==8000||rate==12000||rate==16000||rate==24000||rate==48000) {return usage()?}
+    let x=std.sys.Fs.read(args[at])?
+    let y=std.sys.Fs.read(args[at+1])?
+    let (q,err)=match quality(x,y,rate,ch) {
+        .Some(v)=>v,
+        _=>{std.sys.Stdio.write_err_bytes(std.bytes.of_str("sample count mismatch or insufficient data\n"))?;return 1}
+    }
+    let error_text=std.text.fmt_f64_fixed_ties_even(err,6)
+    let score_text=std.text.fmt_f32_fixed_ties_even(q,1)
+    if q<0.0 {
+        std.sys.Stdio.write_err_bytes(std.bytes.of_str("Test vector FAILS\nInternal weighted error is $error_text\n"))?
+        return 1
+    }
+    std.sys.Stdio.write_err_bytes(std.bytes.of_str("Test vector PASSES\nOpus quality metric: $score_text % (internal weighted error is $error_text)\n"))?
+    0
+}
