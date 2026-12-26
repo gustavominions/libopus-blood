@@ -252,3 +252,89 @@ pub fn OpusCustomFixedDecoder.decode_float(mut d:OpusCustomFixedDecoder,packet:[
 pub fn OpusCustomFixedDecoder.conceal_float(mut d:OpusCustomFixedDecoder,samples:u64,res24:bool,mut pcm:[f32]) -> Option<u64> {
     d.decode_frame_float([],samples,res24,mut pcm)
 }
+
+pub fn OpusCustomFixedEncoder.new_qext_checked(rate:u64,frame_size:u64,channels:u64)->OpusCustomFixedEncoder fails {OpusError} {
+    match OpusCustomFixedEncoder.new_qext(rate,frame_size,channels) {.Some(v)=>v,_=>fail .BadArgument}
+}
+
+pub fn OpusCustomFixedEncoder.new_checked(mode:OpusCustomMode)->OpusCustomFixedEncoder fails {OpusError} {
+    match OpusCustomFixedEncoder.new(mode) {.Some(v)=>v,_=>fail .BadArgument}
+}
+
+pub fn OpusCustomFixedDecoder.new_qext_checked(rate:u64,frame_size:u64,channels:u64)->OpusCustomFixedDecoder fails {OpusError} {
+    match OpusCustomFixedDecoder.new_qext(rate,frame_size,channels) {.Some(v)=>v,_=>fail .BadArgument}
+}
+
+pub fn OpusCustomFixedDecoder.new_checked(mode:OpusCustomMode)->OpusCustomFixedDecoder fails {OpusError} {
+    match OpusCustomFixedDecoder.new(mode) {.Some(v)=>v,_=>fail .BadArgument}
+}
+
+pub fn OpusCustomFixedEncoder.encode_checked(mut e:OpusCustomFixedEncoder,pcm:[i16],mut output:[u8])->u64 fails {OpusError} {
+    if e.encode(pcm,mut output) is .Some(v) {return v}
+    fail opus_custom_encode_error(e.descriptor,e.codec.signalling,e.codec.qext,e.codec.end,e.mode.qext||e.mode.rate==48000&&e.mode.short==120,pcm.len(),output.len(),[])
+}
+
+pub fn OpusCustomFixedEncoder.encode24_checked(mut e:OpusCustomFixedEncoder,pcm:[i32],mut output:[u8])->u64 fails {OpusError} {
+    if e.encode24(pcm,mut output) is .Some(v) {return v}
+    for v in pcm {if v < -16777216||v>16777216 {fail .BadArgument}}
+    fail opus_custom_encode_error(e.descriptor,e.codec.signalling,e.codec.qext,e.codec.end,e.mode.qext||e.mode.rate==48000&&e.mode.short==120,pcm.len(),output.len(),[])
+}
+
+pub fn OpusCustomFixedEncoder.encode_float_checked(mut e:OpusCustomFixedEncoder,pcm:[f32],res24:bool,mut output:[u8])->u64 fails {OpusError} {
+    if e.encode_float(pcm,res24,mut output) is .Some(v) {return v}
+    fail opus_custom_encode_error(e.descriptor,e.codec.signalling,e.codec.qext,e.codec.end,e.mode.qext||e.mode.rate==48000&&e.mode.short==120,pcm.len(),output.len(),pcm)
+}
+
+pub fn OpusCustomFixedDecoder.decode_checked(mut d:OpusCustomFixedDecoder,packet:[u8],mut pcm:[i16])->u64 fails {OpusError} {
+    if d.decode(packet,mut pcm) is .Some(v) {return v}
+    let requested=if d.codec.signalling&&!packet.is_empty() {std.num.min(pcm.len()/d.descriptor.channels,d.descriptor.short<<d.descriptor.max_lm)} else {d.descriptor.frame_size}
+    fail opus_custom_decode_error(d.descriptor,d.codec.signalling,d.mode.qext,packet,requested,pcm.len()/d.descriptor.channels)
+}
+
+pub fn OpusCustomFixedDecoder.decode_frame_checked(mut d:OpusCustomFixedDecoder,packet:[u8],samples:u64,mut pcm:[i16])->u64 fails {OpusError} {
+    if d.decode_frame(packet,samples,mut pcm) is .Some(v) {return v}
+    let requested=samples
+    fail opus_custom_decode_error(d.descriptor,d.codec.signalling,d.mode.qext,packet,requested,pcm.len()/d.descriptor.channels)
+}
+
+pub fn OpusCustomFixedDecoder.conceal_checked(mut d:OpusCustomFixedDecoder,samples:u64,mut pcm:[i16])->u64 fails {OpusError} {
+    if d.conceal(samples,mut pcm) is .Some(v) {return v}
+    let requested=samples
+    fail opus_custom_decode_error(d.descriptor,d.codec.signalling,d.mode.qext,[],requested,pcm.len()/d.descriptor.channels)
+}
+
+pub fn OpusCustomFixedDecoder.decode24_checked(mut d:OpusCustomFixedDecoder,packet:[u8],mut pcm:[i32])->u64 fails {OpusError} {
+    if d.decode24(packet,mut pcm) is .Some(v) {return v}
+    let requested=if d.codec.signalling&&!packet.is_empty() {std.num.min(pcm.len()/d.descriptor.channels,d.descriptor.short<<d.descriptor.max_lm)} else {d.descriptor.frame_size}
+    fail opus_custom_decode_error(d.descriptor,d.codec.signalling,d.mode.qext,packet,requested,pcm.len()/d.descriptor.channels)
+}
+
+pub fn OpusCustomFixedDecoder.decode_frame24_checked(mut d:OpusCustomFixedDecoder,packet:[u8],samples:u64,mut pcm:[i32])->u64 fails {OpusError} {
+    if d.decode_frame24(packet,samples,mut pcm) is .Some(v) {return v}
+    let requested=samples
+    fail opus_custom_decode_error(d.descriptor,d.codec.signalling,d.mode.qext,packet,requested,pcm.len()/d.descriptor.channels)
+}
+
+pub fn OpusCustomFixedDecoder.conceal24_checked(mut d:OpusCustomFixedDecoder,samples:u64,mut pcm:[i32])->u64 fails {OpusError} {
+    if d.conceal24(samples,mut pcm) is .Some(v) {return v}
+    let requested=samples
+    fail opus_custom_decode_error(d.descriptor,d.codec.signalling,d.mode.qext,[],requested,pcm.len()/d.descriptor.channels)
+}
+
+pub fn OpusCustomFixedDecoder.decode_float_checked(mut d:OpusCustomFixedDecoder,packet:[u8],res24:bool,mut pcm:[f32])->u64 fails {OpusError} {
+    if d.decode_float(packet,res24,mut pcm) is .Some(v) {return v}
+    let requested=if d.codec.signalling&&!packet.is_empty() {std.num.min(pcm.len()/d.descriptor.channels,d.descriptor.short<<d.descriptor.max_lm)} else {d.descriptor.frame_size}
+    fail opus_custom_decode_error(d.descriptor,d.codec.signalling,d.mode.qext,packet,requested,pcm.len()/d.descriptor.channels)
+}
+
+pub fn OpusCustomFixedDecoder.decode_frame_float_checked(mut d:OpusCustomFixedDecoder,packet:[u8],samples:u64,res24:bool,mut pcm:[f32])->u64 fails {OpusError} {
+    if d.decode_frame_float(packet,samples,res24,mut pcm) is .Some(v) {return v}
+    let requested=samples
+    fail opus_custom_decode_error(d.descriptor,d.codec.signalling,d.mode.qext,packet,requested,pcm.len()/d.descriptor.channels)
+}
+
+pub fn OpusCustomFixedDecoder.conceal_float_checked(mut d:OpusCustomFixedDecoder,samples:u64,res24:bool,mut pcm:[f32])->u64 fails {OpusError} {
+    if d.conceal_float(samples,res24,mut pcm) is .Some(v) {return v}
+    let requested=samples
+    fail opus_custom_decode_error(d.descriptor,d.codec.signalling,d.mode.qext,[],requested,pcm.len()/d.descriptor.channels)
+}

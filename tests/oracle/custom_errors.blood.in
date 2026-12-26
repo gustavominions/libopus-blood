@@ -1,0 +1,28 @@
+namespace opus
+
+pub fn main()->u8 needs {std.sys.Stdio} fails {std.sys.IoError} {
+    let mode=match OpusCustomMode.new(960,2) {.Some(v)=>v,_=>return 1}
+    let e=OpusCustomEncoder.new(mode)
+    let d=OpusCustomDecoder.new(mode)
+    let pcm=[0i16;1920]
+    let p=[0u8;1276]
+    for n in [0u64,121,240,480,960] {
+        for cap in [0u64,1,7,32,1276] {
+            e.reset()
+            let result=try {e.encode16_checked(pcm[..n*2],mut p[..cap])?.to_i32()} catch {err=>err.code()}
+            let status=if result>0 {1} else {result}
+            std.sys.Stdio.write_out(std.bytes.of_str("$n $cap $status\n"))?
+        }
+    }
+    e.reset()
+    let size=match e.encode16(pcm,mut p) {.Some(v)=>v,_=>return 2}
+    for cap in [120u64,240,480,960] {
+        d.reset()
+        let result=try {d.decode16_checked(p[..size],mut pcm[..cap*2])?.to_i32()} catch {err=>err.code()}
+        std.sys.Stdio.write_out(std.bytes.of_str("decode $cap $result\n"))?
+    }
+    d.reset()
+    let result=try {d.decode16_checked([0u8,0,0],mut pcm)?.to_i32()} catch {err=>err.code()}
+    std.sys.Stdio.write_out(std.bytes.of_str("invalid $result\n"))?
+    0
+}

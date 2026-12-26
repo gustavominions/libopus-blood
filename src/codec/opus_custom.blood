@@ -333,3 +333,64 @@ pub fn OpusCustomDecoder.decode24(mut d: OpusCustomDecoder, packet: [u8], mut pc
     opus_convert24(x[..n*d.mode.channels],mut pcm[..n*d.mode.channels])
     .Some(n)
 }
+
+pub fn OpusCustomMode.new_checked(frame_size:u64,channels:u64)->OpusCustomMode fails {OpusError} {
+    match OpusCustomMode.new(frame_size,channels) {.Some(v)=>v,_=>fail .BadArgument}
+}
+
+pub fn OpusCustomMode.new_rate_checked(rate:u64,frame_size:u64,channels:u64)->OpusCustomMode fails {OpusError} {
+    match OpusCustomMode.new_rate(rate,frame_size,channels) {.Some(v)=>v,_=>fail .BadArgument}
+}
+
+pub fn OpusCustomEncoder.new_qext_checked(rate:u64,frame_size:u64,channels:u64)->OpusCustomEncoder fails {OpusError} {
+    match OpusCustomEncoder.new_qext(rate,frame_size,channels) {.Some(v)=>v,_=>fail .BadArgument}
+}
+
+pub fn OpusCustomDecoder.new_qext_checked(rate:u64,frame_size:u64,channels:u64)->OpusCustomDecoder fails {OpusError} {
+    match OpusCustomDecoder.new_qext(rate,frame_size,channels) {.Some(v)=>v,_=>fail .BadArgument}
+}
+
+pub fn OpusCustomEncoder.encode_checked(mut e:OpusCustomEncoder,pcm:[f32],mut output:[u8])->u64 fails {OpusError} {
+    if e.encode(pcm,mut output) is .Some(v) {return v}
+    fail opus_custom_encode_error(e.mode,e.signalling,e.codec.qext,e.end,e.mode.standard||!e.dynamic.is_empty()&&e.dynamic[0].mode.qext,pcm.len(),output.len(),pcm)
+}
+
+pub fn OpusCustomEncoder.encode24_checked(mut e:OpusCustomEncoder,pcm:[i32],mut output:[u8])->u64 fails {OpusError} {
+    if e.encode24(pcm,mut output) is .Some(v) {return v}
+    fail opus_custom_encode_error(e.mode,e.signalling,e.codec.qext,e.end,e.mode.standard||!e.dynamic.is_empty()&&e.dynamic[0].mode.qext,pcm.len(),output.len(),[])
+}
+
+pub fn OpusCustomEncoder.encode16_checked(mut e:OpusCustomEncoder,pcm:[i16],mut output:[u8])->u64 fails {OpusError} {
+    if e.encode16(pcm,mut output) is .Some(v) {return v}
+    fail opus_custom_encode_error(e.mode,e.signalling,e.codec.qext,e.end,e.mode.standard||!e.dynamic.is_empty()&&e.dynamic[0].mode.qext,pcm.len(),output.len(),[])
+}
+
+pub fn OpusCustomDecoder.decode_checked(mut d:OpusCustomDecoder,packet:[u8],mut pcm:[f32])->u64 fails {OpusError} {
+    if d.decode(packet,mut pcm) is .Some(v) {return v}
+    let requested=if d.signalling&&!packet.is_empty() {std.num.min(pcm.len()/d.mode.channels,d.mode.short<<d.mode.max_lm)} else {d.mode.frame_size}
+    fail opus_custom_decode_error(d.mode,d.signalling,!d.dynamic.is_empty()&&d.dynamic[0].mode.qext,packet,requested,pcm.len()/d.mode.channels)
+}
+
+pub fn OpusCustomDecoder.decode_frame_checked(mut d:OpusCustomDecoder,packet:[u8],samples:u64,mut pcm:[f32])->u64 fails {OpusError} {
+    if d.decode_frame(packet,samples,mut pcm) is .Some(v) {return v}
+    let requested=samples
+    fail opus_custom_decode_error(d.mode,d.signalling,!d.dynamic.is_empty()&&d.dynamic[0].mode.qext,packet,requested,pcm.len()/d.mode.channels)
+}
+
+pub fn OpusCustomDecoder.conceal_checked(mut d:OpusCustomDecoder,samples:u64,mut pcm:[f32])->u64 fails {OpusError} {
+    if d.conceal(samples,mut pcm) is .Some(v) {return v}
+    let requested=samples
+    fail opus_custom_decode_error(d.mode,d.signalling,!d.dynamic.is_empty()&&d.dynamic[0].mode.qext,[],requested,pcm.len()/d.mode.channels)
+}
+
+pub fn OpusCustomDecoder.decode16_checked(mut d:OpusCustomDecoder,packet:[u8],mut pcm:[i16])->u64 fails {OpusError} {
+    if d.decode16(packet,mut pcm) is .Some(v) {return v}
+    let requested=if d.signalling&&!packet.is_empty() {std.num.min(pcm.len()/d.mode.channels,d.mode.short<<d.mode.max_lm)} else {d.mode.frame_size}
+    fail opus_custom_decode_error(d.mode,d.signalling,!d.dynamic.is_empty()&&d.dynamic[0].mode.qext,packet,requested,pcm.len()/d.mode.channels)
+}
+
+pub fn OpusCustomDecoder.decode24_checked(mut d:OpusCustomDecoder,packet:[u8],mut pcm:[i32])->u64 fails {OpusError} {
+    if d.decode24(packet,mut pcm) is .Some(v) {return v}
+    let requested=if d.signalling&&!packet.is_empty() {std.num.min(pcm.len()/d.mode.channels,d.mode.short<<d.mode.max_lm)} else {d.mode.frame_size}
+    fail opus_custom_decode_error(d.mode,d.signalling,!d.dynamic.is_empty()&&d.dynamic[0].mode.qext,packet,requested,pcm.len()/d.mode.channels)
+}

@@ -52,3 +52,45 @@ priv fn opus_check_multi_packet(packet:[u8],streams:u64,unit:u64,capacity:u64) f
     if at!=packet.len() {fail .InvalidPacket}
     if samples>capacity {fail .BufferTooSmall}
 }
+
+priv fn opus_custom_frame_valid(mode:OpusCustomMode,n:u64)->bool {
+    for lm in 0..mode.max_lm+1 {if n==mode.short<<lm {return true}}
+    false
+}
+
+priv fn opus_custom_encode_error(mode:OpusCustomMode,signalling:bool,qext:bool,end:u64,standard:bool,length:u64,capacity:u64,fp:[f32])->OpusError {
+    if length%mode.channels!=0||!opus_custom_frame_valid(mode,length/mode.channels) {return .BadArgument}
+    if qext&&!signalling {return .BadArgument}
+    let header=if signalling {1u64} else {0}
+    if capacity<2+header {return .BadArgument}
+    if signalling {
+        let tmp=(mode.bands-end)/2
+        if tmp>7||standard&&!(tmp==0||tmp==1||tmp==2||tmp==4) {return .BadArgument}
+    }
+    for v in fp {if !v.is_finite() {return .BadArgument}}
+    .InternalError
+}
+
+priv fn opus_custom_decode_error(mode:OpusCustomMode,signalling:bool,qext:bool,packet:[u8],samples:u64,capacity:u64)->OpusError {
+    if !signalling||packet.is_empty() {
+        if !opus_custom_frame_valid(mode,samples) {return .BadArgument}
+        if samples>capacity {return .BufferTooSmall}
+        if packet.len()>1275 {return .BadArgument}
+        return .InvalidPacket
+    }
+    let n=0u64
+    if mode.standard||qext {
+        let p=match opus_parse_packet(packet) {.Some(v)=>v,_=>return .InvalidPacket}
+        if p.mode!=.Celt||p.count!=1 {return .InvalidPacket}
+        n=if qext {mode.short<<((packet[0]>>3)&3).to_u64()} else {p.frame}
+        if n>mode.short<<mode.max_lm {return .InvalidPacket}
+    } else {
+        let h=packet[0]
+        if mode.rate==48000&&mode.short==120&&h<128 {return .InvalidPacket}
+        let lm=((h>>3)&3).to_u64()
+        if lm>mode.max_lm {return .InvalidPacket}
+        n=mode.short<<lm
+    }
+    if n>samples||n>capacity {return .BufferTooSmall}
+    .InvalidPacket
+}
