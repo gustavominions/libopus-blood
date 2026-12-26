@@ -92,6 +92,17 @@ priv fn celt_mdct_window(qext:bool,qwindow:[i32],window:[i16],i:u64) -> i32 {if 
 priv fn celt_mdct_trig(qext:bool,qtrig:[i32],trig:[i16],i:u64) -> i32 {if qext {qtrig[i]} else {trig[i].to_i32()}}
 
 @overflow(wrap)
+priv fn celt_qext_post_table()->[i32;3720] {
+    let out=[0i32;3720]
+    let scale=celt_fixed_fft_standard_plan(60,480,true).scale
+    for i in 0..1800u64 {out[i]=celt_qext_p31(QEXT_MDCT960[i],scale)}
+    for i in 0..1920u64 {out[1800+i]=celt_qext_p31(QEXT_MDCT1920_FIRST[i],scale)}
+    out
+}
+
+priv const QEXT_MDCT_POST:[i32;3720]=celt_qext_post_table()
+
+@overflow(wrap)
 priv fn celt_fixed_mdct_forward(m: CeltFixedMdct,mut k: CeltFixedMdctScratch,x: [i32],lm: u64,mut out: [i32]) -> bool {
     if lm>m.max_lm { return false }
     let n=m.short<<lm
@@ -146,6 +157,30 @@ priv fn celt_fixed_mdct_forward(m: CeltFixedMdct,mut k: CeltFixedMdctScratch,x: 
     let scale=f.scale_shift-1
     let head=fix_max(0,fix_min(scale,28-celt_fix_logi(peak)))
     celt_fixed_fft_impl(f,if m.standard {f.twiddle[..]} else {m.fft[m.max_lm].twiddle[..]},mut k.fft[..half],scale-head)
+    if m.standard&&m.qext {
+        let post=if wide&&lm==m.max_lm {QEXT_MDCT_POST[1800..]} else {QEXT_MDCT_POST[..1800]}
+        let i=0u64
+        let rounding=std.simd.i32x8.splat((1i32<<head)>>1)
+        let shift=std.simd.i32x8.splat(head)
+        while half>=240&&i+8<=half {
+            let a=std.simd.i32x8.from_array([post[t+2*(i+0)],post[t+2*(i+1)],post[t+2*(i+2)],post[t+2*(i+3)],post[t+2*(i+4)],post[t+2*(i+5)],post[t+2*(i+6)],post[t+2*(i+7)]])
+            let b=std.simd.i32x8.from_array([post[t+2*(i+0)+1],post[t+2*(i+1)+1],post[t+2*(i+2)+1],post[t+2*(i+3)+1],post[t+2*(i+4)+1],post[t+2*(i+5)+1],post[t+2*(i+6)+1],post[t+2*(i+7)+1]])
+            let vr=std.simd.i32x8.from_array([k.fft[i+0].r,k.fft[i+1].r,k.fft[i+2].r,k.fft[i+3].r,k.fft[i+4].r,k.fft[i+5].r,k.fft[i+6].r,k.fft[i+7].r])
+            let vi=std.simd.i32x8.from_array([k.fft[i+0].i,k.fft[i+1].i,k.fft[i+2].i,k.fft[i+3].i,k.fft[i+4].i,k.fft[i+5].i,k.fft[i+6].i,k.fft[i+7].i])
+            let even=std.simd.i32x8.to_array((celt_q31x8_round(a,vi,true)-celt_q31x8_round(b,vr,true)+rounding)>>shift)
+            let odd=std.simd.i32x8.to_array((celt_q31x8_round(a,vr,true)+celt_q31x8_round(b,vi,true)+rounding)>>shift)
+            for j in 0..8u64 {out[2*(i+j)]=even[j];out[n-1-2*(i+j)]=odd[j]}
+            i+=8
+        }
+        for i in i..half {
+            let a=post[t+2*i]
+            let b=post[t+2*i+1]
+            let v=k.fft[i]
+            out[2*i]=celt_fix_pshr(celt_qext_p31(a,v.i)-celt_qext_p31(b,v.r),head)
+            out[n-1-2*i]=celt_fix_pshr(celt_qext_p31(a,v.r)+celt_qext_p31(b,v.i),head)
+        }
+        return true
+    }
     for i in 0..half {
         let a=celt_mdct_trig(m.qext,qtrig,trig,t+2*i)
         let b=celt_mdct_trig(m.qext,qtrig,trig,t+2*i+1)

@@ -3120,3 +3120,21 @@ test "fixed qext comb blocks match scalar samples" {
         }
     }
 }
+
+test "standard qext post rotation table is exact" {
+    for rate in [48000u64,96000] {
+        let mode=match celt_mode_new_qext(rate,rate/50) {.Some(v)=>v,_=>{assert false;return}}
+        let m=match celt_fixed_mdct_new_mode(celt_mode_view(mode,CELT_STATIC_MODE_TABLES),true) {.Some(v)=>v,_=>{assert false;return}}
+        for lm in 0..4u64 {
+            let f=celt_fixed_mdct_plan(m,lm,CELT_FIXED_STANDARD_PLANS)
+            let wide=rate==96000
+            let t=m.offset[lm]
+            if wide&&lm!=m.max_lm {t-=1920}
+            let raw=if wide&&lm==m.max_lm {QEXT_MDCT1920_FIRST[..]} else {QEXT_MDCT960[..]}
+            let post=if wide&&lm==m.max_lm {QEXT_MDCT_POST[1800..]} else {QEXT_MDCT_POST[..1800]}
+            for i in 0..m.short<<lm {
+                assert post[t+i]==celt_qext_p31(raw[t+i],f.scale)
+            }
+        }
+    }
+}
