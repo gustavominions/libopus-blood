@@ -29,6 +29,8 @@ int main(void){
             capacity=rates[r]/400*(1+(index%8));
             fec=1;
             if(index%5==0){data=NULL;n=0;}
+#elif defined(ORACLE_CAPACITY)
+            capacity=rates[r]/400*(index%49);
 #endif
 #if defined(ENABLE_RES24)
             int got=opus_decode24(d,data,n,pcm,capacity,fec);
@@ -45,7 +47,7 @@ int main(void){
 #endif
                 if(end<23040&&pcm[end]!=-12345)return 5;
             }
-            printf("%d %d %d %d %d %d\n",++index,rates[r],ch,toc,lengths[l],got<0?-1:got);
+            printf("%d %d %d %d %d %d\n",++index,rates[r],ch,toc,lengths[l],got);
         }
         opus_decoder_destroy(d);
     }

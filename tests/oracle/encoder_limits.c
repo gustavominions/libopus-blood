@@ -4,7 +4,7 @@
 #include "opus.h"
 int main(void){
     uint32_t seed=0x31e4a85f,rng;
-    int rate,ch,app,units,cap,mode,used,count=0,accept=0,diff=0,invalid=0,exact=0;
+    int rate,ch,app,units,cap,mode,used,count=0,accept=0,diff=0,invalid=0,exact=0,errors=0;
     char hex[2553];
     int16_t pcm[23040],decoded[23040];
     unsigned char out[1277],blood[1276];
@@ -30,6 +30,10 @@ int main(void){
             if(diff<50)printf("accept %d %d %d %d %d %d %d/%d\n",rate,ch,app,units,cap,mode,len,used);
             diff++;
         }
+        if(len<0&&used<0&&len!=used){
+            if(errors<50)printf("error %d %d %d %d %d %d %d/%d\n",rate,ch,app,units,cap,mode,len,used);
+            errors++;
+        }
         if(used>0){
             if(used>cap||strlen(hex)!=2*used)return 4;
             for(int i=0;i<used;i++){unsigned byte;if(sscanf(hex+2*i,"%2x",&byte)!=1)return 4;blood[i]=byte;}
@@ -42,7 +46,7 @@ int main(void){
         }
         count++;
     }
-    printf("%d cases %d accepted %d disagreement %d invalid %d exact\n",count,accept,diff,invalid,exact);
+    printf("%d cases %d accepted %d disagreement %d invalid %d exact, %d error code mismatches\n",count,accept,diff,invalid,exact,errors);
     if(e)opus_encoder_destroy(e);if(d)opus_decoder_destroy(d);
 #ifdef ORACLE_RATE96
     if(count!=6720||accept!=4432)return 5;
@@ -50,5 +54,5 @@ int main(void){
     if(count!=33600||accept!=22160)return 5;
 #endif
     if(exact!=accept)return 6;
-    return diff!=0||invalid!=0;
+    return diff!=0||invalid!=0||errors!=0;
 }

@@ -150,12 +150,27 @@ pub fn OpusFixedEncoder.new(rate:u64,channels:u64,application:OpusApplication)->
     opus_fixed_encoder_new(rate,channels,application,false,false)
 }
 
+pub fn OpusFixedEncoder.new_checked(rate:u64,channels:u64,application:OpusApplication)->OpusFixedEncoder fails {OpusError} {
+    opus_check_config(rate,channels)?
+    match OpusFixedEncoder.new(rate,channels,application) {.Some(v)=>v,_=>fail .InternalError}
+}
+
 pub fn OpusFixedEncoder.new_res24(rate:u64,channels:u64,application:OpusApplication)->Option<OpusFixedEncoder> {
     opus_fixed_encoder_new(rate,channels,application,true,false)
 }
 
+pub fn OpusFixedEncoder.new_res24_checked(rate:u64,channels:u64,application:OpusApplication)->OpusFixedEncoder fails {OpusError} {
+    opus_check_config(rate,channels)?
+    match OpusFixedEncoder.new_res24(rate,channels,application) {.Some(v)=>v,_=>fail .InternalError}
+}
+
 pub fn OpusFixedEncoder.new_qext(rate:u64,channels:u64,application:OpusApplication,res24:bool)->Option<OpusFixedEncoder> {
     opus_fixed_encoder_new(rate,channels,application,res24,true)
+}
+
+pub fn OpusFixedEncoder.new_qext_checked(rate:u64,channels:u64,application:OpusApplication,res24:bool)->OpusFixedEncoder fails {OpusError} {
+    opus_check_config(rate,channels)?
+    match OpusFixedEncoder.new_qext(rate,channels,application,res24) {.Some(v)=>v,_=>fail .InternalError}
 }
 
 pub fn OpusFixedEncoder.set_qext(mut e:OpusFixedEncoder,enabled:bool) -> bool {
@@ -308,6 +323,13 @@ pub fn OpusFixedEncoder.encode(mut e: OpusFixedEncoder, mut k: OpusFixedEncScrat
     fixed_enc_packet(mut e, mut k, n, mut out)
 }
 
+pub fn OpusFixedEncoder.encode_checked(mut e:OpusFixedEncoder,mut k:OpusFixedEncScratch,pcm:[i16],mut out:[u8])->u64 fails {OpusError} {
+    if e.encode(mut k,pcm,mut out) is .Some(v) {return v}
+    let n=match fixed_enc_frame_size(e,pcm.len(),out.len()) {.Some(v)=>v,_=>fail .BadArgument}
+    if out.len()==1&&n*10==e.state.rate {fail .BufferTooSmall}
+    fail .InternalError
+}
+
 
 pub fn OpusFixedEncoder.encode24(mut e:OpusFixedEncoder,mut k:OpusFixedEncScratch,pcm:[i32],mut out:[u8]) -> Option<u64> {
     let n=fixed_enc_frame_size(e,pcm.len(),out.len())?
@@ -321,6 +343,13 @@ pub fn OpusFixedEncoder.encode24(mut e:OpusFixedEncoder,mut k:OpusFixedEncScratc
         for i in 0..std.num.min(pcm.len(),95*e.state.rate/50*e.state.channels) {k.analysis_input.push(fix_limit(pcm[i],-16777216,16777216)<<4)}
     }
     fixed_enc_packet(mut e,mut k,n,mut out)
+}
+
+pub fn OpusFixedEncoder.encode24_checked(mut e:OpusFixedEncoder,mut k:OpusFixedEncScratch,pcm:[i32],mut out:[u8])->u64 fails {OpusError} {
+    if e.encode24(mut k,pcm,mut out) is .Some(v) {return v}
+    let n=match fixed_enc_frame_size(e,pcm.len(),out.len()) {.Some(v)=>v,_=>fail .BadArgument}
+    if out.len()==1&&n*10==e.state.rate {fail .BufferTooSmall}
+    fail .InternalError
 }
 
 pub fn OpusFixedEncoder.encode_float(mut e:OpusFixedEncoder,mut k:OpusFixedEncScratch,pcm:[f32],mut out:[u8]) -> Option<u64> {
@@ -347,6 +376,15 @@ pub fn OpusFixedEncoder.encode_float(mut e:OpusFixedEncoder,mut k:OpusFixedEncSc
         }
     }
     fixed_enc_packet(mut e,mut k,n,mut out)
+}
+
+pub fn OpusFixedEncoder.encode_float_checked(mut e:OpusFixedEncoder,mut k:OpusFixedEncScratch,pcm:[f32],mut out:[u8])->u64 fails {OpusError} {
+    if e.encode_float(mut k,pcm,mut out) is .Some(v) {return v}
+    let n=match fixed_enc_frame_size(e,pcm.len(),out.len()) {.Some(v)=>v,_=>fail .BadArgument}
+    for v in pcm[..n*e.state.channels] {if !v.is_finite() {fail .BadArgument}}
+    if fixed_enc_analysis_active(e) {for v in pcm[..std.num.min(pcm.len(),95*e.state.rate/50*e.state.channels)] {if !v.is_finite() {fail .BadArgument}}}
+    if out.len()==1&&n*10==e.state.rate {fail .BufferTooSmall}
+    fail .InternalError
 }
 
 @inline(always)

@@ -285,6 +285,11 @@ pub fn OpusEncoder.new(rate: u64, channels: u64, application: OpusApplication) -
     .Some(e)
 }
 
+pub fn OpusEncoder.new_checked(rate:u64,channels:u64,application:OpusApplication)->OpusEncoder fails {OpusError} {
+    opus_check_config(rate,channels)?
+    match OpusEncoder.new(rate,channels,application) {.Some(v)=>v,_=>fail .InternalError}
+}
+
 pub fn OpusConfig.new() -> OpusConfig { OpusConfig {} }
 
 pub fn OpusEncoder.config(e: OpusEncoder) -> OpusConfig { e.config }
@@ -448,6 +453,13 @@ pub fn OpusEncoder.encode(mut e: OpusEncoder, mut k: OpusEncScratch, pcm: [i16],
     enc_packet(mut e, mut k, n, 16, mut out)
 }
 
+pub fn OpusEncoder.encode_checked(mut e:OpusEncoder,mut k:OpusEncScratch,pcm:[i16],mut out:[u8])->u64 fails {OpusError} {
+    if e.encode(mut k,pcm,mut out) is .Some(v) {return v}
+    let n=match enc_frame_size(e,pcm.len(),out.len()) {.Some(v)=>v,_=>fail .BadArgument}
+    if out.len()==1&&n*10==e.rate {fail .BufferTooSmall}
+    fail .InternalError
+}
+
 pub fn OpusEncoder.encode_float(mut e: OpusEncoder, mut k: OpusEncScratch, pcm: [f32], mut out: [u8]) -> Option<u64> {
     let n = enc_frame_size(e, pcm.len(), out.len())?
     enc_input_prepare(mut k,n*e.channels)
@@ -463,6 +475,14 @@ pub fn OpusEncoder.encode_float(mut e: OpusEncoder, mut k: OpusEncScratch, pcm: 
     enc_packet(mut e, mut k, n, 24, mut out)
 }
 
+pub fn OpusEncoder.encode_float_checked(mut e:OpusEncoder,mut k:OpusEncScratch,pcm:[f32],mut out:[u8])->u64 fails {OpusError} {
+    if e.encode_float(mut k,pcm,mut out) is .Some(v) {return v}
+    let n=match enc_frame_size(e,pcm.len(),out.len()) {.Some(v)=>v,_=>fail .BadArgument}
+    for v in pcm[..n*e.channels] {if !v.is_finite() {fail .BadArgument}}
+    if out.len()==1&&n*10==e.rate {fail .BufferTooSmall}
+    fail .InternalError
+}
+
 pub fn OpusEncoder.encode24(mut e: OpusEncoder, mut k: OpusEncScratch, pcm: [i32], mut out: [u8]) -> Option<u64> {
     let n = enc_frame_size(e, pcm.len(), out.len())?
     enc_input_prepare(mut k,n*e.channels)
@@ -472,6 +492,13 @@ pub fn OpusEncoder.encode24(mut e: OpusEncoder, mut k: OpusEncScratch, pcm: [i32
         for i in 0..std.num.min(pcm.len(),95*e.rate/50*e.channels) {k.analysis_input.push(pcm[i].to_f32()*(1.0/8388608.0))}
     }
     enc_packet(mut e, mut k, n, 24, mut out)
+}
+
+pub fn OpusEncoder.encode24_checked(mut e:OpusEncoder,mut k:OpusEncScratch,pcm:[i32],mut out:[u8])->u64 fails {OpusError} {
+    if e.encode24(mut k,pcm,mut out) is .Some(v) {return v}
+    let n=match enc_frame_size(e,pcm.len(),out.len()) {.Some(v)=>v,_=>fail .BadArgument}
+    if out.len()==1&&n*10==e.rate {fail .BufferTooSmall}
+    fail .InternalError
 }
 
 @inline(always)

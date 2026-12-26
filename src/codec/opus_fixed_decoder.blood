@@ -107,12 +107,27 @@ pub fn OpusFixedDecoder.new_rate(rate:u64,channels:u64)->Option<OpusFixedDecoder
     opus_fixed_decoder_new(rate,channels,false,false)
 }
 
+pub fn OpusFixedDecoder.new_rate_checked(rate:u64,channels:u64)->OpusFixedDecoder fails {OpusError} {
+    opus_check_config(rate,channels)?
+    match OpusFixedDecoder.new_rate(rate,channels) {.Some(v)=>v,_=>fail .InternalError}
+}
+
 pub fn OpusFixedDecoder.new_res24(rate:u64,channels:u64)->Option<OpusFixedDecoder> {
     opus_fixed_decoder_new(rate,channels,true,false)
 }
 
+pub fn OpusFixedDecoder.new_res24_checked(rate:u64,channels:u64)->OpusFixedDecoder fails {OpusError} {
+    opus_check_config(rate,channels)?
+    match OpusFixedDecoder.new_res24(rate,channels) {.Some(v)=>v,_=>fail .InternalError}
+}
+
 pub fn OpusFixedDecoder.new_qext(rate:u64,channels:u64,res24:bool)->Option<OpusFixedDecoder> {
     opus_fixed_decoder_new(rate,channels,res24,true)
+}
+
+pub fn OpusFixedDecoder.new_qext_checked(rate:u64,channels:u64,res24:bool)->OpusFixedDecoder fails {OpusError} {
+    opus_check_config(rate,channels)?
+    match OpusFixedDecoder.new_qext(rate,channels,res24) {.Some(v)=>v,_=>fail .InternalError}
 }
 
 pub fn OpusFixedDecoder.new(channels:u64) -> Option<OpusFixedDecoder> {OpusFixedDecoder.new_rate(48000,channels)}
@@ -191,6 +206,15 @@ pub fn OpusFixedDecoder.decode(mut d:OpusFixedDecoder,mut k:OpusFixedScratch,pac
     let n=opus_fixed_decode_packet(mut d,mut k,packet,p)?
     opus_fixed_convert16(k.pcm[..n*d.state.channels],d.state.res24,mut pcm)
     .Some(n)
+}
+
+pub fn OpusFixedDecoder.decode_checked(mut d:OpusFixedDecoder,mut k:OpusFixedScratch,packet:[u8],mut pcm:[i16])->u64 fails {OpusError} {
+    if d.decode(mut k,packet,mut pcm) is .Some(v) {return v}
+    let capacity=pcm.len()/d.state.channels
+    if capacity==0 {fail .BadArgument}
+    let p=match opus_parse_packet(packet) {.Some(v)=>v,_=>fail .InvalidPacket}
+    if p.count*p.frame*(120*d.state.scale/d.state.downsample)/120>capacity {fail .BufferTooSmall}
+    fail .InvalidPacket
 }
 
 @overflow(wrap)
@@ -272,6 +296,12 @@ pub fn OpusFixedDecoder.decode_fec(mut d:OpusFixedDecoder,mut k:OpusFixedScratch
     let got=opus_fixed_decode_fec_packet(mut d,mut k,packet,p,samples)?
     opus_fixed_convert16(k.pcm[..got*ch],d.state.res24,mut pcm)
     .Some(got)
+}
+
+pub fn OpusFixedDecoder.decode_fec_checked(mut d:OpusFixedDecoder,mut k:OpusFixedScratch,packet:[u8],samples:u64,mut pcm:[i16])->u64 fails {OpusError} {
+    if d.decode_fec(mut k,packet,samples,mut pcm) is .Some(v) {return v}
+    opus_check_recovery(samples,120*d.state.scale/d.state.downsample,pcm.len()/d.state.channels)?
+    fail .InvalidPacket
 }
 
 @overflow(wrap)

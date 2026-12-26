@@ -1,0 +1,91 @@
+namespace opus
+
+test "typed opus errors retain native codes" {
+    let errors=[OpusError.BadArgument,.BufferTooSmall,.InternalError,.InvalidPacket,.Unimplemented,.InvalidState,.AllocationFailed]
+    for i in 0..errors.len() {
+        assert errors[i].code()== -1-i.to_i32()
+        assert errors[i].message()==opus_strerror(errors[i].code())
+    }
+    assert try {let _=OpusEncoder.new_checked(44100,2,.Audio)?;false} catch {OpusError.BadArgument=>true,_=>false}
+    assert try {let _=OpusFixedEncoder.new_res24_checked(48000,3,.Audio)?;false} catch {OpusError.BadArgument=>true,_=>false}
+    assert try {let _=OpusDecoder.new_rate_checked(48000,0)?;false} catch {OpusError.BadArgument=>true,_=>false}
+    assert try {let _=OpusFixedDecoder.new_qext_checked(44100,1,true)?;false} catch {OpusError.BadArgument=>true,_=>false}
+}
+
+test "checked encoders classify argument and capacity errors" {
+    let e=OpusEncoder.new_checked(48000,1,.Audio)?
+    let f=OpusFixedEncoder.new_res24_checked(48000,1,.Audio)?
+    let a=OpusEncScratch.new()
+    let b=OpusFixedEncScratch.new()
+    let pcm=[0i16;4800]
+    let res=[0i32;4800]
+    let fp=[0f32;4800]
+    let packet=[0x51u8;1276]
+    assert try {let _=e.encode_checked(mut a,pcm[..121],mut packet)?;false} catch {OpusError.BadArgument=>true,_=>false}
+    assert try {let _=f.encode_checked(mut b,pcm[..121],mut packet)?;false} catch {OpusError.BadArgument=>true,_=>false}
+    assert try {let _=e.encode24_checked(mut a,res[..960],mut packet[..0])?;false} catch {OpusError.BadArgument=>true,_=>false}
+    assert try {let _=f.encode24_checked(mut b,res[..960],mut packet[..0])?;false} catch {OpusError.BadArgument=>true,_=>false}
+    fp[2]=std.f32.from_bits(0x7fc00000)
+    assert try {let _=e.encode_float_checked(mut a,fp[..960],mut packet)?;false} catch {OpusError.BadArgument=>true,_=>false}
+    assert try {let _=f.encode_float_checked(mut b,fp[..960],mut packet)?;false} catch {OpusError.BadArgument=>true,_=>false}
+    for v in packet {assert v==0x51}
+    assert try {let _=e.encode_checked(mut a,pcm,mut packet[..1])?;false} catch {OpusError.BufferTooSmall=>true,_=>false}
+    assert try {let _=f.encode_checked(mut b,pcm,mut packet[..1])?;false} catch {OpusError.BufferTooSmall=>true,_=>false}
+    e.reset()
+    f.reset()
+    assert e.encode_checked(mut a,pcm[..960],mut packet)?>0
+    assert f.encode24_checked(mut b,res[..960],mut packet)?>0
+    fp[2]=0.0
+    assert e.encode_float_checked(mut a,fp[..960],mut packet)?>0
+    assert f.encode_float_checked(mut b,fp[..960],mut packet)?>0
+}
+
+test "checked decoders classify malformed packets and short output" {
+    let d=OpusDecoder.new_rate_checked(48000,1)?
+    let f=OpusFixedDecoder.new_res24_checked(48000,1)?
+    let a=OpusScratch.new()
+    let b=OpusFixedScratch.new()
+    let pcm=[1234i16;960]
+    let res=[1234i32;960]
+    let fp=[1234f32;960]
+    let bad=[3u8]
+    let packet=[0xf8u8]
+    assert try {let _=d.decode_checked(mut a,bad,mut pcm)?;false} catch {OpusError.InvalidPacket=>true,_=>false}
+    assert try {let _=f.decode_checked(mut b,bad,mut pcm)?;false} catch {OpusError.InvalidPacket=>true,_=>false}
+    assert try {let _=d.decode24_checked(mut a,packet,mut res[..1])?;false} catch {OpusError.BufferTooSmall=>true,_=>false}
+    assert try {let _=f.decode24_checked(mut b,packet,mut res[..1])?;false} catch {OpusError.BufferTooSmall=>true,_=>false}
+    assert try {let _=d.decode_float_checked(mut a,bad,mut fp)?;false} catch {OpusError.InvalidPacket=>true,_=>false}
+    assert try {let _=f.decode_float_checked(mut b,bad,mut fp)?;false} catch {OpusError.InvalidPacket=>true,_=>false}
+    assert d.last_packet_duration()==0&&f.last_packet_duration()==0
+    for i in 0..960u64 {assert pcm[i]==1234&&res[i]==1234&&fp[i]==1234.0}
+    assert d.decode_checked(mut a,packet,mut pcm)?==960
+    assert f.decode_checked(mut b,packet,mut pcm)?==960
+    assert d.decode24_checked(mut a,packet,mut res)?==960
+    assert f.decode24_checked(mut b,packet,mut res)?==960
+    assert d.decode_float_checked(mut a,packet,mut fp)?==960
+    assert f.decode_float_checked(mut b,packet,mut fp)?==960
+}
+
+test "checked recovery distinguishes invalid duration and output" {
+    let d=OpusDecoder.new_rate_checked(48000,1)?
+    let f=OpusFixedDecoder.new_res24_checked(48000,1)?
+    let a=OpusScratch.new()
+    let b=OpusFixedScratch.new()
+    let pcm=[1234i16;960]
+    let res=[1234i32;960]
+    let fp=[1234f32;960]
+    let bad=[3u8]
+    assert try {let _=d.decode_fec_checked(mut a,[],121,mut pcm)?;false} catch {OpusError.BadArgument=>true,_=>false}
+    assert try {let _=f.decode_fec_checked(mut b,[],121,mut pcm)?;false} catch {OpusError.BadArgument=>true,_=>false}
+    assert try {let _=d.decode_fec24_checked(mut a,[],960,mut res[..1])?;false} catch {OpusError.BufferTooSmall=>true,_=>false}
+    assert try {let _=f.decode_fec24_checked(mut b,[],960,mut res[..1])?;false} catch {OpusError.BufferTooSmall=>true,_=>false}
+    assert try {let _=d.decode_fec_float_checked(mut a,bad,960,mut fp)?;false} catch {OpusError.InvalidPacket=>true,_=>false}
+    assert try {let _=f.decode_fec_float_checked(mut b,bad,960,mut fp)?;false} catch {OpusError.InvalidPacket=>true,_=>false}
+    for i in 0..960u64 {assert pcm[i]==1234&&res[i]==1234&&fp[i]==1234.0}
+    assert d.decode_fec_checked(mut a,[],960,mut pcm)?==960
+    assert f.decode_fec_checked(mut b,[],960,mut pcm)?==960
+    assert d.decode_fec24_checked(mut a,[],960,mut res)?==960
+    assert f.decode_fec24_checked(mut b,[],960,mut res)?==960
+    assert d.decode_fec_float_checked(mut a,[],960,mut fp)?==960
+    assert f.decode_fec_float_checked(mut b,[],960,mut fp)?==960
+}

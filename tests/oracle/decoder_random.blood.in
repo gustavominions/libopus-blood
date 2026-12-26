@@ -1,5 +1,6 @@
 namespace opus
 priv const ORACLE_FEC:bool=false
+priv const ORACLE_CAPACITY:bool=false
 @overflow(wrap)
 pub fn main() -> u8 needs {std.sys.Stdio} fails {std.sys.IoError} {
     let seed:u32=0x69bcae21
@@ -17,11 +18,18 @@ pub fn main() -> u8 needs {std.sys.Stdio} fails {std.sys.IoError} {
                         packet[0]=toc.to_u8()
                         for i in 1..n {seed=celt_rand(seed);packet[i]=(seed>>24).to_u8()}
                         pcm.fill(-12345.0)
-                        let decoded=if ORACLE_FEC {
-                            let samples=rate/400*(1+index%8)
-                            d.decode_fec_float(mut k,if index%5==0 {packet[..0]} else {packet[..n]},samples,mut pcm)
-                        } else {d.decode_float(mut k,packet[..n],mut pcm)}
-                        let got=match decoded {.Some(v)=>v.to_i32(),_=>-1}
+                        let got=try {
+                            if ORACLE_FEC {
+                                let samples=rate/400*(1+index%8)
+                                d.decode_fec_float_checked(mut k,if index%5==0 {packet[..0]} else {packet[..n]},samples,mut pcm)?.to_i32()
+                            } else {
+                                let cap=if ORACLE_CAPACITY {rate/400*(index%49)*ch} else {pcm.len()}
+                                d.decode_float_checked(mut k,packet[..n],mut pcm[..cap])?.to_i32()
+                            }
+                        } catch {
+                            OpusError.BadArgument=>-1,OpusError.BufferTooSmall=>-2,OpusError.InternalError=>-3,OpusError.InvalidPacket=>-4,
+                            OpusError.Unimplemented=>-5,OpusError.InvalidState=>-6,OpusError.AllocationFailed=>-7
+                        }
                         if got>0 {
                             let end=got.to_u64()*ch
                             if end>pcm.len() {return 3}

@@ -1,0 +1,37 @@
+namespace opus
+
+@derive(Copy, Eq)
+pub enum OpusError {
+    BadArgument,
+    BufferTooSmall,
+    InternalError,
+    InvalidPacket,
+    Unimplemented,
+    InvalidState,
+    AllocationFailed,
+}
+
+pub fn OpusError.code(e:OpusError)->i32 {
+    match e {
+        .BadArgument=>-1,
+        .BufferTooSmall=>-2,
+        .InternalError=>-3,
+        .InvalidPacket=>-4,
+        .Unimplemented=>-5,
+        .InvalidState=>-6,
+        .AllocationFailed=>-7,
+    }
+}
+
+pub fn OpusError.message(e:OpusError)->str {opus_strerror(e.code())}
+
+
+priv fn opus_check_config(rate:u64,channels:u64) fails {OpusError} {
+    if channels!=1&&channels!=2 {fail .BadArgument}
+    match rate {8000|12000|16000|24000|48000|96000=>{},_=>fail .BadArgument}
+}
+
+priv fn opus_check_recovery(samples:u64,unit:u64,capacity:u64) fails {OpusError} {
+    if samples==0||samples>48*unit||samples%unit!=0 {fail .BadArgument}
+    if samples>capacity {fail .BufferTooSmall}
+}

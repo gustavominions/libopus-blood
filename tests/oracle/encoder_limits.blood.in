@@ -19,14 +19,18 @@ pub fn main() -> u8 needs {std.sys.Stdio} fails {std.sys.IoError} {
                             let n=rate*units/400
                             for i in 0..n*channels {seed=celt_rand(seed);pcm[i]=((seed>>16).to_i32()-32768).to_i16()}
                             out.fill(0xdd)
-                            let used=match e.encode(mut k,pcm[..n*channels],mut out[..capacity]) {.Some(v)=>v,_=>0}
+                            let status=try {e.encode_checked(mut k,pcm[..n*channels],mut out[..capacity])?.to_i32()} catch {
+                                OpusError.BadArgument=>-1,OpusError.BufferTooSmall=>-2,OpusError.InternalError=>-3,OpusError.InvalidPacket=>-4,
+                                OpusError.Unimplemented=>-5,OpusError.InvalidState=>-6,OpusError.AllocationFailed=>-7
+                            }
+                            let used=if status>0 {status.to_u64()} else {0}
                             if used>capacity {return 3}
                             for v in out[capacity..] {if v!=0xdd {return 3}}
                             let rng=e.final_range()
                             let b=std.bytes.Bytes.with_capacity(2*used+1)
                             if used==0 {b.push_bytes(std.bytes.of_str("-"))} else {for v in out[..used] {b.push_hex(v.to_u64(),2,.Lower)}}
                             let hex=std.text.from_utf8_lossy(b.view_of())
-                            std.sys.Stdio.write_out(std.bytes.of_str("$rate $channels $app $units $capacity $mode $used $rng $hex\n"))?
+                            std.sys.Stdio.write_out(std.bytes.of_str("$rate $channels $app $units $capacity $mode $status $rng $hex\n"))?
                         }
                     }
                 }

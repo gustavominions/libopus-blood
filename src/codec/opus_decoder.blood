@@ -118,6 +118,11 @@ pub fn OpusDecoder.new_rate(rate: u64, channels: u64) -> Option<OpusDecoder> {
     .Some(opus_decoder_new(rate, channels))
 }
 
+pub fn OpusDecoder.new_rate_checked(rate:u64,channels:u64)->OpusDecoder fails {OpusError} {
+    opus_check_config(rate,channels)?
+    match OpusDecoder.new_rate(rate,channels) {.Some(v)=>v,_=>fail .InternalError}
+}
+
 priv fn opus_decoder_new(rate: u64, channels: u64) -> OpusDecoder {
     let celt = celt_decoder_lazy(channels)
     let scale=if rate==96000 {2u64} else {1u64}
@@ -264,6 +269,15 @@ pub fn OpusDecoder.decode(mut d: OpusDecoder, mut k: OpusScratch, packet: [u8], 
     .Some(n)
 }
 
+pub fn OpusDecoder.decode_checked(mut d:OpusDecoder,mut k:OpusScratch,packet:[u8],mut pcm:[i16])->u64 fails {OpusError} {
+    if d.decode(mut k,packet,mut pcm) is .Some(v) {return v}
+    let capacity=pcm.len()/d.channels
+    if capacity==0 {fail .BadArgument}
+    let p=match opus_parse_packet(packet) {.Some(v)=>v,_=>fail .InvalidPacket}
+    if p.count*p.frame*(120*d.scale/d.downsample)/120>capacity {fail .BufferTooSmall}
+    fail .InvalidPacket
+}
+
 @overflow(wrap)
 pub fn OpusDecoder.decode_float(mut d: OpusDecoder, mut k: OpusScratch, packet: [u8], mut pcm: [f32]) -> Option<u64> {
     let p = opus_parse_packet(packet)?
@@ -280,6 +294,15 @@ pub fn OpusDecoder.decode_float(mut d: OpusDecoder, mut k: OpusScratch, packet: 
     .Some(n)
 }
 
+pub fn OpusDecoder.decode_float_checked(mut d:OpusDecoder,mut k:OpusScratch,packet:[u8],mut pcm:[f32])->u64 fails {OpusError} {
+    if d.decode_float(mut k,packet,mut pcm) is .Some(v) {return v}
+    let capacity=pcm.len()/d.channels
+    if capacity==0 {fail .BadArgument}
+    let p=match opus_parse_packet(packet) {.Some(v)=>v,_=>fail .InvalidPacket}
+    if p.count*p.frame*(120*d.scale/d.downsample)/120>capacity {fail .BufferTooSmall}
+    fail .InvalidPacket
+}
+
 pub fn OpusDecoder.decode24(mut d: OpusDecoder, mut k: OpusScratch, packet: [u8], mut pcm: [i32]) -> Option<u64> {
     let p = opus_parse_packet(packet)?
     let n = p.count*p.frame*d.scale/d.downsample
@@ -288,10 +311,25 @@ pub fn OpusDecoder.decode24(mut d: OpusDecoder, mut k: OpusScratch, packet: [u8]
     .Some(n)
 }
 
+pub fn OpusDecoder.decode24_checked(mut d:OpusDecoder,mut k:OpusScratch,packet:[u8],mut pcm:[i32])->u64 fails {OpusError} {
+    if d.decode24(mut k,packet,mut pcm) is .Some(v) {return v}
+    let capacity=pcm.len()/d.channels
+    if capacity==0 {fail .BadArgument}
+    let p=match opus_parse_packet(packet) {.Some(v)=>v,_=>fail .InvalidPacket}
+    if p.count*p.frame*(120*d.scale/d.downsample)/120>capacity {fail .BufferTooSmall}
+    fail .InvalidPacket
+}
+
 pub fn OpusDecoder.decode_fec24(mut d: OpusDecoder, mut k: OpusScratch, packet: [u8], samples: u64, mut pcm: [i32]) -> Option<u64> {
     if samples > pcm.len() / d.channels || !opus_run_fec(mut d, mut k, packet, samples) { return .None }
     opus_write_pcm24(d, k, samples, mut pcm)
     .Some(samples)
+}
+
+pub fn OpusDecoder.decode_fec24_checked(mut d:OpusDecoder,mut k:OpusScratch,packet:[u8],samples:u64,mut pcm:[i32])->u64 fails {OpusError} {
+    if d.decode_fec24(mut k,packet,samples,mut pcm) is .Some(v) {return v}
+    opus_check_recovery(samples,120*d.scale/d.downsample,pcm.len()/d.channels)?
+    fail .InvalidPacket
 }
 
 pub fn OpusDecoder.conceal24(mut d: OpusDecoder, mut k: OpusScratch, samples: u64, mut pcm: [i32]) -> u64 {
@@ -342,6 +380,12 @@ pub fn OpusDecoder.decode_fec(mut d: OpusDecoder, mut k: OpusScratch, packet: [u
     .Some(samples)
 }
 
+pub fn OpusDecoder.decode_fec_checked(mut d:OpusDecoder,mut k:OpusScratch,packet:[u8],samples:u64,mut pcm:[i16])->u64 fails {OpusError} {
+    if d.decode_fec(mut k,packet,samples,mut pcm) is .Some(v) {return v}
+    opus_check_recovery(samples,120*d.scale/d.downsample,pcm.len()/d.channels)?
+    fail .InvalidPacket
+}
+
 pub fn OpusDecoder.decode_fec_float(mut d: OpusDecoder, mut k: OpusScratch, packet: [u8], samples: u64, mut pcm: [f32]) -> Option<u64> {
     if samples > pcm.len() / d.channels || !opus_run_fec(mut d, mut k, packet, samples) { return .None }
     for i in 0..samples {
@@ -349,6 +393,12 @@ pub fn OpusDecoder.decode_fec_float(mut d: OpusDecoder, mut k: OpusScratch, pack
         if d.channels == 2 { pcm[2 * i + 1] = k.pcm1[i] }
     }
     .Some(samples)
+}
+
+pub fn OpusDecoder.decode_fec_float_checked(mut d:OpusDecoder,mut k:OpusScratch,packet:[u8],samples:u64,mut pcm:[f32])->u64 fails {OpusError} {
+    if d.decode_fec_float(mut k,packet,samples,mut pcm) is .Some(v) {return v}
+    opus_check_recovery(samples,120*d.scale/d.downsample,pcm.len()/d.channels)?
+    fail .InvalidPacket
 }
 
 @overflow(wrap)
