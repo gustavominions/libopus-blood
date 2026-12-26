@@ -924,6 +924,104 @@ priv fn celt_cf_radix5(mut x:[CeltFloatComplex],at:u64,m:u64,j:u64,t:[f32],step:
     x[at+j+3*m]=celt_cf_sub(s11,s12)
 }
 
+@derive(Copy)
+priv struct CeltFloatComplex4 {
+    r:simd<f32,4>
+    i:simd<f32,4>
+}
+
+@inline(always)
+priv fn celt_cf_load4(re:[f32],im:[f32],at:u64)->CeltFloatComplex4 {
+    CeltFloatComplex4 {r:std.simd.f32x4.load_slice(re,at),i:std.simd.f32x4.load_slice(im,at)}
+}
+
+@inline(always)
+priv fn celt_cf_twiddle4(offset:u64,m:u64,j:u64,k:u64)->CeltFloatComplex4 {
+    let at=offset+(k-1)*m+j
+    CeltFloatComplex4 {r:std.simd.f32x4.load_slice(CELT_STANDARD_TWIDDLE_R,at),i:std.simd.f32x4.load_slice(CELT_STANDARD_TWIDDLE_I,at)}
+}
+
+@inline(always)
+priv fn celt_cf_store4(mut re:[f32],mut im:[f32],at:u64,v:CeltFloatComplex4) {
+    std.simd.f32x4.store_slice(v.r,mut re,at)
+    std.simd.f32x4.store_slice(v.i,mut im,at)
+}
+
+@inline(always)
+priv fn celt_cf_add4(a:CeltFloatComplex4,b:CeltFloatComplex4)->CeltFloatComplex4 {CeltFloatComplex4 {r:a.r+b.r,i:a.i+b.i}}
+
+@inline(always)
+priv fn celt_cf_sub4(a:CeltFloatComplex4,b:CeltFloatComplex4)->CeltFloatComplex4 {CeltFloatComplex4 {r:a.r-b.r,i:a.i-b.i}}
+
+@inline(always)
+priv fn celt_cf_mul4(a:CeltFloatComplex4,b:CeltFloatComplex4)->CeltFloatComplex4 {
+    CeltFloatComplex4 {r:a.r*b.r-a.i*b.i,i:a.r*b.i+a.i*b.r}
+}
+
+@inline(always)
+priv fn celt_cf_scale4(a:CeltFloatComplex4,b:f32)->CeltFloatComplex4 {
+    CeltFloatComplex4 {r:a.r*b,i:a.i*b}
+}
+
+@inline(always)
+@overflow(wrap)
+priv fn celt_cf_radix4x4(mut re:[f32],mut im:[f32],at:u64,m:u64,j:u64,offset:u64,step:u64) {
+    let base=at+j
+    let a=celt_cf_load4(re,im,base)
+    let b=celt_cf_mul4(celt_cf_load4(re,im,base+m),celt_cf_twiddle4(offset,m,j,1))
+    let c=celt_cf_mul4(celt_cf_load4(re,im,base+2*m),celt_cf_twiddle4(offset,m,j,2))
+    let d=celt_cf_mul4(celt_cf_load4(re,im,base+3*m),celt_cf_twiddle4(offset,m,j,3))
+    let s0=celt_cf_sub4(a,c)
+    let s1=celt_cf_add4(a,c)
+    let s2=celt_cf_add4(b,d)
+    let s3=celt_cf_sub4(b,d)
+    celt_cf_store4(mut re,mut im,base+2*m,celt_cf_sub4(s1,s2))
+    celt_cf_store4(mut re,mut im,base,celt_cf_add4(s1,s2))
+    celt_cf_store4(mut re,mut im,base+m,CeltFloatComplex4 {r:s0.r+s3.i,i:s0.i-s3.r})
+    celt_cf_store4(mut re,mut im,base+3*m,CeltFloatComplex4 {r:s0.r-s3.i,i:s0.i+s3.r})
+}
+
+@inline(always)
+@overflow(wrap)
+priv fn celt_cf_radix3x4(mut re:[f32],mut im:[f32],at:u64,m:u64,j:u64,offset:u64,step:u64) {
+    let base=at+j
+    let a=celt_cf_load4(re,im,base)
+    let b=celt_cf_mul4(celt_cf_load4(re,im,base+m),celt_cf_twiddle4(offset,m,j,1))
+    let c=celt_cf_mul4(celt_cf_load4(re,im,base+2*m),celt_cf_twiddle4(offset,m,j,2))
+    let sum=celt_cf_add4(b,c)
+    let diff=celt_cf_scale4(celt_cf_sub4(b,c),CELT_NATIVE_FFT480[2*step*m+1])
+    let z=CeltFloatComplex4 {r:a.r-sum.r*0.5,i:a.i-sum.i*0.5}
+    celt_cf_store4(mut re,mut im,base,celt_cf_add4(a,sum))
+    celt_cf_store4(mut re,mut im,base+2*m,CeltFloatComplex4 {r:z.r+diff.i,i:z.i-diff.r})
+    celt_cf_store4(mut re,mut im,base+m,CeltFloatComplex4 {r:z.r-diff.i,i:z.i+diff.r})
+}
+
+@inline(always)
+@overflow(wrap)
+priv fn celt_cf_radix5x4(mut re:[f32],mut im:[f32],at:u64,m:u64,j:u64,offset:u64,step:u64) {
+    let base=at+j
+    let a=celt_cf_load4(re,im,base)
+    let b=celt_cf_mul4(celt_cf_load4(re,im,base+m),celt_cf_twiddle4(offset,m,j,1))
+    let c=celt_cf_mul4(celt_cf_load4(re,im,base+2*m),celt_cf_twiddle4(offset,m,j,2))
+    let d=celt_cf_mul4(celt_cf_load4(re,im,base+3*m),celt_cf_twiddle4(offset,m,j,3))
+    let e=celt_cf_mul4(celt_cf_load4(re,im,base+4*m),celt_cf_twiddle4(offset,m,j,4))
+    let s7=celt_cf_add4(b,e)
+    let s10=celt_cf_sub4(b,e)
+    let s8=celt_cf_add4(c,d)
+    let s9=celt_cf_sub4(c,d)
+    let ya=celt_cf_twiddle(CELT_NATIVE_FFT480,step*m)
+    let yb=celt_cf_twiddle(CELT_NATIVE_FFT480,2*step*m)
+    let s5=celt_cf_add4(a,celt_cf_add4(celt_cf_scale4(s7,ya.r),celt_cf_scale4(s8,yb.r)))
+    let s6=CeltFloatComplex4 {r:s10.i*ya.i+s9.i*yb.i,i:-(s10.r*ya.i+s9.r*yb.i)}
+    let s11=celt_cf_add4(a,celt_cf_add4(celt_cf_scale4(s7,yb.r),celt_cf_scale4(s8,ya.r)))
+    let s12=CeltFloatComplex4 {r:s9.i*ya.i-s10.i*yb.i,i:s10.r*yb.i-s9.r*ya.i}
+    celt_cf_store4(mut re,mut im,base,celt_cf_add4(a,celt_cf_add4(s7,s8)))
+    celt_cf_store4(mut re,mut im,base+m,celt_cf_sub4(s5,s6))
+    celt_cf_store4(mut re,mut im,base+4*m,celt_cf_add4(s5,s6))
+    celt_cf_store4(mut re,mut im,base+2*m,celt_cf_add4(s11,s12))
+    celt_cf_store4(mut re,mut im,base+3*m,celt_cf_sub4(s11,s12))
+}
+
 @overflow(wrap)
 priv fn celt_float_fft_impl(mut x:[CeltFloatComplex],n:u64,twiddle:[f32],factors:[u64]) {
     let base=twiddle.len()/2
@@ -951,6 +1049,95 @@ priv fn celt_float_fft_impl(mut x:[CeltFloatComplex],n:u64,twiddle:[f32],factors
     }
 }
 
+@inline(always)
+@overflow(wrap)
+priv fn celt_cf_radix2_planar(mut re:[f32],mut im:[f32],at:u64,m:u64) {
+    for j in 0..m {
+        let ar=re[at+j]
+        let ai=im[at+j]
+        let br=re[at+j+m]
+        let bi=im[at+j+m]
+        let tr=br
+        let ti=bi
+        if m==4 {
+            let g=0.7071067812f32
+            if j==1 {tr=(br+bi)*g;ti=(bi-br)*g}
+            else if j==2 {tr=bi;ti=-br}
+            else if j==3 {tr=(bi-br)*g;ti=-(br+bi)*g}
+        }
+        re[at+j+m]=ar-tr
+        im[at+j+m]=ai-ti
+        re[at+j]=ar+tr
+        im[at+j]=ai+ti
+    }
+}
+
+@inline(always)
+@overflow(wrap)
+priv fn celt_cf_radix4_unit(mut re:[f32],mut im:[f32],at:u64) {
+    let ar=re[at]
+    let ai=im[at]
+    let br=re[at+1]
+    let bi=im[at+1]
+    let cr=re[at+2]
+    let ci=im[at+2]
+    let dr=re[at+3]
+    let di=im[at+3]
+    let s0r=ar-cr
+    let s0i=ai-ci
+    let s1r=ar+cr
+    let s1i=ai+ci
+    let s2r=br+dr
+    let s2i=bi+di
+    let s3r=br-dr
+    let s3i=bi-di
+    re[at+2]=s1r-s2r
+    im[at+2]=s1i-s2i
+    re[at]=s1r+s2r
+    im[at]=s1i+s2i
+    re[at+1]=s0r+s3i
+    im[at+1]=s0i-s3r
+    re[at+3]=s0r-s3i
+    im[at+3]=s0i+s3r
+}
+
+@overflow(wrap)
+priv fn celt_float_fft_planar(mut re:[f32],mut im:[f32],n:u64,factors:[u64]) {
+    let i=factors.len()/2
+    while i>0 {
+        i-=1
+        let p=factors[2*i]
+        let m=factors[2*i+1]
+        let group=m*p
+        let step=480/group
+        match p {
+            2=>{for a in 0..n/group {celt_cf_radix2_planar(mut re,mut im,a*group,m)}},
+            3=>{
+                let offset=match m {4=>CELT_TWIDDLE_3_4,8=>CELT_TWIDDLE_3_8,16=>CELT_TWIDDLE_3_16,32=>CELT_TWIDDLE_3_32,_=>0u64}
+                for a in 0..n/group {
+                    for j in 0..m/4 {celt_cf_radix3x4(mut re,mut im,a*group,m,4*j,offset,step)}
+                }
+            },
+            4=>{
+                if m==1 {for a in 0..n/group {celt_cf_radix4_unit(mut re,mut im,a*group)}}
+                else {
+                    let offset=match m {4=>CELT_TWIDDLE_4_4,8=>CELT_TWIDDLE_4_8,_=>0u64}
+                    for a in 0..n/group {
+                        for j in 0..m/4 {celt_cf_radix4x4(mut re,mut im,a*group,m,4*j,offset,step)}
+                    }
+                }
+            },
+            5=>{
+                let offset=match m {12=>CELT_TWIDDLE_5_12,24=>CELT_TWIDDLE_5_24,48=>CELT_TWIDDLE_5_48,96=>CELT_TWIDDLE_5_96,_=>0u64}
+                for a in 0..n/group {
+                    for j in 0..m/4 {celt_cf_radix5x4(mut re,mut im,a*group,m,4*j,offset,step)}
+                }
+            },
+            _=>{}
+        }
+    }
+}
+
 @overflow(wrap)
 priv fn celt_float_fft_standard(mut f:CeltFft,n:u64) {
     let rev:[i16]=match n {
@@ -965,8 +1152,10 @@ priv fn celt_float_fft_standard(mut f:CeltFft,n:u64) {
         240=>[5u64,48,3,16,4,4,4,1],
         _=>[5u64,96,3,32,4,8,2,4,4,1]
     }
-    let x=[CeltFloatComplex {};480]
-    for i in 0..n {x[rev[i].to_u64()]=CeltFloatComplex {r:f.re[i],i:f.im[i]}}
-    celt_float_fft_impl(mut x,n,CELT_NATIVE_FFT480,factors)
-    for i in 0..n {f.re2[i]=x[i].r;f.im2[i]=x[i].i}
+    for i in 0..n {
+        let at=rev[i].to_u64()
+        f.re2[at]=f.re[i]
+        f.im2[at]=f.im[i]
+    }
+    celt_float_fft_planar(mut f.re2,mut f.im2,n,factors)
 }

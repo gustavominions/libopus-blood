@@ -1590,3 +1590,45 @@ test "quantized theta table matches cosine and log ratio" {
         }
     }
 }
+
+test "fixed fft vector multiply preserves signed q15 rounding" {
+    let seed:u32=0x3e256a19
+    for _ in 0..16384u64 {
+        let a=[0i32;4]
+        let b=[0i32;4]
+        for j in 0..4u64 {
+            seed=celt_rand(seed)
+            a[j]=seed.to_i16().to_i32()
+            seed=celt_rand(seed)
+            b[j]=seed.to_i32()
+        }
+        let v=std.simd.i32x4.to_array(celt_ff_mulq15x4(std.simd.i32x4.from_array(a),std.simd.i32x4.from_array(b)))
+        for j in 0..4u64 {assert v[j]==celt_fix_mul16(a[j],b[j])}
+    }
+    let a=[-32768i32,32767,-1,1]
+    let b=[-2147483647i32-1,2147483647,-2147483647,2147483647]
+    let v=std.simd.i32x4.to_array(celt_ff_mulq15x4(std.simd.i32x4.from_array(a),std.simd.i32x4.from_array(b)))
+    for j in 0..4u64 {assert v[j]==celt_fix_mul16(a[j],b[j])}
+}
+
+test "standard planar fft matches scalar complex butterflies" {
+    let seed:u32=0x539e217a
+    let f=CeltFft {}
+    let x=[CeltFloatComplex {};480]
+    for n in [60u64,120,240,480] {
+        let rev:[i16]=match n {60=>CELT_NATIVE_REV60[..],120=>CELT_NATIVE_REV120[..],240=>CELT_NATIVE_REV240[..],_=>CELT_NATIVE_REV480[..]}
+        let factors:[u64]=match n {60=>[5u64,12,3,4,4,1],120=>[5u64,24,3,8,2,4,4,1],240=>[5u64,48,3,16,4,4,4,1],_=>[5u64,96,3,32,4,8,2,4,4,1]}
+        for trial in 0..64u64 {
+            for j in 0..n {
+                seed=celt_rand(seed)
+                f.re[j]=if trial==0 {std.f32.from_bits(seed&0x80000000)} else {std.f32.from_bits((seed&0x807fffff)|((80+(seed>>24)%80)<<23))}
+                seed=celt_rand(seed)
+                f.im[j]=if trial==0 {std.f32.from_bits(seed&0x80000000)} else {std.f32.from_bits((seed&0x807fffff)|((80+(seed>>24)%80)<<23))}
+                x[rev[j].to_u64()]=CeltFloatComplex {r:f.re[j],i:f.im[j]}
+            }
+            celt_float_fft_impl(mut x[..n],n,CELT_NATIVE_FFT480,factors)
+            celt_float_fft_standard(mut f,n)
+            for j in 0..n {assert f.re2[j].to_bits()==x[j].r.to_bits()&&f.im2[j].to_bits()==x[j].i.to_bits()}
+        }
+    }
+}

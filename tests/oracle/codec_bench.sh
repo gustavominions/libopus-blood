@@ -35,7 +35,6 @@ if [ "$native" = avx2 ]; then
     sed -i 's/^CINCLUDES = /CINCLUDES = . /;s/^SRCS_C = .*/& $(CELT_SOURCES_SSE) $(CELT_SOURCES_SSE2) $(CELT_SOURCES_SSE4_1) $(CELT_SOURCES_AVX2) $(SILK_SOURCES_SSE4_1) $(SILK_SOURCES_AVX2) $(SILK_SOURCES_FLOAT_AVX2)/' "$tmp/opus/Makefile.unix"
 fi
 if [ "${FIXED:-0}" = 1 ]; then
-    test "$bench" = projection
     test "$native" != avx2
     defs="$defs ENABLE_RES24"
     sed -i 's/ -DDISABLE_FLOAT_API//; /SILK_SOURCES += $(SILK_SOURCES_FIXED)/a OPUS_SOURCES += $(OPUS_SOURCES_FLOAT)' "$tmp/opus/Makefile.unix"
@@ -48,7 +47,11 @@ cp "$root/package.blood" "$tmp/blood/"
 cp -R "$root/src" "$tmp/blood/"
 cp "$test_dir/${bench}_bench.blood.in" "$tmp/blood/main.blood"
 if [ "${FIXED:-0}" = 1 ]; then
-    sed -i 's/OpusProjectionEncoder.new_extended/OpusFixedProjectionEncoder.new_extended_res24/;s/OpusProjectionDecoder.new_extended/OpusFixedProjectionDecoder.new_extended_res24/' "$tmp/blood/main.blood"
+    case "$bench" in
+        codec) sed -i 's/OpusEncoder.new(/OpusFixedEncoder.new_res24(/;s/OpusDecoder.new_rate(/OpusFixedDecoder.new_res24(/;s/OpusEncScratch/OpusFixedEncScratch/;s/OpusScratch/OpusFixedScratch/' "$tmp/blood/main.blood" ;;
+        multistream) sed -i 's/OpusMultiEncoder.new_surround/OpusFixedMultiEncoder.new_surround_res24/;s/OpusMultiDecoder.new_surround/OpusFixedMultiDecoder.new_surround_res24/' "$tmp/blood/main.blood" ;;
+        projection) sed -i 's/OpusProjectionEncoder.new_extended/OpusFixedProjectionEncoder.new_extended_res24/;s/OpusProjectionDecoder.new_extended/OpusFixedProjectionDecoder.new_extended_res24/' "$tmp/blood/main.blood" ;;
+    esac
 fi
 if [ "${BLOOD_PARALLEL:-0}" = 1 ]; then
     test "$bench" = projection
