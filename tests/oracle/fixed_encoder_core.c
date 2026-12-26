@@ -22,8 +22,8 @@ int main(void)
             check(opus_custom_encoder_ctl(e,OPUS_SET_COMPLEXITY(9)));
             check(opus_custom_encoder_ctl(e,OPUS_SET_VBR(vbr)));
             printf("test \"native fixed core encoder %d %d %d %d %d\" {\n",rate,lm,ch,start,vbr);
-            printf("    let mode=match celt_mode_new(48000,960) { .Some(m)=>m, .None=>{ assert false; return } }\n");
-            printf("    let m=match celt_fixed_mdct_new(mode) { .Some(m)=>m, .None=>{ assert false; return } }\n");
+            printf("    let owned=match celt_mode_new(48000,960) { .Some(m)=>m, .None=>{ assert false; return } }\n");
+            printf("    let mode=celt_mode_view(owned,CELT_STATIC_MODE_TABLES)\n    let m=match celt_fixed_mdct_new(mode) { .Some(m)=>m, .None=>{ assert false; return } }\n");
             printf("    let e=celt_fixed_encoder_new(mode,%d)\n    let k=CeltFixedEncScratch {}\n",ch);
             printf("    e.signalling=false\n    e.start=%d\n    e.upsample=%d\n    e.bitrate=%d\n    e.complexity=9\n    e.vbr=%s\n",start,up,64000*ch,vbr?"true":"false");
             printf("    let pcm=[0i16;%d]\n    let seed:u32=0x376d9c0f\n",count*ch);

@@ -114,3 +114,27 @@ test "fixed custom float conversion and loss recovery" {
         }
     } else {assert false}
 }
+
+test "fixed custom reset retains warm history" {
+    for rate in [32000u64,48000] {
+        let mode=match OpusCustomMode.new_rate(rate,480,2) {.Some(v)=>v,_=>{assert false;return}}
+        let enc=match OpusCustomFixedEncoder.new(mode) {.Some(v)=>v,_=>{assert false;return}}
+        let dec=match OpusCustomFixedDecoder.new(mode) {.Some(v)=>v,_=>{assert false;return}}
+        let fresh=match OpusCustomFixedDecoder.new(mode) {.Some(v)=>v,_=>{assert false;return}}
+        let pcm=[0i32;960]
+        let x=[0i32;960]
+        let y=[0i32;960]
+        let packet=[0u8;1276]
+        let seed=0x7ea14939u32
+        for i in 0..960u64 {seed=celt_rand(seed);pcm[i]=(seed.to_i32()>>12)}
+        let size=match enc.encode24(pcm,mut packet) {.Some(v)=>v,_=>{assert false;return}}
+        assert dec.decode24(packet[..size],mut x)==.Some(480)
+        let cap=dec.codec.mem.cap()
+        assert cap>0
+        dec.reset()
+        assert dec.codec.mem.is_empty()&&dec.codec.mem.cap()==cap
+        assert dec.decode24(packet[..size],mut x)==.Some(480)
+        assert fresh.decode24(packet[..size],mut y)==.Some(480)
+        assert x==y&&dec.final_range()==fresh.final_range()&&dec.codec.mem.cap()==cap
+    }
+}

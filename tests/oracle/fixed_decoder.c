@@ -41,8 +41,8 @@ static void emit(int rate,int n,int channels,int coded,int lm,int signalling,int
         printf("    d.set_signalling(%s)\n    assert d.set_channels(%d)\n    assert d.set_bands(%d,%d)\n",signalling?"true":"false",coded,start,m->effEBands);
         printf("    assert d.lookahead()==%d\n",m->overlap);
     } else {
-        printf("    let mode=match celt_mode_new(%d,%d) { .Some(m)=>m, .None=>{ assert false; return } }\n",rate,n);
-        printf("    let m=match celt_fixed_mdct_new(mode) { .Some(m)=>m, .None=>{ assert false; return } }\n");
+        printf("    let owned=match celt_mode_new(%d,%d) { .Some(m)=>m, .None=>{ assert false; return } }\n",rate,n);
+        printf("    let mode=celt_mode_view(owned,CELT_STATIC_MODE_TABLES)\n    let m=match celt_fixed_mdct_new(mode) { .Some(m)=>m, .None=>{ assert false; return } }\n");
         printf("    let d=celt_fixed_decoder_new(mode,%d)\n    let k=CeltFixedDecoderScratch {}\n    let pcm=[0i16;%d]\n",channels,count*channels/down);
         printf("    d.signalling=%s\n    d.coded=%d\n    d.downsample=%d\n    d.start=%d\n",signalling?"true":"false",coded,down,start);
     }

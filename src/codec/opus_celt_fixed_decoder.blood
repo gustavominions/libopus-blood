@@ -88,18 +88,21 @@ priv fn celt_fixed_decoder_lazy(mode:CeltModeView,chans:u64)->CeltFixedDecoder {
     CeltFixedDecoder {chans,coded:chans,no_inversion:chans==1,end:mode.effective,mem:Vec.new<i32>()}
 }
 
+priv const CELT_FIXED_ZERO_HISTORY:[i32;8672]=[0;8672]
+
 priv fn celt_fixed_decoder_prepare(mut s:CeltFixedDecoder,mode:CeltModeView) {
-    if s.mem.is_empty() {s.mem=Vec.filled(s.chans*(celt_view_history(mode)+mode.overlap),0i32)}
+    if s.mem.is_empty() {
+        let n=s.chans*(celt_view_history(mode)+mode.overlap)
+        if s.mem.cap()>=n&&n<=CELT_FIXED_ZERO_HISTORY.len() {
+            s.mem.items.copy_from_slice(0,CELT_FIXED_ZERO_HISTORY[..n],0,n)
+        } else {s.mem=Vec.filled(n,0i32)}
+    }
 }
 
 priv fn celt_fixed_decoder_reset(mut s:CeltFixedDecoder,mode:CeltModeView) {
     let c=celt_fixed_decoder_lazy(mode,s.chans)
     let history=move s.mem
-    let size=s.chans*(celt_view_history(mode)+mode.overlap)
-    if !history.is_empty() {
-        if history.len()!=size {history=Vec.filled(size,0i32)}
-        else {history.items.fill(0)}
-    }
+    history.clear()
     c.mem=history
     c.signalling=s.signalling
     c.coded=s.coded
