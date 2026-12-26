@@ -16,8 +16,13 @@ python3 "$root/tools/pack_models.py" "$model" "$tmp/blood/weights_blob_dred_deco
 tar -xzf "$model" -C "$opus" --wildcards 'dnn/*.c' 'dnn/*.h'
 sed -i '/^include opus_sources.mk/a include lpcnet_sources.mk\nOPUS_SOURCES += $(DNN_SOURCES) $(DEEP_PLC_SOURCES) $(DRED_SOURCES)' "$opus/Makefile.unix"
 sed -i '/^CFLAGS := -DUSE_ALLOCA/a CFLAGS += -DENABLE_DRED -DENABLE_DEEP_PLC -DDISABLE_DEBUG_FLOAT -DHAVE_LRINTF -U__SSE__ -U__SSE2__ -U__AVX__ -U__AVX2__ -I. -Idnn -Isrc' "$opus/Makefile.unix"
+flags=
+if [ "${QEXT96:-0}" = 1 ]; then
+    flags=-DORACLE_QEXT96
+    sed -i '/^CFLAGS := -DUSE_ALLOCA/a CFLAGS += -DENABLE_QEXT' "$opus/Makefile.unix"
+fi
 make -s -C "$opus" -f Makefile.unix -j"${JOBS:-4}" libopus.a
-cc -O2 -I"$opus/include" -I"$opus/dnn" -I"$opus/celt" "$test_dir/dred_decode.c" "$opus/libopus.a" -lm -o "$tmp/native"
+cc -O2 $flags -I"$opus/include" -I"$opus/dnn" -I"$opus/celt" "$test_dir/dred_decode.c" "$opus/libopus.a" -lm -o "$tmp/native"
 cc -O2 -I"$opus/include" -I"$opus/dnn" -I"$opus/celt" "$test_dir/celt_neural.c" "$opus/libopus.a" -lm -o "$tmp/resample"
 cp "$root/package.blood" "$tmp/blood/"
 cp -R "$root/src" "$tmp/blood/"
@@ -45,6 +50,8 @@ JS
     diff -u "$tmp/expected" "$tmp/actual"
     printf 'dred native/wasm recovery matches exactly\n'
 fi
-cp "$test_dir/celt_neural.blood.in" main.blood
-blood run --release opus.main > "$tmp/values"
-"$tmp/resample" weights_blob_dred_decode.bin < "$tmp/values"
+if [ "${QEXT96:-0}" != 1 ]; then
+    cp "$test_dir/celt_neural.blood.in" main.blood
+    blood run --release opus.main > "$tmp/values"
+    "$tmp/resample" weights_blob_dred_decode.bin < "$tmp/values"
+fi

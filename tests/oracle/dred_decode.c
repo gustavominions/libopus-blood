@@ -8,10 +8,16 @@
 static uint32_t next(uint32_t *s){return *s=1664525u*(*s)+1013904223u;}
 int main(void)
 {
+#ifdef ORACLE_QEXT96
+    for(int trial=0;trial<16;trial++){
+        int rate=96000,ch=1+trial/2%2,n=rate/(trial/4%2?100:50),err;
+        int use_dred=trial%2,complexity=trial/8?9:0;
+#else
     int rates[]={8000,12000,16000,24000,48000};
     for(int trial=0;trial<80;trial++){
         int rate=rates[trial%5],ch=1+(trial/5)%2,n=rate/(trial/10%2?100:50),err;
         int use_dred=trial/20%2,complexity=trial/40?9:0;
+#endif
         OpusEncoder *e=opus_encoder_create(rate,ch,OPUS_APPLICATION_RESTRICTED_LOWDELAY,&err);
         if(!e)return 1;
         opus_encoder_ctl(e,OPUS_SET_BITRATE(64000*ch));
@@ -19,12 +25,12 @@ int main(void)
         opus_encoder_ctl(e,OPUS_SET_DRED_DURATION(100));
         opus_encoder_ctl(e,OPUS_SET_VBR_CONSTRAINT(0));
         uint32_t seed=0x56a9b18f+trial;
-        int16_t pcm[1920];
-        unsigned char packets[24][1500];
+        int16_t pcm[3840];
+        unsigned char packets[24][4096];
         int len[24];
         for(int i=0;i<24;i++){
             for(int j=0;j<n*ch;j++)pcm[j]=(int32_t)(next(&seed)>>16)-32768;
-            len[i]=opus_encode(e,pcm,n,packets[i],1500);
+            len[i]=opus_encode(e,pcm,n,packets[i],rate==96000?4096:1500);
             if(len[i]<0)return 2;
         }
         opus_encoder_destroy(e);

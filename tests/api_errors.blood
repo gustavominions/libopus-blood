@@ -186,3 +186,14 @@ test "checked dred distinguishes absence and errors" {
     assert try {let _=d.decode_dred_checked(mut k,f,-1,120,mut out)?;false} catch {OpusError.BadArgument=>true,_=>false}
     for v in out {assert v==123}
 }
+
+test "dred 96k falls back to classic celt concealment" {
+    let d=OpusDecoder.new_rate_checked(96000,1)?
+    let k=OpusScratch.new()
+    let f=DredFeatures.new()
+    let out=[123i16;240]
+    assert d.decode_dred_checked(mut k,f,0,240,mut out)?==240
+    assert d.last_packet_duration()==240&&d.final_range()==0
+    for v in out {assert v==0}
+    assert try {let _=d.decode_dred_checked(mut k,f,0,120,mut out)?;false} catch {OpusError.BadArgument=>true,_=>false}
+}
