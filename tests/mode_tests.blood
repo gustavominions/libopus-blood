@@ -1770,3 +1770,20 @@ test "direct fixed preemphasis matches scalar rounding" {
         }
     }
 }
+
+test "fixed mdct vector headroom matches scalar" {
+    let x=[0i32;1920]
+    let seed:u32=0x71b23cc8
+    for n in [0u64,1,7,8,9,31,120,240,480,960,1920] {
+        for trial in 0..64u64 {
+            for i in 0..n {
+                seed=celt_rand(seed)
+                x[i]=if trial==0 {-2147483647i32} else if trial==1 {2147483647i32} else {fix_max(-2147483647,seed.to_i32()>>(trial%32).to_i32())}
+            }
+            let (a,b)=mdct_backward_stats(x[..n],false)
+            let (c,d)=mdct_backward_stats(x[..n],true)
+            assert a==c
+            assert b==d
+        }
+    }
+}

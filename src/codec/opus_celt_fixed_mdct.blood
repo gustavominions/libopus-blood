@@ -182,6 +182,49 @@ priv fn mdct_backward_overlap4(window:[i16],ov:u64,i:u64,mut out:[i32]) {
     for k in 0..4u64 {out[j-k]=right[k]}
 }
 
+@inline(always)
+@overflow(wrap)
+priv fn mdct_backward_stats_scalar(x:[i32])->(i32,i32) {
+    let peak:i32=0
+    let sum=x.len().to_i32()
+    for v in x {peak=fix_max(peak,v.abs());sum+=(v>>11).abs()}
+    (peak,sum)
+}
+
+@inline(always)
+@overflow(wrap)
+priv fn mdct_backward_stats(x:[i32],vector:bool)->(i32,i32) {
+    let n=x.len()
+    let peak:i32=0
+    let sum=n.to_i32()
+    if vector {
+        let zero=std.simd.i32x8.splat(0)
+        let shift=std.simd.i32x8.splat(11)
+        let peaks=zero
+        let sums=zero
+        let signs=zero
+        let at=0u64
+        while at+8<=n {
+            let v=std.simd.i32x8.load_slice(x,at)
+            let a=std.simd.i32x8.select(v<zero,zero-v,v)
+            let q=v>>shift
+            signs=signs|a
+            peaks=std.simd.i32x8.select(a>peaks,a,peaks)
+            sums+=std.simd.i32x8.select(q<zero,zero-q,q)
+            at+=8
+        }
+        let pp=std.simd.i32x8.to_array(peaks)
+        let invalid=std.simd.i32x8.to_array(signs)
+        let ss=std.simd.i32x8.to_array(sums)
+        for i in 0..8u64 {
+            if invalid[i]<0 {return mdct_backward_stats_scalar(x)}
+            peak=fix_max(peak,pp[i]);sum+=ss[i]
+        }
+        for i in at..n { peak=fix_max(peak,x[i].abs()); sum+=(x[i]>>11).abs() }
+    } else {return mdct_backward_stats_scalar(x)}
+    (peak,sum)
+}
+
 @overflow(wrap)
 priv fn celt_fixed_mdct_backward(m: CeltFixedMdct,mut k: CeltFixedMdctScratch,x: [i32],lm: u64,mut out: [i32]) -> bool {
     if lm>m.max_lm { return false }
@@ -197,9 +240,7 @@ priv fn celt_fixed_mdct_backward(m: CeltFixedMdct,mut k: CeltFixedMdctScratch,x:
         if wide&&lm==m.max_lm {QEXT_MDCT1920_FIRST[..]} else {QEXT_MDCT960[..]}
     } else {m.qtrig[..]}
     if wide&&lm!=m.max_lm {t-=1920}
-    let peak:i32=0
-    let sum=n.to_i32()
-    for i in 0..n { peak=fix_max(peak,x[i].abs()); sum+=(x[i]>>11).abs() }
+    let (peak,sum)=mdct_backward_stats(x[..n],wide)
     let pre=fix_max(0,29-celt_fix_logi(1+peak))
     let post=fix_min(pre,fix_max(0,19-celt_fix_logi(sum.abs())))
     let i=0u64
