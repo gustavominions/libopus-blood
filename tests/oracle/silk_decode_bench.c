@@ -6,12 +6,13 @@
 #include "opus.h"
 #include "opus_private.h"
 
-static int generate(int rate,int ch,int ms,const char *path,int out_rate)
+static int generate(int rate,int ch,int ms,const char *path,int out_rate,int force_stereo)
 {
     int n=rate*ms/1000,err,period=rate/125;
     OpusEncoder *e=opus_encoder_create(rate,ch,OPUS_APPLICATION_VOIP,&err);
     if(!e||err)return 1;
     opus_encoder_ctl(e,OPUS_SET_FORCE_MODE(MODE_SILK_ONLY));
+    if(force_stereo&&opus_encoder_ctl(e,OPUS_SET_FORCE_CHANNELS(2)))return 1;
     opus_encoder_ctl(e,OPUS_SET_BANDWIDTH(rate==8000?OPUS_BANDWIDTH_NARROWBAND:rate==12000?OPUS_BANDWIDTH_MEDIUMBAND:OPUS_BANDWIDTH_WIDEBAND));
     opus_encoder_ctl(e,OPUS_SET_BITRATE(24000*ch));
     opus_encoder_ctl(e,OPUS_SET_COMPLEXITY(5));
@@ -26,10 +27,18 @@ static int generate(int rate,int ch,int ms,const char *path,int out_rate)
         for(int i=0;i<n;i++){
             int phase=(f*n+i)%period,p=phase<period/2?phase:period-phase;
             int tri=48000*p/period-12000;
-            for(int c=0;c<ch;c++){seed=1664525u*seed+1013904223u;pcm[i*ch+c]=tri+((int16_t)(seed>>16)>>6)/(c+1);}
+            for(int c=0;c<ch;c++){
+                int v=tri;
+                if(force_stereo&&c==1){
+                    int p2=rate/193,phase2=(f*n+i)%p2;
+                    v=48000*(phase2<p2/2?phase2:p2-phase2)/p2-12000;
+                }
+                seed=1664525u*seed+1013904223u;
+                pcm[i*ch+c]=v+((int16_t)(seed>>16)>>6)/(c+1);
+            }
         }
         int bytes=opus_encode(e,pcm,n,packet,sizeof(packet));
-        if(bytes<1)return 4;
+        if(bytes<1||(force_stereo&&opus_packet_get_nb_channels(packet)!=2))return 4;
         uint32_t len=bytes;
         if(fwrite(&len,4,1,out)!=1||fwrite(packet,1,len,out)!=len)return 3;
     }
@@ -68,7 +77,7 @@ static int decode(const char *path,int loss)
 
 int main(int argc,char **argv)
 {
-    if((argc==6||argc==7)&&strcmp(argv[1],"generate")==0)return generate(atoi(argv[2]),atoi(argv[3]),atoi(argv[4]),argv[5],argc==7?atoi(argv[6]):atoi(argv[2]));
+    if((argc==6||argc==7||argc==8)&&strcmp(argv[1],"generate")==0)return generate(atoi(argv[2]),atoi(argv[3]),atoi(argv[4]),argv[5],argc>=7?atoi(argv[6]):atoi(argv[2]),argc==8?atoi(argv[7]):0);
     if(argc==4&&strcmp(argv[1],"decode")==0)return decode(argv[2],strcmp(argv[3],"loss")==0);
     return 1;
 }

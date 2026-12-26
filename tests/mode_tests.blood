@@ -3634,3 +3634,55 @@ test "silk downsample vector taps preserve per product rounding" {
         }}
     }}
 }
+
+@overflow(wrap)
+priv fn silk_mid_side_ref(mut s: SilkDecoder, mut x0: [i16; 322], mut x1: [i16; 322], pred: [i32; 2], fs: u64, len: u64) {
+    x0[0] = s.mid[0]
+    x0[1] = s.mid[1]
+    x1[0] = s.side[0]
+    x1[1] = s.side[1]
+    s.mid = [x0[len], x0[len + 1]]
+    s.side = [x1[len], x1[len + 1]]
+    let ramp = 8 * fs
+    let denom = 65536 / ramp.to_i32()
+    let p0 = s.pred_prev_q13[0]
+    let p1 = s.pred_prev_q13[1]
+    let d0 = fix_round(fix_mulbb(pred[0] - p0, denom), 16)
+    let d1 = fix_round(fix_mulbb(pred[1] - p1, denom), 16)
+    for i in 0..len {
+        if i < ramp {
+            p0 += d0
+            p1 += d1
+        } else {
+            p0 = pred[0]
+            p1 = pred[1]
+        }
+        let m = x0[i + 1].to_i32()
+        let sum = (x0[i].to_i32() + x0[i + 2].to_i32() + (m << 1)) << 9
+        sum = fix_mlawb(x1[i + 1].to_i32() << 8, sum, p0)
+        sum = fix_mlawb(sum, m << 11, p1)
+        x1[i + 1] = fix_sat16(fix_round(sum, 8))
+    }
+    s.pred_prev_q13 = pred
+    for i in 1..len + 1 {
+        let m = x0[i].to_i32()
+        let d = x1[i].to_i32()
+        x0[i] = fix_sat16(m + d)
+        x1[i] = fix_sat16(m - d)
+    }
+}
+
+test "silk stereo vector predictor preserves transitions and saturation" {
+    let seed=0xa59c37c1u32
+    let a=[0i16;322];let b=[0i16;322];let c=[0i16;322];let d=[0i16;322]
+    let s=SilkDecoder.new(2,48);let r=SilkDecoder.new(2,48)
+    for fs in [8u64,12,16] {for len in [1u64,7,8,9,40,63,64,65,80,96,127,128,129,160,240,320] {
+        for t in 0..16u64 {
+            for i in 0..322u64 {seed=celt_rand(seed);a[i]=seed.to_i16();c[i]=a[i];seed=celt_rand(seed);b[i]=seed.to_i16();d[i]=b[i]}
+            seed=celt_rand(seed);let p0=seed.to_i16().to_i32();seed=celt_rand(seed);let p1=seed.to_i16().to_i32()
+            silk_mid_side(mut s,mut a,mut b,[p0,p1],fs,len)
+            silk_mid_side_ref(mut r,mut c,mut d,[p0,p1],fs,len)
+            assert a==c&&b==d&&s.mid==r.mid&&s.side==r.side&&s.pred_prev_q13==r.pred_prev_q13
+        }
+    }}
+}

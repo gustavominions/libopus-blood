@@ -1,0 +1,24 @@
+namespace opus
+@overflow(wrap)
+pub fn main()->u8 needs {std.sys.Stdio,std.sys.Env} fails {std.sys.IoError} {
+    let args=std.os.args()
+    if args.len()!=2 {return 1}
+    let fs=std.num.parse_u64(args[0])??0
+    let ms=std.num.parse_u64(args[1])??0
+    let n=fs*ms
+    if n==0||n>320 {return 2}
+    let seed=0x48c0a332u32
+    let a=[0i16;322];let b=[0i16;322];let x=[0i16;322];let y=[0i16;322]
+    let s=SilkDecoder.new(2,48)
+    for i in 0..322u64 {seed=celt_rand(seed);a[i]=seed.to_i16();seed=celt_rand(seed);b[i]=seed.to_i16()}
+    let h=14695981039346656037u64
+    for f in 0..65536u64 {
+        seed=celt_rand(seed);a[f%n+2]=seed.to_i16()
+        for i in 2..n+2 {x[i]=a[i];y[i]=b[i]}
+        seed=celt_rand(seed);let p0=seed.to_i16().to_i32()>>2;seed=celt_rand(seed);let p1=seed.to_i16().to_i32()>>2
+        silk_mid_side(mut s,mut x,mut y,[p0,p1],fs,n)
+        h=(h^x[1+f%n].to_u16().to_u64()^y[1+f%n].to_u16().to_u64())*1099511628211
+    }
+    std.sys.Stdio.write_out(std.bytes.of_str("$h\n"))?
+    0
+}

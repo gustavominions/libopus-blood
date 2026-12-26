@@ -64,12 +64,13 @@ names = ["c", "port"]
 if os.path.exists(f"{root}/base.bin"):
     names.insert(1, "base")
 qext = os.environ.get("QEXT96") == "1"
+force_stereo = os.environ.get("FORCE_STEREO") == "1"
 for rate in ((8000,12000,16000) if qext else (8000,12000,16000,48000)):
     out_rate = 96000 if qext else rate
-    for ch in (1, 2):
+    for ch in ((2,) if force_stereo else (1,2)):
         for ms in (10, 20):
             path = f"{root}/packets"
-            subprocess.check_call([f"{root}/c", "generate", str(rate), str(ch), str(ms), path, str(out_rate)])
+            subprocess.check_call([f"{root}/c", "generate", str(rate), str(ch), str(ms), path, str(out_rate), str(int(force_stereo))])
             for loss in ("normal", "loss"):
                 times = {name: [] for name in names}
                 hashes = {}

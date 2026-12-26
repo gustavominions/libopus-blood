@@ -248,6 +248,19 @@ priv fn silk_read_header(mut s: SilkDecoder, mut r: OpusRange, channels: u64, sk
     }
 }
 
+@inline(always)
+@overflow(wrap)
+priv fn silk_mid_side8(x0:[i16],mut x1:[i16],i:u64,p0:simd<i32,8>,p1:simd<i32,8>) {
+    let m=std.simd.i32x8.widen_i16(std.simd.i16x8.load_slice(x0,i+1))
+    let a=std.simd.i32x8.widen_i16(std.simd.i16x8.load_slice(x0,i))
+    let b=std.simd.i32x8.widen_i16(std.simd.i16x8.load_slice(x0,i+2))
+    let sum=(a+b+(m<<std.simd.i32x8.splat(1)))<<std.simd.i32x8.splat(9)
+    let shift=std.simd.i32x8.splat(16)
+    let v=(std.simd.i32x8.widen_i16(std.simd.i16x8.load_slice(x1,i+1))<<std.simd.i32x8.splat(8))+silk_mulwb8(sum,(p0<<shift)>>shift)+silk_mulwb8(m<<std.simd.i32x8.splat(11),(p1<<shift)>>shift)
+    let q=std.simd.i32x8.to_array(std.simd.i32x8.clamp(((v>>std.simd.i32x8.splat(7))+std.simd.i32x8.splat(1))>>std.simd.i32x8.splat(1),-32768,32767))
+    std.simd.i16x8.store_slice(std.simd.i16x8.from_array([q[0].to_i16(),q[1].to_i16(),q[2].to_i16(),q[3].to_i16(),q[4].to_i16(),q[5].to_i16(),q[6].to_i16(),q[7].to_i16()]),mut x1,i+1)
+}
+
 /// Mid/side to left/right with a smooth predictor change over 8 ms.
 @overflow(wrap)
 priv fn silk_mid_side(mut s: SilkDecoder, mut x0: [i16; 322], mut x1: [i16; 322], pred: [i32; 2], fs: u64, len: u64) {
@@ -263,25 +276,39 @@ priv fn silk_mid_side(mut s: SilkDecoder, mut x0: [i16; 322], mut x1: [i16; 322]
     let p1 = s.pred_prev_q13[1]
     let d0 = fix_round(fix_mulbb(pred[0] - p0, denom), 16)
     let d1 = fix_round(fix_mulbb(pred[1] - p1, denom), 16)
-    for i in 0..len {
-        if i < ramp {
-            p0 += d0
-            p1 += d1
-        } else {
-            p0 = pred[0]
-            p1 = pred[1]
-        }
-        let m = x0[i + 1].to_i32()
-        let sum = (x0[i].to_i32() + x0[i + 2].to_i32() + (m << 1)) << 9
-        sum = fix_mlawb(x1[i + 1].to_i32() << 8, sum, p0)
-        sum = fix_mlawb(sum, m << 11, p1)
-        x1[i + 1] = fix_sat16(fix_round(sum, 8))
+    let i=0u64
+    let lanes=std.simd.i32x8.from_array([1,2,3,4,5,6,7,8])
+    let step0=lanes*std.simd.i32x8.splat(d0)
+    let step1=lanes*std.simd.i32x8.splat(d1)
+    while i+8<=len&&i+8<=ramp {
+        silk_mid_side8(x0,mut x1,i,std.simd.i32x8.splat(p0)+step0,std.simd.i32x8.splat(p1)+step1)
+        p0+=8*d0;p1+=8*d1;i+=8
+    }
+    while i+8<=len&&i>=ramp {
+        silk_mid_side8(x0,mut x1,i,std.simd.i32x8.splat(pred[0]),std.simd.i32x8.splat(pred[1]))
+        i+=8
+    }
+    while i<len {
+        if i<ramp {p0+=d0;p1+=d1} else {p0=pred[0];p1=pred[1]}
+        let m=x0[i+1].to_i32()
+        let sum=(x0[i].to_i32()+x0[i+2].to_i32()+(m<<1))<<9
+        sum=fix_mlawb(x1[i+1].to_i32()<<8,sum,p0)
+        sum=fix_mlawb(sum,m<<11,p1)
+        x1[i+1]=fix_sat16(fix_round(sum,8))
+        i+=1
     }
     s.pred_prev_q13 = pred
-    for i in 1..len + 1 {
-        let m = x0[i].to_i32()
-        let d = x1[i].to_i32()
-        x0[i] = fix_sat16(m + d)
-        x1[i] = fix_sat16(m - d)
+    i=1
+    while i+8<=len+1 {
+        let m=std.simd.i16x8.load_slice(x0,i)
+        let d=std.simd.i16x8.load_slice(x1,i)
+        std.simd.i16x8.store_slice(std.simd.i16x8.sat_add(m,d),mut x0,i)
+        std.simd.i16x8.store_slice(std.simd.i16x8.sat_sub(m,d),mut x1,i)
+        i+=8
+    }
+    while i<len+1 {
+        let m=x0[i].to_i32();let d=x1[i].to_i32()
+        x0[i]=fix_sat16(m+d);x1[i]=fix_sat16(m-d)
+        i+=1
     }
 }
