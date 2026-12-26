@@ -777,7 +777,7 @@ test "dred packet extension framing" {
         assert e.dred_duration()==104
         assert !e.set_dred_duration(105)
         e.reset()
-        assert e.dred_duration()==104
+        assert e.dred_duration()==0
     } else {assert false}
 }
 
@@ -3441,4 +3441,20 @@ test "energy mask resets with codec state while lfe persists" {
     assert !custom.codec.has_mask&&!custom_fixed.codec.has_mask
     assert !e.energy_masking&&!e.celt.has_mask&&!f.state.energy_masking&&!f.state.celt.has_mask
     assert custom.codec.lfe&&custom_fixed.codec.lfe&&e.lfe&&f.state.lfe
+}
+
+test "dred control changes retain history until a disabled frame or reset" {
+    let e=match OpusEncoder.new(48000,1,.Audio) {.Some(v)=>v,_=>{assert false;return}}
+    let state=match DredStreamState.new(48000,1) {.Some(v)=>v,_=>{assert false;return}}
+    state.fill=3
+    e.dred_state.push(state)
+    assert e.set_dred_duration(100)&&e.set_dred_duration(0)&&e.set_dred_duration(100)
+    assert e.dred_state[0].fill==3
+    assert e.set_dred_duration(0)
+    let pcm=[0i16;960];let out=[0u8;1276];let k=OpusEncScratch.new()
+    assert e.encode(mut k,pcm,mut out) is .Some(_)
+    assert e.dred_state[0].fill==0
+    assert e.set_dred_duration(104)
+    e.reset()
+    assert e.dred_duration()==0&&e.dred_state[0].fill==0
 }

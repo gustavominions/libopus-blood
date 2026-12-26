@@ -404,10 +404,11 @@ pub fn OpusEncoder.load_dred_model(mut e:OpusEncoder,w:NeuralWeights) -> bool {
         e.dred_model.clear()
         if e.dred_model.cap()==0 {e.dred_model=Vec.with_capacity<DredStreamModel>(1)}
         e.dred_model.push(m)
-        e.dred_state.clear()
-        if DredStreamState.new(e.rate,e.channels) is .Some(s) {
-            if e.dred_state.cap()==0 {e.dred_state=Vec.with_capacity<DredStreamState>(1)}
-            e.dred_state.push(s)
+        if e.dred_state.is_empty() {
+            if DredStreamState.new(e.rate,e.channels) is .Some(s) {
+                if e.dred_state.cap()==0 {e.dred_state=Vec.with_capacity<DredStreamState>(1)}
+                e.dred_state.push(s)
+            }
         }
         return true
     }
@@ -417,9 +418,6 @@ pub fn OpusEncoder.load_dred_model(mut e:OpusEncoder,w:NeuralWeights) -> bool {
 pub fn OpusEncoder.set_dred_duration(mut e:OpusEncoder,duration:u64) -> bool {
     if duration>104 {return false}
     e.dred_duration=duration
-    if duration==0 {
-        if !e.dred_state.is_empty() {e.dred_state[0].clear_history()}
-    }
     true
 }
 
@@ -443,6 +441,7 @@ pub fn OpusEncoder.set_energy_mask(mut e:OpusEncoder,mask:[f32])->bool {
 
 pub fn OpusEncoder.reset(mut e: OpusEncoder) {
     if !e.dred_state.is_empty() {e.dred_state[0].reset()}
+    e.dred_duration=0
     e.s = OpusEncState { stream_channels:e.channels,voice:e.s.voice }
     e.energy_masking=false
     e.delay=[0f32;1920]
@@ -1477,12 +1476,10 @@ priv fn enc_frame(
         e.s.hp=[0.0;4]
     }
 
-    if e.dred_duration>0 {
-        if !e.dred_model.is_empty() {
-            if !e.dred_state.is_empty() {
-                let _=dred_stream_update(mut e.dred_state[0],e.dred_model[0],k.pcm[new..end],ahead,active.to_u8())
-            }
-        }
+    if !e.dred_state.is_empty() {
+        if e.dred_duration>0&&!e.dred_model.is_empty() {
+            let _=dred_stream_update(mut e.dred_state[0],e.dred_model[0],k.pcm[new..end],ahead,active.to_u8())
+        } else {e.dred_state[0].clear_history()}
     }
     let gain: f32 = 1.0
     if e.s.mode != .Celt {

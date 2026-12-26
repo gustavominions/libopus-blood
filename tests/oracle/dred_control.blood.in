@@ -1,0 +1,49 @@
+namespace opus
+priv const ORACLE_QEXT:bool=false
+priv const RELOAD:bool=false
+@overflow(wrap)
+pub fn main()->u8 needs {std.sys.Stdio,std.sys.Fs} fails {std.sys.IoError} {
+    let data=std.sys.Fs.read("weights_blob_dred_stream.bin")?
+    let w=match NeuralWeights.new(data) {.Some(v)=>v,_=>return 1}
+    let rates=if ORACLE_QEXT {[48000u64,96000]} else {[16000u64,48000]}
+    let apps=[OpusApplication.Voip,.Audio,.LowDelay]
+    for r in 0..2u64 {for a in 0..3u64 {for ch in 1..3u64 {for vbr in 0..2u64 {
+        let rate=rates[r];let n=rate/50
+        let e=match OpusEncoder.new(rate,ch,apps[a]) {.Some(v)=>v,_=>return 1}
+        let k=OpusEncScratch.new()
+        e.set_qext(ORACLE_QEXT)
+        if !e.load_dred_model(w) {return 2}
+        e.configure(OpusConfig {bitrate:(if ORACLE_QEXT {256000} else {64000})*ch.to_i32(),complexity:9,loss:20,vbr:vbr!=0,constrained:false})
+        let seed=0x5924d7acu32+(r*1000+a*100+ch*10+vbr).to_u32()
+        let active=0u64
+        for t in 0..22u64 {
+            if t==0||t==6||t==16 {
+                if t==6 {if !e.set_dred_duration(0) {return 2}}
+                if !e.set_dred_duration(100) {return 2}
+            }
+            if t==9 {if !e.set_dred_duration(0) {return 2}}
+            if t==11 {if !e.set_dred_duration(104) {return 2}}
+            if t==14 {e.reset()}
+            if RELOAD&&(t==6||t==14) {if !e.load_dred_model(w) {return 2}}
+            if t==19 {if !e.set_dred_duration(8) {return 2}}
+            let duration=e.dred_duration()
+            let pcm=[0i16;3840];let packet=[0u8;3826]
+            for i in 0..n*ch {seed=celt_rand(seed);pcm[i]=(((seed>>16).to_i32()-32768)>>3).to_i16()}
+            let bytes=match e.encode(mut k,pcm[..n*ch],mut packet[..if rate==96000 {3826} else {1276}]) {.Some(v)=>v,_=>return 3}
+            let h=14695981039346656037u64
+            for b in packet[..bytes] {h=(h^b.to_u64())*1099511628211}
+            let has=0u64
+            if opus_parse_packet(packet[..bytes]) is .Some(p) {
+                let padding=packet[p.consumed-p.padding..p.consumed]
+                if opus.packet.ExtensionIterator.new(padding.len(),p.count) is .Some(iter) {
+                    while iter.find(padding,126) is .Some(_) {has+=1}
+                }
+            }
+            if has!=0&&duration==0 {return 4}
+            active+=has
+            std.sys.Stdio.write_out(std.bytes.of_str("$rate $a $ch $vbr $t $duration $has $bytes ${e.final_range()} $h\n"))?
+        }
+        if active==0 {return 5}
+    }}}}
+    0
+}
