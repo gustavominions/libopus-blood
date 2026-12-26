@@ -3484,3 +3484,22 @@ test "single bin stereo trial matches direct quantization" {
         assert r.buf[..80]==rr.buf[..80]
     }
 }
+
+test "silk plc eight samples preserve noise and feedback" {
+    let rnd=0x23a9fd0bu32
+    let a=[0i32;320];let b=[0i32;320];let exc=[0i32;320]
+    for lag in [8u64,9,16,40,80,120] {for center in [0i32,1,15565,-32768,32767] {
+        for scale in [0i32,16184,32767,-32768] {
+            for i in 0..320u64 {rnd=celt_rand(rnd);a[i]=rnd.to_i32();b[i]=a[i];rnd=celt_rand(rnd);exc[i]=rnd.to_i32()}
+            let sa=rnd.to_i32();let sb=sa
+            for j in 120..248u64 {
+                let p=2+fix_mulwb(b[j-lag],center)
+                sb=fix_rand(sb)
+                b[j]=fix_mlawb(p,exc[64+((sb>>25)&127).to_u64()],scale)<<2
+            }
+            let j=120u64
+            while j<248 {sa=silk_plc_center8(mut a,j,lag,center,exc,64,scale,sa);j+=8}
+            assert sa==sb&&a==b
+        }
+    }}
+}

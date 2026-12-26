@@ -11,16 +11,52 @@ priv fn silk_predict(h: [i32], lpc: [i32; 16], order: u64) -> i32 {
     sum
 }
 
+// old history is parallel; each rounded feedback term stays ordered.
+@inline(always)
+@overflow(wrap)
+priv fn silk_lpc_block8(mut sig:[i32],i:u64,lpc:[i32;16],order:u64) {
+    let lanes=std.simd.i32x8.from_array([0,1,2,3,4,5,6,7])
+    let zero=std.simd.i32x8.splat(0)
+    let sum=std.simd.i32x8.splat((order/2).to_i32())
+    for tap in 0..7u64 {
+        let p=silk_mulwb8(std.simd.i32x8.load_slice(sig,i-1-tap),std.simd.i32x8.splat(lpc[tap]))
+        sum+=std.simd.i32x8.select(lanes<=std.simd.i32x8.splat(tap.to_i32()),p,zero)
+    }
+    for tap in 7..order {
+        sum+=silk_mulwb8(std.simd.i32x8.load_slice(sig,i-1-tap),std.simd.i32x8.splat(lpc[tap]))
+    }
+    let old=std.simd.i32x8.to_array(sum)
+    let x0=fix_add_sat(sig[i],fix_shl_sat(old[0],4))
+    sig[i]=x0
+    let x1=fix_add_sat(sig[i+1],fix_shl_sat(old[1]+fix_mulwb(x0,lpc[0]),4))
+    sig[i+1]=x1
+    let x2=fix_add_sat(sig[i+2],fix_shl_sat(old[2]+fix_mulwb(x1,lpc[0])+fix_mulwb(x0,lpc[1]),4))
+    sig[i+2]=x2
+    let x3=fix_add_sat(sig[i+3],fix_shl_sat(old[3]+fix_mulwb(x2,lpc[0])+fix_mulwb(x1,lpc[1])+fix_mulwb(x0,lpc[2]),4))
+    sig[i+3]=x3
+    let x4=fix_add_sat(sig[i+4],fix_shl_sat(old[4]+fix_mulwb(x3,lpc[0])+fix_mulwb(x2,lpc[1])+fix_mulwb(x1,lpc[2])+fix_mulwb(x0,lpc[3]),4))
+    sig[i+4]=x4
+    let x5=fix_add_sat(sig[i+5],fix_shl_sat(old[5]+fix_mulwb(x4,lpc[0])+fix_mulwb(x3,lpc[1])+fix_mulwb(x2,lpc[2])+fix_mulwb(x1,lpc[3])+fix_mulwb(x0,lpc[4]),4))
+    sig[i+5]=x5
+    let x6=fix_add_sat(sig[i+6],fix_shl_sat(old[6]+fix_mulwb(x5,lpc[0])+fix_mulwb(x4,lpc[1])+fix_mulwb(x3,lpc[2])+fix_mulwb(x2,lpc[3])+fix_mulwb(x1,lpc[4])+fix_mulwb(x0,lpc[5]),4))
+    sig[i+6]=x6
+    let x7=fix_add_sat(sig[i+7],fix_shl_sat(old[7]+fix_mulwb(x6,lpc[0])+fix_mulwb(x5,lpc[1])+fix_mulwb(x4,lpc[2])+fix_mulwb(x3,lpc[3])+fix_mulwb(x2,lpc[4])+fix_mulwb(x1,lpc[5])+fix_mulwb(x0,lpc[6]),4))
+    sig[i+7]=x7
+}
+
 /// LPC filter: adds the prediction from the previous 16 samples to `sig[16..]`.
 @inline(always)
 @overflow(wrap)
 priv fn silk_lpc_run(mut sig: [i32], lpc: [i32; 16], order: u64) {
     if sig.len() <= 16 { return }
-    let h0 = sig[15]
-    let h1 = sig[14]
-    let h2 = sig[13]
-    let h3 = sig[12]
-    for i in 16..sig.len() {
+    let i=16u64
+    while i+8<=sig.len() {silk_lpc_block8(mut sig,i,lpc,order);i+=8}
+    if i==sig.len() {return}
+    let h0=sig[i-1]
+    let h1=sig[i-2]
+    let h2=sig[i-3]
+    let h3=sig[i-4]
+    while i<sig.len() {
         let p = (order / 2).to_i32()
         p += fix_mulwb(h0, lpc[0])
         p += fix_mulwb(h1, lpc[1])
@@ -46,6 +82,7 @@ priv fn silk_lpc_run(mut sig: [i32], lpc: [i32; 16], order: u64) {
         h2 = h1
         h1 = h0
         h0 = x
+        i+=1
     }
 }
 
@@ -63,6 +100,35 @@ priv fn silk_ltp(h: [i32], b: [i32; 5]) -> i32 {
     let sum: i32 = 2
     for j in 0..5u64 { sum += ((h[4 - j].to_i64() * b[j].to_i64()) >> 16).to_i32() }
     sum
+}
+
+@inline(always)
+@overflow(wrap)
+priv fn silk_mulwb8(a:simd<i32,8>,b:simd<i32,8>)->simd<i32,8> {
+    let shift=std.simd.i32x8.splat(16)
+    ((a>>shift)*b)+(((a&std.simd.i32x8.splat(65535))*b)>>shift)
+}
+
+// affine powers of the silk lcg modulo 2^32.
+@inline(always)
+@overflow(wrap)
+priv fn silk_rand8(seed:i32)->simd<i32,8> {
+    let a=std.simd.i32x8.from_array([196314165,-1268468999,473723277,2007447089,-53314523,1148569513,-981435907,1298576737])
+    let c=std.simd.i32x8.from_array([907633515,-1653660526,-183681627,-151045484,1151390735,1144653446,-1825843927,381724904])
+    std.simd.i32x8.splat(seed)*a+c
+}
+
+@inline(always)
+@overflow(wrap)
+priv fn silk_plc_center8(mut sig:[i32],at:u64,lag:u64,center:i32,exc:[i32],noise:u64,scale:i32,seed:i32)->i32 {
+    let seeds=silk_rand8(seed)
+    let idx=std.simd.i32x8.to_array((seeds>>std.simd.i32x8.splat(25))&std.simd.i32x8.splat(127))
+    let e=std.simd.i32x8.from_array([exc[noise+idx[0].to_u64()],exc[noise+idx[1].to_u64()],exc[noise+idx[2].to_u64()],exc[noise+idx[3].to_u64()],exc[noise+idx[4].to_u64()],exc[noise+idx[5].to_u64()],exc[noise+idx[6].to_u64()],exc[noise+idx[7].to_u64()]])
+    let p=std.simd.i32x8.splat(2)
+    if center!=0 {p+=silk_mulwb8(std.simd.i32x8.load_slice(sig,at-lag),std.simd.i32x8.splat(center))}
+    let out=(p+silk_mulwb8(e,std.simd.i32x8.splat(scale)))<<std.simd.i32x8.splat(2)
+    std.simd.i32x8.store_slice(out,mut sig,at)
+    std.simd.i32x8.lane(seeds,7)
 }
 
 /// LPC residual: `out[i]` for `i >= order`, the first `order` are zeros.
@@ -289,15 +355,24 @@ priv fn silk_conceal(mut c: SilkChannel, mut k: SilkControl, mut out: [i16],mut 
     let inv = fix_min(fix_inverse(c.plc_gain_q16[1], 46), 0x3fff_ffff)
     let sig = [0i32; 640]
     for i in start + c.order..mem { sig[i] = fix_mulwb(inv, white[i].to_i32()) }
-    let at = mem
+    let at=mem
+    let centered=c.plc_ltp_q14[0]==0&&c.plc_ltp_q14[1]==0&&c.plc_ltp_q14[3]==0&&c.plc_ltp_q14[4]==0
     for _ in 0..c.subframes {
-        for _ in 0..c.subfr_len {
-            let from = at - lag - 2
-            let p = silk_ltp(sig[from..from + 5], c.plc_ltp_q14)
-            seed = fix_rand(seed)
-            let e = c.exc_q14[noise + ((seed >> 25) & 127).to_u64()]
-            sig[at] = fix_mlawb(p, e, scale) << 2
-            at += 1
+        let end=at+c.subfr_len
+        let center=c.plc_ltp_q14[2]
+        if centered&&(center==0||lag>=8) {
+            while at+8<=end {
+                seed=silk_plc_center8(mut sig,at,lag,center,c.exc_q14,noise,scale,seed)
+                at+=8
+            }
+        }
+        while at<end {
+            let from=at-lag-2
+            let p=if centered {2+fix_mulwb(sig[at-lag],center)} else {silk_ltp(sig[from..from+5],c.plc_ltp_q14)}
+            seed=fix_rand(seed)
+            let e=c.exc_q14[noise+((seed>>25)&127).to_u64()]
+            sig[at]=fix_mlawb(p,e,scale)<<2
+            at+=1
         }
         for j in 0..5u64 { c.plc_ltp_q14[j] = fix_mulbb(harm, c.plc_ltp_q14[j]) >> 15 }
         scale = fix_mulbb(scale, fade) >> 15
