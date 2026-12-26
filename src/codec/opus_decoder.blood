@@ -617,9 +617,12 @@ priv fn opus_silk(mut d: OpusDecoder, mut w: OpusWork, mut r: OpusRange, p: Opus
     opus_silk_prepare(mut w,std.num.max(n*d.scale/d.downsample,d.rate/50))
     let done: u64 = 0
     while done < n*d.scale/d.downsample {
-        done += d.silk.frame(
-            mut r, mut w.silk0[done..], mut w.silk1[done..], if fec { if done == 0 { .FecFirst } else { .FecNext } } else if done == 0 { .First } else { .Next }, d.stream_channels, p.silk_khz, n / 48,
-        )
+        let source:SilkSource=if fec {if done==0 {.FecFirst} else {.FecNext}} else if done==0 {.First} else {.Next}
+        if d.celt.neural.is_empty() {
+            done+=d.silk.frame(mut r,mut w.silk0[done..],mut w.silk1[done..],source,d.stream_channels,p.silk_khz,n/48)
+        } else {
+            done+=silk_decoder_frame(mut d.silk,mut r,mut w.silk0[done..],mut w.silk1[done..],source,d.stream_channels,p.silk_khz,n/48,mut d.celt.neural,d.celt.neural_model)
+        }
     }
     d.silk_pitch = opus_silk_pitch(d.silk)
 }
@@ -676,7 +679,11 @@ priv fn opus_conceal_step(mut d: OpusDecoder, mut w: OpusWork, mode: OpusMode, m
         let r = OpusRange.new(none)
         let ms: u64 = if n > 480 { 20 } else { 10 }
         opus_silk_prepare(mut w,d.rate/50)
-        d.silk.frame(mut r, mut w.silk0, mut w.silk1, .Lost, d.silk.channels, d.silk.ch[0].fs_khz, ms)
+        if d.celt.neural.is_empty() {
+            d.silk.frame(mut r,mut w.silk0,mut w.silk1,.Lost,d.silk.channels,d.silk.ch[0].fs_khz,ms)
+        } else {
+            silk_decoder_frame(mut d.silk,mut r,mut w.silk0,mut w.silk1,.Lost,d.silk.channels,d.silk.ch[0].fs_khz,ms,mut d.celt.neural,d.celt.neural_model)
+        }
         opus_add_silk(w.silk0, mut out0)
         if d.channels == 2 { opus_add_silk(w.silk1, mut out1) }
     }

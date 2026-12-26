@@ -7,6 +7,7 @@ pub fn main() -> u8 needs {std.sys.Stdio,std.sys.Fs} fails {std.sys.IoError} {
     let records=std.sys.Fs.read("records.bin")?
     let last:u64=999
     let qext=false
+    let silk_neural=false
     let d=OpusDecoder.new(1)
     let k=OpusScratch.new()
     let pcm=[0i16;3840]
@@ -40,7 +41,7 @@ pub fn main() -> u8 needs {std.sys.Stdio,std.sys.Fs} fails {std.sys.IoError} {
         if last!=trial {
             qext=rate==96000
             d=match OpusDecoder.new_rate(rate,ch) {.Some(v)=>v,_=>return 4}
-            if (rate!=96000&&!d.load_plc_model(w))||!d.set_complexity(complexity) {return 5}
+            if !d.load_plc_model(w)||!d.set_complexity(complexity) {return 5}
             frame=0
             last=trial
         }
@@ -56,12 +57,13 @@ pub fn main() -> u8 needs {std.sys.Stdio,std.sys.Fs} fails {std.sys.IoError} {
             for v in f.features {h=(h^v.to_bits().to_u64())*1099511628211}
             if h!=fh {std.sys.Stdio.write_out(std.bytes.of_str("feature mismatch $trial $h $fh\n"))?;return 12}
             if (try {d.decode_dred_checked(mut k,reusable,offset,n,mut pcm)?} catch {_=>return 7})!=n {return 7}
-            if !d.celt.neural.is_empty()&&d.celt.neural[0].last {used+=1}
+            if !d.celt.neural.is_empty()&&(d.celt.neural[0].last||d.celt.neural[0].state.blend) {used+=1}
         } else if op==1 {
             if d.conceal(mut k,n,mut pcm)!=n {return 8}
         } else {
             if d.decode(mut k,p,mut pcm)!=.Some(n) {return 9}
         }
+        if d.prev_mode==.Silk||d.prev_mode==.Hybrid {silk_neural=true}
         if d.final_range()!=range {return 10}
         for i in 0..n*ch {
             let x=(records[at].to_u16()|(records[at+1].to_u16()<<8)).to_i16().to_i32()
@@ -85,14 +87,10 @@ pub fn main() -> u8 needs {std.sys.Stdio,std.sys.Fs} fails {std.sys.IoError} {
         std.sys.Stdio.write_out(std.bytes.of_str("$i ${counts[i]} ${max[i]} $snr worst trial ${worst_trial[i]} frame ${worst_frame[i]} sample ${worst_sample[i]} offset ${worst_offset[i]}\n"))?
     }
     std.sys.Stdio.write_out(std.bytes.of_str("dred neural calls $used\n"))?
-    if qext {if used!=0||counts[2]==0||counts[1]+counts[2]!=112||counts[0]!=272 {return 11}} else if used<250||counts[2]!=280||counts[1]!=280||counts[0]!=1360 {return 11}
+    if silk_neural {if used==0||counts[2]==0||(last!=31&&last!=79)||counts[1]+counts[2]!=(last+1)*7||counts[0]!=(last+1)*17 {return 11}} else if qext {if used!=0||counts[2]==0||counts[1]+counts[2]!=112||counts[0]!=272 {return 11}} else if used<250||counts[2]!=280||counts[1]!=280||counts[0]!=1360 {return 11}
     if max[0]!=0||max[1]!=0||max[2]!=0 {return 13}
     d.reset()
-    if qext {
-        if !d.celt.neural.is_empty()||!d.celt.neural_model.is_empty() {return 14}
-    } else {
-        if d.celt.neural.len()!=1||d.celt.neural.cap()!=1||d.celt.neural_model.len()!=1||d.celt.neural_model.cap()!=1 {return 14}
-        if d.celt.neural[0].last||d.celt.neural[0].fill!=0||d.celt.neural[0].preemph!=0.0||d.celt.neural[0].state.fill_pos!=0 {return 15}
-    }
+    if d.celt.neural.len()!=1||d.celt.neural.cap()!=1||d.celt.neural_model.len()!=1||d.celt.neural_model.cap()!=1 {return 14}
+    if d.celt.neural[0].last||d.celt.neural[0].fill!=0||d.celt.neural[0].preemph!=0.0||d.celt.neural[0].state.fill_pos!=0 {return 15}
     0
 }

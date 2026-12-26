@@ -90,7 +90,6 @@ priv fn celt_neural_synth(mut mem0:[f32],chans:u64,mut v:CeltNeuralPlc,model:Lpc
 }
 
 pub fn OpusDecoder.load_plc_model(mut d:OpusDecoder,w:NeuralWeights) -> bool {
-    if d.scale==2 {return false}
     if LpcnetPlcModel.new(w) is .Some(m) {
         d.celt.neural_model.clear()
         if d.celt.neural_model.cap()==0 {d.celt.neural_model=Vec.with_capacity<LpcnetPlcModel>(1)}
@@ -226,8 +225,7 @@ priv fn opus_dred_queue(mut d:OpusDecoder,f:DredFeatures,offset:i32,samples:u64)
 
 priv fn opus_run_dred(mut d:OpusDecoder,mut k:OpusScratch,f:DredFeatures,offset:i32,n:u64) -> bool {
     if n==0||n>OPUS_MAX_SAMPLES*d.scale/d.downsample||n%(120*d.scale/d.downsample)!=0||offset<0||offset>d.rate.to_i32()*10 {return false}
-    if d.scale==2 {
-        if d.prev_mode!=.Celt&&d.prev_mode!=.None&&!d.prev_redundancy {return false}
+    if d.scale==2&&(d.prev_mode==.Celt||d.prev_mode==.None||d.prev_redundancy) {
         if f.count>104||f.features.len()!=20*f.count||f.offset < -8191||f.offset>64 {return false}
     } else if !opus_dred_queue(mut d,f,offset,n) {return false}
     opus_pcm_prepare(mut k,n)
@@ -261,10 +259,7 @@ pub fn OpusDecoder.decode_dred24(mut d:OpusDecoder,mut k:OpusScratch,f:DredFeatu
 priv fn opus_dred_decode_error(d:OpusDecoder,offset:i32,samples:u64,capacity:u64)->OpusError {
     if offset<0||offset>d.rate.to_i32()*10 {return .BadArgument}
     try {opus_check_recovery(samples,120*d.scale/d.downsample,capacity)?} catch {e=>return e}
-    if d.scale==2 {
-        if d.prev_mode!=.Celt&&d.prev_mode!=.None&&!d.prev_redundancy {return .Unimplemented}
-        return .BadArgument
-    }
+    if d.scale==2&&(d.prev_mode==.Celt||d.prev_mode==.None||d.prev_redundancy) {return .BadArgument}
     if d.celt.neural.is_empty() {return .InvalidState}
     .BadArgument
 }

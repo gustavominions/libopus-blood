@@ -3201,3 +3201,20 @@ test "dred queue validates before changing recovery history" {
     assert d.celt.neural[0].state.fill_pos==fill
     assert d.celt.neural[0].state.fec==before
 }
+
+test "wideband neural silk recovery keeps the received onset" {
+    let c=SilkChannel {}
+    c.set_rate(16,4,48)
+    let lost=[100i16;320]
+    c.lost=1
+    silk_glue(mut c,mut lost,false)
+    c.lost=0
+    let neural=c.clone()
+    let plain=[8000i16;320]
+    let clean=[8000i16;320]
+    silk_glue(mut c,mut plain,false)
+    silk_glue(mut neural,mut clean,true)
+    assert plain[0]<clean[0]
+    for v in clean {assert v==8000}
+    assert !c.plc_last_lost&&!neural.plc_last_lost
+}

@@ -120,6 +120,13 @@ pub fn SilkDecoder.frame(
     fs_khz: i32,
     packet_ms: u64,
 ) -> u64 {
+    let neural=Vec.new<CeltNeuralPlc>()
+    let model=Vec.new<LpcnetPlcModel>()
+    silk_decoder_frame(mut s,mut r,mut out0,mut out1,source,channels,fs_khz,packet_ms,mut neural,model)
+}
+
+@overflow(wrap)
+priv fn silk_decoder_frame(mut s:SilkDecoder,mut r:OpusRange,mut out0:[i16],mut out1:[i16],source:SilkSource,channels:u64,fs_khz:i32,packet_ms:u64,mut neural:Vec<CeltNeuralPlc>,model:Vec<LpcnetPlcModel>)->u64 {
     silk_decoder_prepare(mut s)
     let lost = source == .Lost
     let fec = source == .FecFirst || source == .FecNext
@@ -161,7 +168,7 @@ pub fn SilkDecoder.frame(
     let len = s.ch[0].frame_len
     let coding: SilkCoding = if at == 0 || (fec && !s.ch[0].lbrr[at - 1]) { .Independent } else { .Conditional }
     let method=osce_method(s.lace,s.nolace,s.complexity)
-    silk_frame(mut s.ch[0], mut r, mut x0[2..2 + len], lost || (fec && !s.ch[0].lbrr[at]), fec, coding,s.lace,s.nolace,method)
+    silk_frame(mut s.ch[0], mut r, mut x0[2..2 + len], lost || (fec && !s.ch[0].lbrr[at]), fec, coding,s.lace,s.nolace,method,mut neural,model,s.complexity>=5)
     s.ch[0].frames_decoded = at + 1
     if channels == 2 {
         if has_side {
@@ -169,7 +176,8 @@ pub fn SilkDecoder.frame(
             let side: SilkCoding = if at == 0 { .Independent } else if fec {
                 if s.ch[1].lbrr[at - 1] { .Conditional } else { .Independent }
             } else if s.prev_mid_only { .IndependentNoLtpScale } else { .Conditional }
-            silk_frame(mut s.ch[1], mut r, mut x1[2..2 + len], lost || (fec && !s.ch[1].lbrr[at]), fec, side,s.lace,s.nolace,method)
+            let no_neural=Vec.new<CeltNeuralPlc>()
+            silk_frame(mut s.ch[1], mut r, mut x1[2..2 + len], lost || (fec && !s.ch[1].lbrr[at]), fec, side,s.lace,s.nolace,method,mut no_neural,model,false)
         }
         s.ch[1].frames_decoded += 1
     }

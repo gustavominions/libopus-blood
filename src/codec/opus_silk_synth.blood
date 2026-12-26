@@ -157,7 +157,7 @@ priv fn silk_core(mut c: SilkChannel, mut k: SilkControl, mut out: [i16], q: [i1
 
 /// One channel frame: from the stream (`lost == false`) or concealed. Writes `frame_len` samples.
 @overflow(wrap)
-priv fn silk_frame(mut c: SilkChannel, mut r: OpusRange, mut out: [i16], lost: bool, fec: bool, coding: SilkCoding,lace:Vec<LaceModel>,nolace:Vec<NoLaceModel>,method:u64) {
+priv fn silk_frame(mut c: SilkChannel, mut r: OpusRange, mut out: [i16], lost: bool, fec: bool, coding: SilkCoding,lace:Vec<LaceModel>,nolace:Vec<NoLaceModel>,method:u64,mut neural:Vec<CeltNeuralPlc>,model:Vec<LpcnetPlcModel>,deep:bool) {
     let n = c.frame_len
     let k = SilkControl {}
     if c.osce.is_empty()&&(!lace.is_empty()||!nolace.is_empty()) {c.osce=Vec.with_capacity<OsceDecodeState>(1);c.osce.push(OsceDecodeState {})}
@@ -174,18 +174,21 @@ priv fn silk_frame(mut c: SilkChannel, mut r: OpusRange, mut out: [i16], lost: b
         if !c.osce.is_empty() {osce_enhance(mut c.osce[0],lace,nolace,k,mut out,c.fs_khz,c.order,c.ix.signal_type,r.tell()-start)}
         silk_plc_check_rate(mut c)
         silk_plc_update(mut c, k)
+        if c.fs_khz==16&&!neural.is_empty() {
+            for i in 0..n/160 {let _=neural[0].state.update(out[160*i..160*(i+1)])}
+        }
         c.lost = 0
         c.prev_signal = c.ix.signal_type
         c.first_after_reset = false
     } else {
         silk_plc_check_rate(mut c)
-        silk_conceal(mut c, mut k, mut out)
+        silk_conceal(mut c, mut k, mut out,mut neural,model,deep)
         if !c.osce.is_empty() {osce_reset(mut c.osce[0],method)}
         c.lost += 1
         silk_remember(mut c, out)
     }
     silk_cng(mut c, k, mut out)
-    silk_glue(mut c, mut out)
+    silk_glue(mut c, mut out,!model.is_empty())
     c.lag_prev = k.pitch[c.subframes - 1]
 }
 
@@ -251,7 +254,7 @@ priv fn silk_exc_energy(c: SilkChannel, back: u64, gain_q10: i32) -> (i32, i32) 
 
 /// Continues the signal without a packet: a decaying period plus noise from past excitation.
 @overflow(wrap)
-priv fn silk_conceal(mut c: SilkChannel, mut k: SilkControl, mut out: [i16]) {
+priv fn silk_conceal(mut c: SilkChannel, mut k: SilkControl, mut out: [i16],mut neural:Vec<CeltNeuralPlc>,model:Vec<LpcnetPlcModel>,deep:bool) {
     let n = c.frame_len
     let mem = c.ltp_mem
     if c.first_after_reset { c.plc_lpc_q12 = [0; 16] }
@@ -311,7 +314,19 @@ priv fn silk_conceal(mut c: SilkChannel, mut k: SilkControl, mut out: [i16]) {
     silk_lpc_synth(mut sig[mem - 16..mem + n], lpc, c.order)
     let g = c.plc_gain_q16[1] >> 6
     for i in 0..n { out[i] = fix_sat16(fix_round(fix_mulww(sig[mem + i], g), 8)) }
-    for i in 0..16u64 { c.lpc_q14[i] = sig[mem + n - 16 + i] }
+    if c.fs_khz==16&&!neural.is_empty()&&!model.is_empty() {
+        if deep||neural[0].state.fill_pos>neural[0].state.read_pos {
+            for i in 0..n/160 {let _=neural[0].state.conceal(model[0],mut out[160*i..160*(i+1)])}
+            for i in 0..16u64 {
+                c.lpc_q14[i]=(0.5+(out[n-16+i].to_f32()*16777216.0/g.to_f32()).to_f64()).floor().to_i32()
+            }
+        } else {
+            for i in 0..n/160 {let _=neural[0].state.update(out[160*i..160*(i+1)])}
+            for i in 0..16u64 {c.lpc_q14[i]=sig[mem+n-16+i]}
+        }
+    } else {
+        for i in 0..16u64 {c.lpc_q14[i]=sig[mem+n-16+i]}
+    }
     c.plc_seed = seed
     c.plc_rand_scale_q14 = scale
     k.pitch = [lag.to_i32(); 4]
@@ -319,7 +334,7 @@ priv fn silk_conceal(mut c: SilkChannel, mut k: SilkControl, mut out: [i16]) {
 
 /// Smooth transition from concealment to the first received frame.
 @overflow(wrap)
-priv fn silk_glue(mut c: SilkChannel, mut out: [i16]) {
+priv fn silk_glue(mut c: SilkChannel, mut out: [i16],deep_plc:bool) {
     let n = c.frame_len
     if c.lost != 0 {
         let (e, s) = fix_energy(out[..n])
@@ -342,6 +357,7 @@ priv fn silk_glue(mut c: SilkChannel, mut out: [i16]) {
     e = e >> fix_max(24 - lz, 0)
     let gain = fix_sqrt(c.plc_energy / fix_max(e, 1)) << 4
     let slope = ((65536 - gain) / n.to_i32()) << 2
+    if deep_plc&&c.fs_khz==16 {return}
     for i in 0..n {
         out[i] = fix_mulwb(gain, out[i].to_i32()).to_i16()
         gain += slope

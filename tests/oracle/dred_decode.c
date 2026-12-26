@@ -8,7 +8,21 @@
 static uint32_t next(uint32_t *s){return *s=1664525u*(*s)+1013904223u;}
 int main(void)
 {
+#ifdef ORACLE_SILK_RATES
+    int rates[]={8000,12000,16000,24000,48000};
+    for(int trial=0;trial<80;trial++){
+        int rate=rates[trial%5],ch=1+(trial/5)%2,n=rate/(trial/10%2?100:50),err;
+        int use_dred=trial/20%2,complexity=trial/40?9:0;
+#elif defined(ORACLE_SILK) || defined(ORACLE_HYBRID) || defined(ORACLE_MIXED)
+    for(int trial=0;trial<32;trial++){
 #ifdef ORACLE_QEXT96
+        int rate=96000;
+#else
+        int rate=48000;
+#endif
+        int ch=1+trial/2%2,n=rate/(trial/4%2?100:50),err;
+        int use_dred=trial%2,complexity=trial/16?9:0;
+#elif defined(ORACLE_QEXT96)
     for(int trial=0;trial<16;trial++){
         int rate=96000,ch=1+trial/2%2,n=rate/(trial/4%2?100:50),err;
         int use_dred=trial%2,complexity=trial/8?9:0;
@@ -18,9 +32,24 @@ int main(void)
         int rate=rates[trial%5],ch=1+(trial/5)%2,n=rate/(trial/10%2?100:50),err;
         int use_dred=trial/20%2,complexity=trial/40?9:0;
 #endif
+#if defined(ORACLE_SILK) || defined(ORACLE_HYBRID) || defined(ORACLE_MIXED) || defined(ORACLE_SILK_RATES)
+        OpusEncoder *e=opus_encoder_create(rate,ch,OPUS_APPLICATION_VOIP,&err);
+        if(!e)return 1;
+        opus_encoder_ctl(e,OPUS_SET_SIGNAL(OPUS_SIGNAL_VOICE));
+#ifdef ORACLE_HYBRID
+        opus_encoder_ctl(e,11002,1001);
+        opus_encoder_ctl(e,OPUS_SET_BANDWIDTH(OPUS_BANDWIDTH_FULLBAND));
+        opus_encoder_ctl(e,OPUS_SET_BITRATE(40000*ch));
+#else
+        opus_encoder_ctl(e,11002,1000);
+        opus_encoder_ctl(e,OPUS_SET_BANDWIDTH(OPUS_BANDWIDTH_WIDEBAND));
+        opus_encoder_ctl(e,OPUS_SET_BITRATE(24000*ch));
+#endif
+#else
         OpusEncoder *e=opus_encoder_create(rate,ch,OPUS_APPLICATION_RESTRICTED_LOWDELAY,&err);
         if(!e)return 1;
         opus_encoder_ctl(e,OPUS_SET_BITRATE(64000*ch));
+#endif
         opus_encoder_ctl(e,OPUS_SET_PACKET_LOSS_PERC(20));
         opus_encoder_ctl(e,OPUS_SET_DRED_DURATION(100));
         opus_encoder_ctl(e,OPUS_SET_VBR_CONSTRAINT(0));
@@ -29,6 +58,12 @@ int main(void)
         unsigned char packets[24][4096];
         int len[24];
         for(int i=0;i<24;i++){
+#ifdef ORACLE_MIXED
+            int mode=i<8?1000:i<14?1001:i<18?1002:1000;
+            opus_encoder_ctl(e,11002,mode);
+            opus_encoder_ctl(e,OPUS_SET_BANDWIDTH(mode==1000?OPUS_BANDWIDTH_WIDEBAND:OPUS_BANDWIDTH_FULLBAND));
+            opus_encoder_ctl(e,OPUS_SET_BITRATE((mode==1000?24000:64000)*ch));
+#endif
             for(int j=0;j<n*ch;j++)pcm[j]=(int32_t)(next(&seed)>>16)-32768;
             len[i]=opus_encode(e,pcm,n,packets[i],rate==96000?4096:1500);
             if(len[i]<0)return 2;

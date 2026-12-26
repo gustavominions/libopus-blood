@@ -17,8 +17,16 @@ tar -xzf "$model" -C "$opus" --wildcards 'dnn/*.c' 'dnn/*.h'
 sed -i '/^include opus_sources.mk/a include lpcnet_sources.mk\nOPUS_SOURCES += $(DNN_SOURCES) $(DEEP_PLC_SOURCES) $(DRED_SOURCES)' "$opus/Makefile.unix"
 sed -i '/^CFLAGS := -DUSE_ALLOCA/a CFLAGS += -DENABLE_DRED -DENABLE_DEEP_PLC -DDISABLE_DEBUG_FLOAT -DHAVE_LRINTF -U__SSE__ -U__SSE2__ -U__AVX__ -U__AVX2__ -I. -Idnn -Isrc' "$opus/Makefile.unix"
 flags=
+case "${DRED_MODE:-celt}" in
+    silk) flags=-DORACLE_SILK ;;
+    silk_rates) flags=-DORACLE_SILK_RATES ;;
+    hybrid) flags=-DORACLE_HYBRID ;;
+    mixed) flags=-DORACLE_MIXED ;;
+    celt) ;;
+    *) exit 1 ;;
+esac
 if [ "${QEXT96:-0}" = 1 ]; then
-    flags=-DORACLE_QEXT96
+    flags="$flags -DORACLE_QEXT96"
     sed -i '/^CFLAGS := -DUSE_ALLOCA/a CFLAGS += -DENABLE_QEXT' "$opus/Makefile.unix"
 fi
 make -s -C "$opus" -f Makefile.unix -j"${JOBS:-4}" libopus.a
