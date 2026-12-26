@@ -596,6 +596,7 @@ priv fn fixed_multi_encode_parallel(mut e:OpusFixedMultiEncoder,pcm:[i16],res:[i
 }
 
 priv struct FixedParallelEncodeGroup {
+    done:u64=0
     start:u64
     end:u64
     encoders:Vec<OpusFixedEncoderState>=Vec.new<OpusFixedEncoderState>()
@@ -734,7 +735,7 @@ priv fn fixed_multi_encode_streams_prefix(mut e:OpusFixedMultiEncoder,pcm:[i16],
         for g in 0..items.len() {
             let start=items[g].start
             let end=items[g].end
-            items[g].encoders.clear()
+            items[g].done=0
             items[g].packets.clear()
             items[g].failed=false
             if items[g].encoders.cap()<end-start {items[g].encoders=Vec.with_capacity<OpusFixedEncoderState>(end-start)}
@@ -742,21 +743,25 @@ priv fn fixed_multi_encode_streams_prefix(mut e:OpusFixedMultiEncoder,pcm:[i16],
                 items[g].scratch=Vec.with_capacity<OpusFixedEncScratch>(1)
                 items[g].scratch.push(OpusFixedEncScratch.new())
             }
+            let scratch=std.mem.take(mut items[g].scratch)
             let packet=[0u8;22956]
             let packed=[0u8;22956]
             for stream in start..end {
-                let enc=encoders[stream].state.clone()
+                let slot=stream-start
+                if slot<items[g].encoders.len() {fixed_enc_snapshot(mut items[g].encoders[slot],encoders[stream].state)}
+                else {items[g].encoders.push(encoders[stream].state.clone())}
                 let last=stream+1==streams
                 let capacity=if capacities[stream]!=0 {capacities[stream]} else if last {cap} else {cap-2}
                 let coded=if stream<coupled {2u64} else {1u64}
                 let first=multi_channel(stream,coupled)
-                if !fixed_multi_prepare_stream(mut items[g].scratch[0],enc,samples,channels,sources,first,coded,mixed,pcm,res,fp,length,rate,res24,projected) {items[g].failed=true;break}
-                if cbr&&last {enc.config.bitrate=fix_limit((capacity*8*rate/samples).to_i32(),500,750000*enc.channels.to_i32())}
-                let got=fixed_enc_packet_core(mut enc,encoders[stream].mode,encoders[stream].mdct,mut items[g].scratch[0],samples,mut packet[..capacity])
-                items[g].encoders.push(move enc)
+                if !fixed_multi_prepare_stream(mut scratch[0],items[g].encoders[slot],samples,channels,sources,first,coded,mixed,pcm,res,fp,length,rate,res24,projected) {items[g].failed=true;break}
+                if cbr&&last {items[g].encoders[slot].config.bitrate=fix_limit((capacity*8*rate/samples).to_i32(),500,750000*items[g].encoders[slot].channels.to_i32())}
+                let got=fixed_enc_packet_core(mut items[g].encoders[slot],encoders[stream].mode,encoders[stream].mdct,mut scratch[0],samples,mut packet[..capacity])
+                items[g].done+=1
                 let size=match got {.Some(v)=>v,_=>{items[g].failed=true;break}}
                 if fixed_multi_append_packet(mut items[g].packets,packet[..size],capacity,cbr,last,mut packed) is .None {items[g].failed=true;break}
             }
+            items[g].scratch=scratch
         }
     })
     let result=fixed_multi_commit_encode_groups(mut e,mut groups[..count])
@@ -773,15 +778,14 @@ priv fn fixed_multi_commit_encode_groups(mut e:OpusFixedMultiEncoder,mut groups:
     for g in 0..groups.len() {
         if good {
             let start=groups[g].start
-            let stream=start+groups[g].encoders.len()
+            let stream=start+groups[g].done
             while stream>start {
                 stream-=1
-                let enc=try {groups[g].encoders.pop()?} catch {_=>{good=false;break}}
-                e.encoders[stream].state=enc
+                fixed_enc_commit(mut e.encoders[stream].state,mut groups[g].encoders[stream-start])
             }
             out.push_bytes(groups[g].packets)
             good=good&&!groups[g].failed
-        } else {groups[g].encoders.clear()}
+        }
         groups[g].packets.clear()
     }
     if !good {return .None}

@@ -24,9 +24,49 @@ priv struct OpusFixedEncoderState {
     analysis_enabled:bool=false
     analysis:Vec<FixedInfoState>=Vec.new<FixedInfoState>()
     control: SilkEncControl = SilkEncControl {}
-    silk: SilkEncoder
+    silk:Vec<SilkEncoder>=Vec.new<SilkEncoder>()
     celt: CeltFixedEncoder
     s: OpusFixedEncState
+}
+
+priv fn fixed_enc_copy_plain(mut dst:OpusFixedEncoderState,src:OpusFixedEncoderState) {
+    dst.config=src.config
+    dst.application=src.application
+    dst.rate=src.rate
+    dst.channels=src.channels
+    dst.frame_units=src.frame_units
+    dst.lsb_depth=src.lsb_depth
+    dst.prediction_disabled=src.prediction_disabled
+    dst.force_celt=src.force_celt
+    dst.lfe=src.lfe
+    dst.res24=src.res24
+    dst.qext=src.qext
+    dst.analysis_enabled=src.analysis_enabled
+    dst.control=src.control.clone()
+    dst.celt=src.celt.clone()
+    dst.s=src.s.clone()
+}
+
+priv fn fixed_enc_snapshot(mut dst:OpusFixedEncoderState,src:OpusFixedEncoderState) {
+    fixed_enc_copy_plain(mut dst,src)
+    if src.analysis.is_empty() {dst.analysis.clear()}
+    else if dst.analysis.is_empty() {
+        if dst.analysis.cap()==0 {dst.analysis=Vec.with_capacity<FixedInfoState>(1)}
+        dst.analysis.push(src.analysis[0].clone())
+    } else {dst.analysis[0]=src.analysis[0].clone()}
+    if src.silk.is_empty() {dst.silk.clear()}
+    else if dst.silk.is_empty() {
+        if dst.silk.cap()==0 {dst.silk=Vec.with_capacity<SilkEncoder>(1)}
+        dst.silk.push(src.silk[0].clone())
+    } else {dst.silk[0]=src.silk[0].clone()}
+}
+
+priv fn fixed_enc_commit(mut dst:OpusFixedEncoderState,mut tx:OpusFixedEncoderState) {
+    fixed_enc_copy_plain(mut dst,tx)
+    let analysis=std.mem.take(mut tx.analysis)
+    let silk=std.mem.take(mut tx.silk)
+    tx.analysis=std.mem.replace(mut dst.analysis,move analysis)
+    tx.silk=std.mem.replace(mut dst.silk,move silk)
 }
 
 priv struct OpusFixedEncState {
@@ -95,7 +135,7 @@ pub fn OpusFixedEncoder.new(rate: u64, channels: u64, application: OpusApplicati
     }
     let mode=if rate==96000 {celt_mode_new_qext(96000,1920)?} else {celt_mode_new(48000,960)?}
     let mdct=celt_fixed_mdct_new_mode(mode,rate==96000)?
-    let state=OpusFixedEncoderState {application,rate,channels,silk:SilkEncoder {fixed:true},
+    let state=OpusFixedEncoderState {application,rate,channels,
         celt:celt_fixed_encoder_new(mode,channels),s:OpusFixedEncState {stream_channels:channels}}
     let e=OpusFixedEncoder {mode,mdct,state}
     e.state.celt.upsample = if rate==96000 {1} else {48000/rate}
@@ -218,8 +258,8 @@ pub fn OpusFixedEncoder.set_prediction_disabled(mut e: OpusFixedEncoder, disable
 pub fn OpusFixedEncoder.in_dtx(e: OpusFixedEncoder) -> bool {
     if !e.state.config.dtx { return false }
     if e.state.control.dtx && (e.state.s.prev_mode == .Silk || e.state.s.prev_mode == .Hybrid) {
-        if e.state.silk.ch[0].quiet < 10 { return false }
-        if e.state.s.stream_channels == 2 && !e.state.silk.prev_mid_only && e.state.silk.ch[1].quiet < 10 { return false }
+        if e.state.silk.is_empty()||e.state.silk[0].ch[0].quiet < 10 { return false }
+        if e.state.s.stream_channels == 2 && !e.state.silk[0].prev_mid_only && e.state.silk[0].ch[1].quiet < 10 { return false }
         return true
     }
     e.state.s.idle >= 400
@@ -245,7 +285,7 @@ priv fn fixed_enc_state_analysis_active(e:OpusFixedEncoderState) -> bool {
 pub fn OpusFixedEncoder.reset(mut e: OpusFixedEncoder) {
     e.state.analysis.clear()
     e.state.s = OpusFixedEncState { stream_channels: e.state.channels }
-    e.state.silk=SilkEncoder {fixed:true}
+    e.state.silk.clear()
     e.state.control = SilkEncControl {}
     fixed_enc_reset_celt(mut e.state.celt)
 }
@@ -447,7 +487,7 @@ priv fn fixed_enc_packet_core(mut e:OpusFixedEncoderState,mode:CeltMode,mdct:Cel
     equiv = enc_equiv_rate(e.s.bitrate, e.s.stream_channels, frames, c, e.s.mode)
     let prefill: i32 = 0
     if e.s.mode != .Celt && e.s.prev_mode == .Celt {
-        e.silk=SilkEncoder {fixed:true}
+        e.silk.clear()
         prefill = 1
     }
     fixed_enc_choose_bandwidth(mut e,voice,equiv,limit*8*(6*rate/size)/6)
@@ -693,7 +733,11 @@ priv fn fixed_enc_frame(
         if k.tmp16.len()<needed {k.tmp16=Vec.filled(needed,0i16)}
     }
     fixed_enc_copy(mut k.pcm[..ahead * chans], e.s.delay[(kept - ahead) * chans..kept * chans])
-    let smooth = if e.s.mode == .Celt { 193536 } else { e.silk.cutoff() }
+    if e.s.mode!=.Celt&&e.silk.is_empty() {
+        if e.silk.cap()==0 {e.silk=Vec.with_capacity<SilkEncoder>(1)}
+        e.silk.push(SilkEncoder {fixed:true})
+    }
+    let smooth = if e.s.mode == .Celt { 193536 } else { e.silk[0].cutoff() }
     e.s.hp_smooth = fix_mlawb(e.s.hp_smooth, smooth - e.s.hp_smooth, 983)
     let new = ahead * chans
     let end = new + n * chans
@@ -721,12 +765,12 @@ priv fn fixed_enc_frame(
             fixed_enc_gain_fade_res(mut e.s.delay[lead..lead+quarter*chans],0,32767,chans,rate,e.res24)
             for i in 0..lead {e.s.delay[i]=0}
             for i in 0..kept*chans {k.tmp16[i]=opus_fixed_res16(e.s.delay[i],e.res24)}
-            e.silk.encode(mut e.control,mut k.silk[0],k.tmp16[..kept*chans],mut k.redundant,prefill,active)
+            e.silk[0].encode(mut e.control,mut k.silk[0],k.tmp16[..kept*chans],mut k.redundant,prefill,active)
             e.control.can_switch = false
         }
         for i in 0..n*chans {k.tmp16[i]=opus_fixed_res16(k.pcm[new+i],e.res24)}
-        let used=e.silk.encode(mut e.control,mut k.silk[0],k.tmp16[..n*chans],mut k.range,0,active)
-        if active < 0 { active = if e.silk.ch[0].ix.signal_type != 0 { 1 } else { 0 } }
+        let used=e.silk[0].encode(mut e.control,mut k.silk[0],k.tmp16[..n*chans],mut k.range,0,active)
+        if active < 0 { active = if e.silk[0].ch[0].ix.signal_type != 0 { 1 } else { 0 } }
         if e.s.mode == .Silk { bandwidth = match e.control.khz { 8 => 0, 12 => 1, _ => 2 } }
         e.control.can_switch = e.control.switch_ready && !e.s.more && e.s.idle<400
         toc = enc_toc(e.s.mode, units, bandwidth, e.s.stream_channels)
@@ -795,7 +839,7 @@ priv fn fixed_enc_frame(
         k.range.shrink(used.to_u64())
     }
     if hybrid {
-        e.celt.silk_type=e.silk.ch[0].ix.signal_type
+        e.celt.silk_type=e.silk[0].ch[0].ix.signal_type
         e.celt.silk_offset = e.control.offset
     }
     let extra_range: u32 = 0

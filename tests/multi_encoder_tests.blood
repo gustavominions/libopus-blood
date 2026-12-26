@@ -582,3 +582,28 @@ test "raw ambisonics parallel stream encoding" {
         }
     }
 }
+
+test "fixed parallel silk snapshots survive mode changes" {
+    let ch=36u64
+    let a=match OpusFixedMultiEncoder.new_surround_res24(48000,ch,255,.Voip) {.Some(v)=>v,_=>{assert false;return}}
+    let b=match OpusFixedMultiEncoder.new_surround_res24(48000,ch,255,.Voip) {.Some(v)=>v,_=>{assert false;return}}
+    let pcm=Vec.filled(ch*960,0i32)
+    let seed:u32=0x13be529a
+    a.set_analysis_enabled(true)
+    b.set_analysis_enabled(true)
+    assert b.encoders[0].state.silk.is_empty()
+    provide {std.tasks.PoolTasks} {
+        for phase in 0..3u64 {
+            let cfg=if phase==1 {OpusConfig {bitrate:(ch*128000).to_i32(),complexity:10,signal:.Music,bandwidth:.Full,vbr:true}} else {OpusConfig {bitrate:(ch*16000).to_i32(),complexity:10,signal:.Voice,bandwidth:.Wide,vbr:true}}
+            assert a.configure_checked(cfg)&&b.configure_checked(cfg)
+            for j in 0..5u64 {
+                for i in 0..pcm.len() {seed=celt_rand(seed);pcm[i]=seed.to_i32()>>13}
+                let p=a.encode24(pcm)
+                let q=b.encode24_parallel(pcm)
+                assert p.is_some()&&p==q&&a.final_range()==b.final_range()
+            }
+            if phase!=1 {assert b.encoders[0].state.silk.len()==1&&b.encoders[0].state.silk.cap()==1}
+        }
+        if std.tasks.Tasks.width()>1 {assert !b.parallel.is_empty()&&b.parallel[0].done>0}
+    }
+}
