@@ -1869,3 +1869,52 @@ test "wide fixed stereo preemphasis matches independent channels" {
         }
     }
 }
+
+@overflow(wrap)
+priv fn test_pvq_prepare_reference(mut x:[i32],mut signs:[bool],shift:i32)->(i32,i32) {
+    let peak=0i32
+    let sum=0i32
+    for i in 0..x.len() {
+        let v=celt_fix_pshr(x[i],shift)
+        signs[i]=v<0
+        x[i]=v.abs()
+        peak=fix_max(peak,x[i])
+        sum+=x[i]
+    }
+    (peak,sum)
+}
+
+test "fixed pvq packed signs and vector preparation match scalar" {
+    let seed:u32=0x5cd19fa2
+    let a=[0i32;208]
+    let b=[0i32;208]
+    let signs=[false;208]
+    let scratch=CeltFixedPvqScratch {}
+    for n in [0u64,1,2,3,7,8,9,12,16,18,24,36,44,120,208] {
+        for shift in [0i32,1,7,10,16,24] {
+            for trial in 0..64u64 {
+                for j in 0..n {
+                    seed=celt_rand(seed)
+                    a[j]=if trial==0 {0} else if trial==1 {-2147483647i32} else if trial==2 {2147483647i32} else {fix_max(-2147483647,seed.to_i32())}
+                    b[j]=a[j]
+                    scratch.iy[j]=17
+                    scratch.y[j]=-19
+                }
+                let (want_peak,want_sum)=test_pvq_prepare_reference(mut a[..n],mut signs[..n],shift)
+                let (peak,sum)=fixed_pvq_prepare(mut b[..n],mut scratch.iy[..n],mut scratch.y[..n],mut scratch.neg[..],shift)
+                assert peak==want_peak
+                assert sum==want_sum
+                for j in 0..n {
+                    assert a[j]==b[j]
+                    assert scratch.iy[j]==0
+                    assert scratch.y[j]==0
+                    seed=celt_rand(seed)
+                    scratch.iy[j]=(seed%501).to_i32()
+                    b[j]=if signs[j] {-scratch.iy[j]} else {scratch.iy[j]}
+                }
+                fixed_pvq_restore_signs(mut scratch.iy[..n],scratch.neg[..])
+                for j in 0..n {assert scratch.iy[j]==b[j]}
+            }
+        }
+    }
+}
