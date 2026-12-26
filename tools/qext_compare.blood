@@ -1,0 +1,380 @@
+// Copyright (c) 2003-2010 Mark Borgerding.
+// Copyright (c) 2011-2012 Xiph.Org Foundation, Mozilla Corporation.
+// See LICENSE.FFT and LICENSE.
+namespace opus.tools.qext_compare
+
+@derive(Copy)
+priv struct Complex {r:f32=0.0,i:f32=0.0}
+
+@inline(always)
+priv fn add(a:Complex,b:Complex)->Complex {Complex {r:a.r+b.r,i:a.i+b.i}}
+@inline(always)
+priv fn sub(a:Complex,b:Complex)->Complex {Complex {r:a.r-b.r,i:a.i-b.i}}
+@inline(always)
+priv fn mul(a:Complex,b:Complex)->Complex {Complex {r:a.r*b.r-a.i*b.i,i:a.r*b.i+a.i*b.r}}
+@inline(always)
+priv fn scale(a:Complex,s:f32)->Complex {Complex {r:a.r*s,i:a.i*s}}
+
+priv struct Fft {
+    n:u64
+    factors:[u64;64]=[0;64]
+    levels:u64=0
+    tw:[Complex;480]=[Complex {};480]
+    super:[Complex;240]=[Complex {};240]
+    work:[Complex;480]=[Complex {};480]
+    reverse:[u64;480]=[0;480]
+}
+
+priv fn fft_new(size:u64)->Fft {
+    let n=size/2
+    let fft=Fft {n}
+    let p=4u64
+    let m=n
+    let limit=n.to_f64().sqrt().floor().to_u64()
+    while m>1 {
+        while m%p!=0 {
+            p=if p==4 {2} else if p==2 {3} else {p+2}
+            if p>limit {p=m}
+        }
+        m/=p
+        fft.factors[2*fft.levels]=p
+        fft.factors[2*fft.levels+1]=m
+        fft.levels+=1
+    }
+    for i in 0..n {
+        let at=i
+        let stride=1u64
+        let pos=0u64
+        for level in 0..fft.levels {
+            let m=fft.factors[2*level+1]
+            pos+=(at/m)*stride
+            at%=m
+            stride*=fft.factors[2*level]
+        }
+        fft.reverse[i]=pos
+    }
+    for i in 0..n {
+        let a= -2.0*3.141592653589793*i.to_f64()/n.to_f64()
+        fft.tw[i]=Complex {r:std.f64.cos(a).to_f32(),i:std.f64.sin(a).to_f32()}
+    }
+    for i in 0..n/2 {
+        let a= -3.141592653589793*((i+1).to_f64()/n.to_f64()+0.5)
+        fft.super[i]=Complex {r:std.f64.cos(a).to_f32(),i:std.f64.sin(a).to_f32()}
+    }
+    fft
+}
+
+@overflow(wrap)
+priv fn butterfly(mut out:[Complex],tw:[Complex],p:u64,m:u64,stride:u64) {
+    if p==2 {
+        for j in 0..m {
+            let a=out[j]
+            let b=mul(out[j+m],tw[j*stride])
+            out[j+m]=sub(a,b)
+            out[j]=add(a,b)
+        }
+    } else if p==3 {
+        for j in 0..m {
+            let a=out[j]
+            let b=mul(out[j+m],tw[j*stride])
+            let c=mul(out[j+2*m],tw[2*j*stride])
+            let sum=add(b,c)
+            let diff=scale(sub(b,c),tw[stride*m].i)
+            let v=sub(a,scale(sum,0.5))
+            out[j]=add(a,sum)
+            out[j+m]=Complex {r:v.r-diff.i,i:v.i+diff.r}
+            out[j+2*m]=Complex {r:v.r+diff.i,i:v.i-diff.r}
+        }
+    } else if p==4 {
+        for j in 0..m {
+            let a=out[j]
+            let b=mul(out[j+m],tw[j*stride])
+            let c=mul(out[j+2*m],tw[2*j*stride])
+            let d=mul(out[j+3*m],tw[3*j*stride])
+            let s=add(a,c)
+            let t=sub(a,c)
+            let u=add(b,d)
+            let v=sub(b,d)
+            out[j]=add(s,u)
+            out[j+m]=Complex {r:t.r+v.i,i:t.i-v.r}
+            out[j+2*m]=sub(s,u)
+            out[j+3*m]=Complex {r:t.r-v.i,i:t.i+v.r}
+        }
+    } else {
+        for j in 0..m {
+            let a=out[j]
+            let b=mul(out[j+m],tw[j*stride])
+            let c=mul(out[j+2*m],tw[2*j*stride])
+            let d=mul(out[j+3*m],tw[3*j*stride])
+            let e=mul(out[j+4*m],tw[4*j*stride])
+            let ya=tw[stride*m]
+            let yb=tw[2*stride*m]
+            let s7=add(b,e)
+            let s8=add(c,d)
+            let s9=sub(c,d)
+            let s10=sub(b,e)
+            out[j]=add(a,add(s7,s8))
+            let s5=add(add(a,scale(s7,ya.r)),scale(s8,yb.r))
+            let s6=Complex {r:s10.i*ya.i+s9.i*yb.i,i: -s10.r*ya.i-s9.r*yb.i}
+            out[j+m]=sub(s5,s6)
+            out[j+4*m]=add(s5,s6)
+            let s11=add(add(a,scale(s7,yb.r)),scale(s8,ya.r))
+            let s12=Complex {r: -s10.i*yb.i+s9.i*ya.i,i:s10.r*yb.i-s9.r*ya.i}
+            out[j+2*m]=add(s11,s12)
+            out[j+3*m]=sub(s11,s12)
+        }
+    }
+}
+
+priv fn real_fft(mut fft:Fft,input:[f32],mut output:[Complex]) {
+    let n=fft.n
+    for i in 0..n {
+        let j=2*fft.reverse[i]
+        fft.work[i]=Complex {r:input[j],i:input[j+1]}
+    }
+    let k=fft.levels
+    while k>0 {
+        k-=1
+        let p=fft.factors[2*k]
+        let m=fft.factors[2*k+1]
+        let span=p*m
+        for i in 0..n/span {
+            butterfly(mut fft.work[i*span..(i+1)*span],fft.tw,p,m,n/span)
+        }
+    }
+    let dc=fft.work[0]
+    output[0]=Complex {r:dc.r+dc.i,i:0.0}
+    output[n]=Complex {r:dc.r-dc.i,i:0.0}
+    for k in 1..n/2+1 {
+        let a=fft.work[k]
+        let b=Complex {r:fft.work[n-k].r,i: -fft.work[n-k].i}
+        let s=add(a,b)
+        let t=mul(sub(a,b),fft.super[k-1])
+        output[k]=scale(add(s,t),0.5)
+        output[n-k]=Complex {r:0.5*(s.r-t.r),i:0.5*(t.i-s.i)}
+    }
+}
+
+priv const BANDS:[u64;29]=[0,2,4,6,8,10,12,14,16,20,24,28,32,40,48,56,68,80,96,120,156,200,240,280,320,360,400,440,480]
+priv const PI:f32=3.14159265
+
+@overflow(wrap)
+priv fn pcm(bytes:[u8],size:u64)->Vec<f32> {
+    let out=Vec.filled(bytes.len()/size,0.0f32)
+    for i in 0..out.len() {
+        let at=i*size
+        let v=bytes[at].to_u32()|(bytes[at+1].to_u32()<<8)
+        out[i]=if size==2 {v.to_u16().to_i16().to_f32()}
+        else if size==3 {((v|(bytes[at+2].to_u32()<<16))<<8).to_i32().to_f32()*(1.0/65536.0)}
+        else {std.f32.from_bits(v|(bytes[at+2].to_u32()<<16)|(bytes[at+3].to_u32()<<24))*32768.0}
+    }
+    out
+}
+
+priv struct Spectra {
+    power:Vec<f32>
+    energy:Vec<f32>
+}
+
+@overflow(wrap)
+priv fn spectrum(input:[f32],ch:u64,frames:u64,n:u64,step:u64,down:u64,bands:u64)->Spectra {
+    let nf=n/2
+    let s=Spectra {power:Vec.filled(frames*nf*ch,0.0f32),energy:Vec.filled(frames*bands*ch,0.0f32)}
+    let fft=fft_new(n)
+    let window=[0.0f32;960]
+    let x=[0.0f32;960]
+    let out=[Complex {};481]
+    for i in 0..n {
+        let a=(i.to_f64()+0.5)/n.to_f64()
+        window[i]=(0.35875-0.48829*std.f64.cos((2.0*PI).to_f64()*a)+0.14128*std.f64.cos((4.0*PI).to_f64()*a)-0.01168*std.f64.cos((6.0*PI).to_f64()*a)).to_f32()
+    }
+    for f in 0..frames {
+        for c in 0..ch {
+            for i in 0..n {x[i]=window[i]*input[(f*step+i)*ch+c]}
+            real_fft(mut fft,x[..n],mut out[..nf+1])
+            for b in 0..bands {
+                let sum=0.0f32
+                for j in BANDS[b]..BANDS[b+1] {
+                    let re=out[j].r*down.to_f32()
+                    let im=out[j].i*down.to_f32()
+                    let power=((re*re+im*im).to_f64()+0.1).to_f32()
+                    s.power[(f*nf+j)*ch+c]=power
+                    sum+=power
+                }
+                s.energy[(f*bands+b)*ch+c]=sum/(BANDS[b+1]-BANDS[b]).to_f32()
+            }
+        }
+    }
+    s
+}
+
+priv struct Options {
+    ch:u64=1
+    base:u64=96000
+    rate:u64=0
+    size:u64=2
+    skip:u64=0
+    check:bool=false
+    thresholds:[f64;3]=[-1.0;3]
+}
+
+priv fn options(args:[str])->Option<Options> {
+    if args.len()<2 {return .None}
+    let o=Options {}
+    let i=0u64
+    let end=args.len()-2
+    while i<end {
+        let flag=args[i]
+        i+=1
+        if flag=="-s" {o.ch=2}
+        else if flag=="-48k" {o.base=48000}
+        else if flag=="-s16" {o.size=2}
+        else if flag=="-s24" {o.size=3}
+        else if flag=="-f32" {o.size=4}
+        else if flag=="-r"&&i<end {o.rate=try {std.num.parse_u64(args[i])?} catch {_=>return .None};if o.rate==0 {return .None};i+=1}
+        else if flag=="-skip"&&i<end {o.skip=try {std.num.parse_u64(args[i])?} catch {_=>return .None};i+=1}
+        else if flag=="-thresholds"&&i+3<=end {
+            for j in 0..3u64 {o.thresholds[j]=try {std.num.parse_f64(args[i+j])?} catch {_=>return .None}}
+            i+=3
+            o.check=true
+        } else {return .None}
+    }
+    if o.rate==0 {o.rate=o.base}
+    if !(o.rate==8000||o.rate==12000||o.rate==16000||o.rate==24000||o.rate==48000||o.rate==96000)||o.rate>o.base {return .None}
+    .Some(o)
+}
+
+@overflow(wrap)
+priv fn quality(o:Options,xbytes:[u8],ybytes:[u8])->Option<[f64;3]> {
+    let ch=o.ch
+    let down=o.base/o.rate
+    let nb=if o.base==48000 {22u64} else {28}
+    let yb=match o.rate {8000=>13u64,12000=>15,16000=>17,24000=>19,48000=>22,_=>28}
+    let n=o.base/100
+    let step=n/4
+    let nf=n/2
+    let ynf=nf/down
+    let x=pcm(xbytes,o.size)
+    let y=pcm(ybytes,o.size)
+    let nx=x.len()/2
+    let ny=y.len()/ch
+    if ch==1 {for i in 0..nx {x[i]=0.5*(x[2*i]+x[2*i+1])}}
+    if o.skip>ny*down/ch {return .None}
+    let offset=o.skip*ch/down
+    ny-=offset
+    if o.skip!=0&&ny*down>nx {ny=nx/down}
+    if nx!=ny*down||nx<n||offset+ny*ch>y.len() {return .None}
+    let y=y[offset..offset+ny*ch]
+    let rms= -1.0f64
+    if ch==2&&down==1 {
+        rms=0.0
+        for i in 0..nx*ch {
+            let e=(x[i]-y[i]).to_f64()
+            rms+=e*e
+        }
+        rms=(rms/(nx*ch).to_f64()).sqrt()
+    }
+    let frames=(nx-n+step)/step
+    let a=spectrum(x[..nx*ch],ch,frames,n,step,1,nb)
+    let b=spectrum(y,ch,frames,n/down,step/down,down,yb)
+    for f in 0..frames {
+        let e=f*nb*ch
+        let top=[0.0f32;2]
+        for band in 0..nb {for c in 0..ch {top[c]=std.f32.max(top[c],a.energy[e+band*ch+c])}}
+        for band in 0..nb {for c in 0..ch {
+            let at=e+band*ch+c
+            a.energy[at]=std.f64.max(3.16e-10*top[c].to_f64(),a.energy[at].to_f64()).to_f32()
+        }}
+        for band in 1..nb {for c in 0..ch {a.energy[e+band*ch+c]+=0.1*a.energy[e+(band-1)*ch+c]}}
+        let band=nb-2
+        while band>0 {band-=1;for c in 0..ch {a.energy[e+band*ch+c]+=0.03*a.energy[e+(band+1)*ch+c]}}
+        if f>0 {for i in 0..nb*ch {a.energy[e+i]+=0.5*a.energy[e-nb*ch+i]}}
+    }
+    if frames>2 {
+        let f=frames-2
+        while f>0 {f-=1;for i in 0..nb*ch {a.energy[f*nb*ch+i]+=0.1*a.energy[(f+1)*nb*ch+i]}}
+    }
+    let prev_a=[0.0f32;960]
+    let prev_b=[0.0f32;960]
+    let last=if o.rate==o.base {BANDS[nb]} else if o.rate==12000 {BANDS[yb]} else {BANDS[yb]-3}
+    let err4=0.0f64
+    let err16=0.0f64
+    for f in 0..frames {
+        let e=f*nb*ch
+        if ch==2 {for band in 0..nb {
+            let l=a.energy[e+2*band]
+            let r=a.energy[e+2*band+1]
+            a.energy[e+2*band]+=0.000001*r
+            a.energy[e+2*band+1]+=0.000001*l
+        }}
+        let ef2=0.0f64
+        let ef4=0.0f64
+        for band in 0..yb {
+            let eb2=0.0f64
+            let eb4=0.0f64
+            let w=0.5+0.5*std.f64.tanh(0.5*(22.0-band.to_f64()))
+            for j in BANDS[band]..BANDS[band+1] {
+                let freq=j.to_f32()*PI/240.0
+                let threshold=(0.1/(0.15*0.15+(freq*freq).to_f64())).to_f32()
+                for c in 0..ch {
+                    let i=j*ch+c
+                    let m=0.1*a.energy[e+band*ch+c]
+                    let vx=a.power[f*nf*ch+i]+m
+                    let vy=b.power[f*ynf*ch+i]+m
+                    let xx=if f>0 {vx+prev_a[i]} else {vx}
+                    let yy=if f>0 {vy+prev_b[i]} else {vy}
+                    prev_a[i]=vx
+                    prev_b[i]=vy
+                    if j<last {
+                        let re=(yy+threshold)/(xx+threshold)
+                        let im=(re.to_f64()-re.to_f64().ln()-1.0).to_f32()
+                        eb2+=(im.to_f64()*w).to_f32().to_f64()
+                        let re=(yy+10.0*threshold)/(xx+10.0*threshold)
+                        let im=(re.to_f64()-re.to_f64().ln()-1.0).to_f32()
+                        eb4+=(im.to_f64()*w).to_f32().to_f64()
+                    }
+                }
+            }
+            let denom=((BANDS[band+1]-BANDS[band])*ch).to_f64()
+            eb2/=denom
+            eb4/=denom
+            ef2+=eb2
+            ef4+=eb4*eb4
+        }
+        ef2/=nb.to_f64()
+        ef4/=nb.to_f64()
+        ef4*=ef4
+        err4+=ef2*ef2
+        err16+=ef4*ef4
+    }
+    .Some([std.f64.pow(err4/frames.to_f64(),0.25),std.f64.pow(err16/frames.to_f64(),0.0625),rms])
+}
+
+priv fn fmt(x:f64)->str {std.text.fmt_f64_fixed_ties_even(x,6)}
+
+pub fn main()->u8 needs {std.sys.Stdio,std.sys.Env,std.sys.Fs} fails {std.sys.IoError} {
+    let args=std.os.args()
+    let o=match options(args) {
+        .Some(v)=>v,
+        _=>{std.sys.Stdio.write_err_bytes(std.bytes.of_str("usage: qext_compare [-s] [-48k] [-s16|-s24|-f32] [-r rate2] [-skip samples] [-thresholds err4 err16 rms] reference decoded\n"))?;return 1}
+    }
+    let x=std.sys.Fs.read(args[args.len()-2])?
+    let y=std.sys.Fs.read(args[args.len()-1])?
+    let q=match quality(o,x,y) {.Some(v)=>v,_=>return 1}
+    let e4=fmt(q[0])
+    let e16=fmt(q[1])
+    let rms=fmt(q[2])
+    std.sys.Stdio.write_err_bytes(std.bytes.of_str("err4 = $e4, err16 = $e16, rms = $rms\n"))?
+    if o.check {
+        if q[0]<=o.thresholds[0]&&q[1]<=o.thresholds[1]&&q[2]<=o.thresholds[2] {
+            std.sys.Stdio.write_err_bytes(std.bytes.of_str("Comparison PASSED\n"))?
+        } else {
+            let a=fmt(o.thresholds[0])
+            let b=fmt(o.thresholds[1])
+            let c=fmt(o.thresholds[2])
+            std.sys.Stdio.write_err_bytes(std.bytes.of_str("*** Comparison FAILED *** (thresholds were $a $b $c)\n"))?
+            return 1
+        }
+    }
+    0
+}
