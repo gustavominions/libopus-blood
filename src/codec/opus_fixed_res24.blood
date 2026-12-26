@@ -751,18 +751,28 @@ priv fn fixed_enc_hp24(x:[i32],mut y:[i32],cutoff:i32,mut mem:[i32;4],chans:u64,
 
 @overflow(wrap)
 priv fn fixed_enc_gain_fade24(mut x:[i32],g0:i32,g1:i32,chans:u64,rate:u64) {
+    fixed_enc_gain_fade24_mode(mut x,g0,g1,chans,rate,false)
+}
+
+@overflow(wrap)
+priv fn fixed_enc_gain_fade24_mode(mut x:[i32],g0:i32,g1:i32,chans:u64,rate:u64,qext:bool) {
     for i in 0..x.len()/chans {
-        let g=fixed_enc_fade(i,rate,g0,g1)
+        let g=fixed_enc_fade_mode(i,rate,g0,g1,qext)
         for c in 0..chans {x[i*chans+c]=celt_fix_mul16(g,x[i*chans+c])}
     }
 }
 
 @overflow(wrap)
 priv fn fixed_enc_stereo_fade24(mut x:[i32],g0:i32,g1:i32,rate:u64) {
+    fixed_enc_stereo_fade24_mode(mut x,g0,g1,rate,false)
+}
+
+@overflow(wrap)
+priv fn fixed_enc_stereo_fade24_mode(mut x:[i32],g0:i32,g1:i32,rate:u64,qext:bool) {
     let a=32767-(if g0==16384 {32767} else {g0<<1})
     let b=32767-(if g1==16384 {32767} else {g1<<1})
     for i in 0..x.len()/2 {
-        let g=fixed_enc_fade(i,rate,a,b)
+        let g=fixed_enc_fade_mode(i,rate,a,b,qext)
         let d=celt_fix_mul16(g,(x[2*i]-x[2*i+1])>>1)
         x[2*i]-=d
         x[2*i+1]+=d

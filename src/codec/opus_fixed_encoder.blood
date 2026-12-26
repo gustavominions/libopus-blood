@@ -837,7 +837,7 @@ priv fn fixed_enc_frame(
         if prefill != 0&&e.application!=.SilkOnly {
             // SILK starts from the last 10 ms, faded in.
             let lead = (kept - rate / 250 - quarter) * chans
-            fixed_enc_gain_fade_res(mut e.delay[lead..lead+quarter*chans],0,32767,chans,rate,e.res24)
+            fixed_enc_gain_fade_res(mut e.delay[lead..lead+quarter*chans],0,32767,chans,rate,e.res24,mdct.qext)
             for i in 0..lead {e.delay[i]=0}
             for i in 0..kept*chans {k.tmp16[i]=opus_fixed_res16(e.delay[i],e.res24)}
             e.silk[0].encode(mut e.control,mut k.silk[0],k.tmp16[..kept*chans],mut k.redundant,prefill,active)
@@ -879,13 +879,13 @@ priv fn fixed_enc_frame(
         fixed_enc_copy(mut k.warm[..quarter * chans], e.delay[first..first + quarter * chans])
     }
     fixed_enc_delay(mut e, k.pcm, n, ahead)
-    if e.s.hb_gain < 32767 || gain < 32767 { fixed_enc_gain_fade_res(mut k.pcm[..n*chans],e.s.hb_gain,gain,chans,rate,e.res24) }
+    if e.s.hb_gain < 32767 || gain < 32767 { fixed_enc_gain_fade_res(mut k.pcm[..n*chans],e.s.hb_gain,gain,chans,rate,e.res24,mdct.qext) }
     e.s.hb_gain = gain
     if e.s.mode != .Hybrid || e.s.stream_channels == 1 {
         e.control.width = if j.equiv > 32000 { 16384 } else if j.equiv < 16000 { 0 } else { 16384 - 2048 * (32000 - j.equiv) / (j.equiv - 14000) }
     }
     if !e.energy_masking && chans == 2 && (e.s.stereo_width < 16384 || e.control.width < 16384) {
-        fixed_enc_stereo_fade_res(mut k.pcm[..n*2],e.s.stereo_width,e.control.width,rate,e.res24)
+        fixed_enc_stereo_fade_res(mut k.pcm[..n*2],e.s.stereo_width,e.control.width,rate,e.res24,mdct.qext)
         e.s.stereo_width = e.control.width
     }
 
@@ -1114,8 +1114,13 @@ priv fn fixed_enc_hp(x:[i16],mut y:[i16],cutoff:i32,mut mem:[i32;4],chans:u64,ra
 
 @overflow(wrap)
 priv fn fixed_enc_fade(i:u64,rate:u64,g0:i32,g1:i32) -> i32 {
+    fixed_enc_fade_mode(i,rate,g0,g1,false)
+}
+
+@overflow(wrap)
+priv fn fixed_enc_fade_mode(i:u64,rate:u64,g0:i32,g1:i32,qext:bool)->i32 {
     if i>=rate/400 {return g1}
-    let w=if rate==96000 {QEXT_WINDOW240[i]>>16} else {CELT_FIX_WINDOW120[i*(48000/rate)].to_i32()}
+    let w=if rate==96000 {QEXT_WINDOW240[i]>>16} else if qext {QEXT_WINDOW120[i*(48000/rate)]>>16} else {CELT_FIX_WINDOW120[i*(48000/rate)].to_i32()}
     w=celt_fix_q15(w,w)
     (w*g1+(32767-w)*g0)>>15
 }
@@ -1190,21 +1195,21 @@ priv fn fixed_enc_reset_celt(mut c:CeltFixedEncoder) {
 
 
 @overflow(wrap)
-priv fn fixed_enc_gain_fade_res(mut x:[i32],g0:i32,g1:i32,chans:u64,rate:u64,res24:bool) {
-    if res24 {fixed_enc_gain_fade24(mut x,g0,g1,chans,rate);return}
+priv fn fixed_enc_gain_fade_res(mut x:[i32],g0:i32,g1:i32,chans:u64,rate:u64,res24:bool,qext:bool) {
+    if res24 {fixed_enc_gain_fade24_mode(mut x,g0,g1,chans,rate,qext);return}
     for i in 0..x.len()/chans {
-        let g=fixed_enc_fade(i,rate,g0,g1)
+        let g=fixed_enc_fade_mode(i,rate,g0,g1,qext)
         for c in 0..chans {x[i*chans+c]=celt_fix_q15(g,x[i*chans+c]).to_i16().to_i32()}
     }
 }
 
 @overflow(wrap)
-priv fn fixed_enc_stereo_fade_res(mut x:[i32],g0:i32,g1:i32,rate:u64,res24:bool) {
-    if res24 {fixed_enc_stereo_fade24(mut x,g0,g1,rate);return}
+priv fn fixed_enc_stereo_fade_res(mut x:[i32],g0:i32,g1:i32,rate:u64,res24:bool,qext:bool) {
+    if res24 {fixed_enc_stereo_fade24_mode(mut x,g0,g1,rate,qext);return}
     let a=32767-(if g0==16384 {32767} else {g0<<1})
     let b=32767-(if g1==16384 {32767} else {g1<<1})
     for i in 0..x.len()/2 {
-        let g=fixed_enc_fade(i,rate,a,b)
+        let g=fixed_enc_fade_mode(i,rate,a,b,qext)
         let diff=celt_fix_mul16(g,(x[2*i]-x[2*i+1])>>1)
         x[2*i]=(x[2*i]-diff).to_i16().to_i32()
         x[2*i+1]=(x[2*i+1]+diff).to_i16().to_i32()

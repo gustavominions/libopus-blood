@@ -4011,3 +4011,19 @@ test "float qext precision survives payload toggles and resets" {
         assert d.final_range()==e.final_range()
     }
 }
+
+
+test "fixed qext fades use the precise window coefficient" {
+    let distinct=false
+    for rate in [8000u64,12000,16000,24000,48000,96000] {
+        for i in 0..rate/400 {
+            let w=if rate==96000 {QEXT_WINDOW240[i]>>16} else {QEXT_WINDOW120[i*(48000/rate)]>>16}
+            let squared=(w*w)>>15
+            let expected=(squared*12345+(32767-squared)*30000)>>15
+            let g=fixed_enc_fade_mode(i,rate,30000,12345,true)
+            assert g==expected
+            if g!=fixed_enc_fade(i,rate,30000,12345) {distinct=true}
+        }
+    }
+    assert distinct
+}

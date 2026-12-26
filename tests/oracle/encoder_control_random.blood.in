@@ -17,7 +17,8 @@ pub fn main()->u8 needs {std.sys.Stdio} fails {std.sys.IoError} {
     for rate in [8000u64,12000,16000,24000,48000] {
         for ch in [1u64,2] {
             for app in [2048i32,2049,2051,2052,2053] {
-                let e=match OpusEncoder.new(rate,ch,match app {2048=>.Voip,2049=>.Audio,2051=>.LowDelay,2052=>.SilkOnly,_=>.CeltOnly}) {.Some(v)=>v,_=>return 1}
+                let application=match app {2048=>OpusApplication.Voip,2049=>OpusApplication.Audio,2051=>OpusApplication.LowDelay,2052=>OpusApplication.SilkOnly,_=>OpusApplication.CeltOnly}
+                let e=match OpusEncoder.new(rate,ch,application) {.Some(v)=>v,_=>return 1}
                 let d=match OpusDecoder.new_rate(rate,ch) {.Some(v)=>v,_=>return 1}
                 let failed=false
                 for f in 0..128u64 {
