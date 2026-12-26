@@ -3,20 +3,28 @@ namespace opus
 
 /// What the signal analysis knows about the frame; `valid` is false when it did not run.
 @derive(Copy)
-priv struct OpusInfo {
-    valid: bool = false
-    tonality: f32 = 0.0
-    slope: f32 = 0.0
-    noisiness: f32 = 0.0
-    activity: f32 = 0.0
-    music: f32 = 0.0
-    music_min: f32 = 0.0
-    music_max: f32 = 0.0
-    bandwidth: i32 = 0
-    speech: f32 = 0.0
-    pitch_ratio: f32 = 0.0
-    leak: [u8; 19] = [0; 19]
+pub struct OpusInfo {
+    pub valid: bool = false
+    pub tonality: f32 = 0.0
+    pub slope: f32 = 0.0
+    pub noisiness: f32 = 0.0
+    pub activity: f32 = 0.0
+    pub music: f32 = 0.0
+    pub music_min: f32 = 0.0
+    pub music_max: f32 = 0.0
+    pub bandwidth: i32 = 0
+    pub speech: f32 = 0.0
+    pub pitch_ratio: f32 = 0.0
+    pub leak: [u8; 19] = [0; 19]
 }
+
+priv fn custom_analysis_valid(info:OpusInfo)->bool {
+    if !info.valid {return true}
+    info.tonality.is_finite()&&info.slope.is_finite()&&info.noisiness.is_finite()&&info.activity.is_finite()&&
+    info.music.is_finite()&&info.music_min.is_finite()&&info.music_max.is_finite()&&info.speech.is_finite()&&
+    info.bandwidth>=0&&info.bandwidth<=25&&info.pitch_ratio>=0.0&&info.pitch_ratio<=1.0
+}
+
 
 @derive(Copy)
 priv struct CeltTone {

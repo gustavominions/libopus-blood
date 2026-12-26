@@ -147,6 +147,17 @@ pub fn OpusCustomDecoder.pitch(d: OpusCustomDecoder) -> u64 { if d.mode.standard
 pub fn OpusCustomEncoder.set_input_clipping(mut e:OpusCustomEncoder,value:bool) {e.codec.clip=value}
 pub fn OpusCustomEncoder.mode(e:OpusCustomEncoder)->OpusCustomMode {e.mode}
 pub fn OpusCustomDecoder.mode(d:OpusCustomDecoder)->OpusCustomMode {d.mode}
+pub fn OpusCustomEncoder.set_analysis(mut e:OpusCustomEncoder,info:OpusInfo)->bool {
+    if !custom_analysis_valid(info) {return false}
+    e.codec.s.info=info
+    true
+}
+pub fn OpusCustomEncoder.set_silk_info(mut e:OpusCustomEncoder,signal_type:i32,offset:i32)->bool {
+    if signal_type<0||signal_type>2 {return false}
+    e.codec.s.silk_voiced=signal_type==2
+    e.codec.s.silk_offset=offset
+    true
+}
 pub fn OpusCustomEncoder.set_lfe(mut e:OpusCustomEncoder,value:bool) {e.codec.lfe=value}
 pub fn OpusCustomEncoder.energy_mask_bands(e:OpusCustomEncoder)->u64 {
     if e.mode.standard {21} else {celt_mode_view(e.dynamic[0].mode,CELT_STATIC_MODE_TABLES).bands.len()-1}

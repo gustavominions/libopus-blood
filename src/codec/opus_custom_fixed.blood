@@ -103,7 +103,7 @@ pub fn OpusCustomFixedEncoder.new_qext(rate:u64,frame_size:u64,channels:u64) -> 
     .Some(OpusCustomFixedEncoder {descriptor,mode,mdct,codec})
 }
 
-pub fn OpusCustomFixedEncoder.reset(mut e:OpusCustomFixedEncoder) {e.codec.s=CeltFixedEncState {};celt_fixed_prefilter_reset(mut e.codec.pf)}
+pub fn OpusCustomFixedEncoder.reset(mut e:OpusCustomFixedEncoder) {e.codec.s=CeltFixedEncState {};e.codec.silk_type=0;e.codec.silk_offset=0;celt_fixed_prefilter_reset(mut e.codec.pf)}
 pub fn OpusCustomFixedEncoder.qext(e:OpusCustomFixedEncoder)->bool {e.codec.qext}
 
 pub fn OpusCustomFixedEncoder.set_qext(mut e:OpusCustomFixedEncoder,enabled:bool)->bool {
@@ -117,6 +117,17 @@ pub fn OpusCustomFixedEncoder.final_range(e:OpusCustomFixedEncoder) -> u32 {e.co
 pub fn OpusCustomFixedEncoder.lookahead(e:OpusCustomFixedEncoder) -> u64 {e.mode.overlap}
 pub fn OpusCustomFixedEncoder.mode(e:OpusCustomFixedEncoder)->OpusCustomMode {e.descriptor}
 pub fn OpusCustomFixedDecoder.mode(d:OpusCustomFixedDecoder)->OpusCustomMode {d.descriptor}
+pub fn OpusCustomFixedEncoder.set_analysis(mut e:OpusCustomFixedEncoder,info:OpusInfo)->bool {
+    if !custom_analysis_valid(info) {return false}
+    e.codec.s.info=info
+    true
+}
+pub fn OpusCustomFixedEncoder.set_silk_info(mut e:OpusCustomFixedEncoder,signal_type:i32,offset:i32)->bool {
+    if signal_type<0||signal_type>2 {return false}
+    e.codec.silk_type=signal_type
+    e.codec.silk_offset=offset
+    true
+}
 pub fn OpusCustomFixedEncoder.set_lfe(mut e:OpusCustomFixedEncoder,value:bool) {e.codec.lfe=value}
 pub fn OpusCustomFixedEncoder.energy_mask_bands(e:OpusCustomFixedEncoder)->u64 {
     celt_mode_view(e.mode,CELT_STATIC_MODE_TABLES).bands.len()-1

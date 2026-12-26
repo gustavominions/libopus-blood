@@ -26,10 +26,14 @@ for mode in float fixed16 fixed24; do
     : > "$tmp/expected"
     : > "$tmp/bands"
     : > "$tmp/clip"
+    : > "$tmp/info"
     for format in plain qext; do
         dir="$tmp/native"
         mkdir "$dir"
         git -C "$opus" archive HEAD | tar -x -C "$dir"
+        if [ "$mode" != float ]; then
+            sed -i 's/ -DDISABLE_FLOAT_API//; /SILK_SOURCES += $(SILK_SOURCES_FIXED)/a OPUS_SOURCES += $(OPUS_SOURCES_FLOAT)' "$dir/Makefile.unix"
+        fi
         qdefs="$defs"
         qflags="$flags"
         if [ "$format" = qext ]; then
@@ -41,6 +45,8 @@ for mode in float fixed16 fixed24; do
         "$tmp/oracle" >> "$tmp/expected"
         cc -O2 $qflags -I"$dir/include" -I"$dir/celt" "$test_dir/custom_bands.c" "$dir/libopus.a" -lm -o "$tmp/oracle"
         "$tmp/oracle" >> "$tmp/bands"
+        cc -O2 $qflags -I"$dir/include" -I"$dir/celt" "$test_dir/custom_analysis.c" "$dir/libopus.a" -lm -o "$tmp/oracle"
+        "$tmp/oracle" >> "$tmp/info"
         if [ "$mode" = float ]; then
             cc -O2 $qflags -I"$dir/include" -I"$dir/celt" "$test_dir/custom_clip.c" "$dir/libopus.a" -lm -o "$tmp/oracle"
             "$tmp/oracle" >> "$tmp/clip"
@@ -56,6 +62,15 @@ for mode in float fixed16 fixed24; do
     diff -u "$tmp/expected" "$tmp/actual"
     test "$(wc -l < "$tmp/actual")" = 672
     echo "$mode: 672 custom mask and lfe packets match native"
+    case "$mode" in
+        float) cp "$test_dir/custom_analysis.blood.in" "$tmp/blood/main.blood";;
+        fixed16) cp "$test_dir/custom_analysis_fixed.blood.in" "$tmp/blood/main.blood";;
+        fixed24) sed 's/RES24:bool=false/RES24:bool=true/' "$test_dir/custom_analysis_fixed.blood.in" > "$tmp/blood/main.blood";;
+    esac
+    (cd "$tmp/blood" && blood run --release opus.main) > "$tmp/actual"
+    diff -u "$tmp/info" "$tmp/actual"
+    test "$(wc -l < "$tmp/actual")" = 672
+    echo "$mode: 672 custom analysis and silk info packets match native"
     case "$mode" in
         float) cp "$test_dir/custom_bands.blood.in" "$tmp/blood/main.blood";;
         fixed16) cp "$test_dir/custom_bands_fixed.blood.in" "$tmp/blood/main.blood";;
