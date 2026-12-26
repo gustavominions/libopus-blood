@@ -3458,3 +3458,29 @@ test "dred control changes retain history until a disabled frame or reset" {
     e.reset()
     assert e.dred_duration()==0&&e.dred_state[0].fill==0
 }
+
+test "single bin stereo trial matches direct quantization" {
+    let m=match celt_mode_new(48000,960) {.Some(v)=>v,_=>{assert false;return}}
+    let v=celt_mode_view(m,CELT_STATIC_MODE_TABLES)
+    let mode=CeltBandView {layout:1024,bands:v.bands,logn:v.logn,cache_index:v.cache_index,cache_bits:v.cache_bits,standard_cache:v.standard_cache}
+    let s=CeltFixedShape {};let ref=CeltFixedShape {}
+    s.resynth=true;ref.resynth=true
+    let q=QextBandEnc {r:OpusRangeEnc.new(0)}
+    let r=OpusRangeEnc.new(1275);let rr=OpusRangeEnc.new(1275)
+    for t in 0..64u64 {
+        r.start(80);rr.start(80)
+        s.band=CeltBand {intensity:21,spread:2,seed:0,no_inversion:false}
+        s.band.left=(t%25).to_i32()
+        ref.band=s.band
+        s.w[0]=if t&1==0 {13000000} else {-13000000}
+        s.w[1024]=if t&2==0 {15000000} else {-15000000}
+        ref.w[0]=s.w[0];ref.w[1024]=s.w[1024]
+        let keep=if t&4==0 {2048u64} else {CELT_NONE}
+        let mask=fixed_shape_try_both(mode,mut s,mut r,0,1024,1,16,1,CELT_NONE,0,keep,3,mut q)
+        let want=fixed_shape_band_stereo_ext(mode,mut ref,mut rr,0,1024,1,16,1,CELT_NONE,0,keep,3,mut q,0)
+        assert mask==want&&s.band.left==ref.band.left&&s.round==0
+        assert s.w[0]==ref.w[0]&&s.w[1024]==ref.w[1024]&&s.w[2048]==ref.w[2048]
+        r.finish();rr.finish()
+        assert r.buf[..80]==rr.buf[..80]
+    }
+}

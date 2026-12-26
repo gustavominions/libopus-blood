@@ -471,6 +471,12 @@ priv fn fixed_shape_try_both(mode: CeltBandView,
     fill: u32,
     mut q:QextBandEnc,
 ) -> u32 {
+    if n==1 {
+        fixed_shape_one(mut s,mut r,x)
+        fixed_shape_one(mut s,mut r,y)
+        if keep!=CELT_NONE {s.w[keep]=s.w[x]>>4}
+        return 1
+    }
     let r0 = r.s
     let band0 = s.band
     s.w.copy_within(SHAPE_X1, x, n)

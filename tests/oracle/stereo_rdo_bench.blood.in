@@ -1,0 +1,31 @@
+namespace opus
+@overflow(wrap)
+pub fn main()->u8 needs {std.sys.Stdio,std.sys.Env} fails {std.sys.IoError} {
+    let args=std.os.args()
+    if args.len()!=5 {return 1}
+    let rate=std.num.parse_u64(args[0])??0
+    let ms=std.num.parse_f64(args[1])??0.0
+    let bitrate=std.num.parse_u64(args[2])??0
+    let vbr=args[3]=="vbr"
+    let corr=args[4]=="corr"
+    if (rate!=48000&&rate!=96000)||(ms!=2.5&&ms!=5.0&&ms!=10.0&&ms!=20.0)||bitrate<16000||bitrate>510000 {return 2}
+    let n=(rate.to_f64()*ms/1000.0).to_u64()
+    let e=match OpusEncoder.new(rate,2,.LowDelay) {.Some(v)=>v,_=>return 3}
+    let k=OpusEncScratch.new()
+    e.configure(OpusConfig {bitrate:bitrate.to_i32(),complexity:9,signal:.Music,vbr})
+    if rate==96000 {e.set_qext(false)}
+    let pcm=Vec.filled(32*n*2,0i16)
+    let seed=0xc1a26945u32
+    for i in 0..pcm.len() {seed=celt_rand(seed);pcm[i]=(seed>>16).to_i16()/(3+2*(i%2).to_i16())}
+    if corr {for i in 0..pcm.len()/2 {pcm[2*i+1]=pcm[2*i]+pcm[2*i+1]/8}}
+    let out=[0u8;1276]
+    let h=14695981039346656037u64
+    for t in 0..2048u64 {
+        let at=t%32*n*2
+        let len=match e.encode(mut k,pcm[at..at+2*n],mut out) {.Some(v)=>v,_=>return 4}
+        h=(h^e.final_range().to_u64())*1099511628211
+        for b in out[..len] {h=(h^b.to_u64())*1099511628211}
+    }
+    std.sys.Stdio.write_out(std.bytes.of_str("$h\n"))?
+    0
+}

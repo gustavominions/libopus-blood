@@ -1,0 +1,28 @@
+namespace opus
+@overflow(wrap)
+pub fn main()->u8 needs {std.sys.Stdio,std.sys.Env} fails {std.sys.IoError} {
+    let args=std.os.args()
+    if args.len()!=1 {return 1}
+    let room=std.num.parse_u64(args[0])??0
+    if room<2||room>1275 {return 2}
+    let m=match celt_mode_new(48000,960) {.Some(v)=>v,_=>return 3}
+    let v=celt_mode_view(m,CELT_STATIC_MODE_TABLES)
+    let mode=CeltBandView {layout:1024,bands:v.bands,logn:v.logn,cache_index:v.cache_index,cache_bits:v.cache_bits,standard_cache:v.standard_cache}
+    let s=CeltFixedShape {}
+    s.resynth=true
+    s.energy[0]=1<<24;s.energy[21]=1<<24
+    let r=OpusRangeEnc.new(room)
+    let q=QextBandEnc {r:OpusRangeEnc.new(0)}
+    let h=0u64
+    for t in 0..262144u64 {
+        r.start(room)
+        s.band=CeltBand {intensity:21,spread:2,seed:0,no_inversion:false}
+        s.band.left=(t%25).to_i32()
+        s.w[0]=if t&1==0 {13000000} else {-13000000}
+        s.w[1024]=if t&2==0 {15000000} else {-15000000}
+        let mask=fixed_shape_try_both(mode,mut s,mut r,0,1024,1,16,1,CELT_NONE,0,2048,3,mut q)
+        h+=mask.to_u64()+r.s.end_window.to_u64()+r.s.total_bits.to_u64()+s.band.left.to_u32().to_u64()+s.w[2048].to_u32().to_u64()
+    }
+    std.sys.Stdio.write_out(std.bytes.of_str("$h\n"))?
+    0
+}
