@@ -594,3 +594,54 @@ test "wide fixed deemphasis matches scalar recurrence" {
         }
     }
 }
+
+@overflow(wrap)
+priv fn deemphasis_down_reference(rate:u64,qext:bool,x:[i32],mut out:[i32],stride:u64,down:u64,mem:i32,accum:bool,res24:bool)->i32 {
+    let c=celt_fixed_preemph_mode(rate,qext)
+    let m=mem
+    for i in 0..x.len() {
+        let t=celt_fixed_sig_sat(x[i]+m)
+        m=celt_fix_mul16(c[0],t)
+        let y=t
+        if c[1]!=0 {m-=celt_fix_mul16(c[1],x[i]);y=celt_fix_mul16(c[3],t)<<2}
+        if i%down==0 {
+            let at=(i/down)*stride
+            let v=if res24 {celt_fix_pshr(y,4)} else {celt_fixed_pcm16(y).to_i32()}
+            out[at]=if !accum {v} else if res24 {out[at]+v} else {fix_limit(out[at]+v,-32768,32767)}
+        }
+    }
+    m
+}
+
+test "fixed deemphasis downsample counter matches scalar positions" {
+    let seed:u32=0x13dcd71a
+    let x=[0i32;960]
+    let expected=[0i32;1920]
+    let actual=[0i32;1920]
+    let pcm=[0i16;1920]
+    for rate in [8000u64,16000,48000,96000] {
+        for qext in [false,true] {
+            for stride in [1u64,2] {
+                for down in [2u64,3,4,6] {
+                    for n in [0u64,1,7,18,120,257,960] {
+                        for res24 in [false,true] {
+                            for accum in [false,true] {
+                                for i in 0..n {seed=celt_rand(seed);x[i]=seed.to_i32()>>2}
+                                let count=if n==0 {0} else {((n-1)/down)*stride+1}
+                                for i in 0..count {expected[i]=(i%197).to_i32()*173-17000;actual[i]=expected[i];pcm[i]=expected[i].to_i16()}
+                                let mem=seed.to_i32()
+                                let want=deemphasis_down_reference(rate,qext,x[..n],mut expected[..count],stride,down,mem,accum,res24)
+                                assert celt_fixed_deemphasis_res_mode(rate,x[..n],mut actual[..count],stride,down,mem,accum,res24,qext)==want
+                                for i in 0..count {assert actual[i]==expected[i]}
+                                if !res24 {
+                                    assert celt_fixed_deemphasis_mode(rate,x[..n],mut pcm[..count],stride,down,mem,accum,qext)==want
+                                    for i in 0..count {assert pcm[i].to_i32()==expected[i]}
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
