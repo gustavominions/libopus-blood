@@ -2301,3 +2301,37 @@ priv fn float_fine_correlation_test()->bool {
 test "float pitch fine correlation vectors match scalar" {
     assert float_fine_correlation_test()
 }
+
+test "float pitch paired dot keeps accumulation order" {
+    let x=[0f32;1920]
+    let a=[0f32;1920]
+    let b=[0f32;1920]
+    let seed:u32=0x735bca12
+    for n in [0u64,1,60,120,240,480,664,960,1920] {
+        for case in 0..24u64 {
+            for i in 0..n {
+                seed=celt_rand(seed);x[i]=seed.to_i16().to_f32()/32768.0
+                seed=celt_rand(seed);a[i]=seed.to_i16().to_f32()/32768.0
+                seed=celt_rand(seed);b[i]=seed.to_i16().to_f32()/32768.0
+            }
+            let (p,q)=pitch_dot_pair(x[..n],a[..n],b[..n])
+            assert p.to_bits()==plc_dot(x[..n],a[..n]).to_bits()
+            assert q.to_bits()==plc_dot(x[..n],b[..n]).to_bits()
+        }
+    }
+}
+
+test "float five lag correlation keeps accumulation order" {
+    let x=[0f32;1920]
+    let y=[0f32;1924]
+    let a=[0f32;5]
+    let seed:u32=0x735bca12
+    for n in [0u64,1,60,120,240,480,664,960,1920] {
+        for case in 0..24u64 {
+            for i in 0..n {seed=celt_rand(seed);x[i]=seed.to_i16().to_f32()/32768.0}
+            for i in 0..n+4 {seed=celt_rand(seed);y[i]=seed.to_i16().to_f32()/32768.0}
+            plc_xcorr5(x[..n],y[..n+4],mut a)
+            for k in 0..5u64 {assert a[k].to_bits()==plc_dot(x[..n],y[k..k+n]).to_bits()}
+        }
+    }
+}

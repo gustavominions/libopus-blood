@@ -20,7 +20,24 @@ priv fn plc_xcorr8(x:[f32],y:[f32],at:u64) -> simd<f32,8> {
 }
 
 @overflow(wrap)
+priv fn plc_xcorr5(x:[f32],y:[f32],mut out:[f32]) {
+    let sum=std.simd.f32x4.splat(0.0)
+    let last=0.0f32
+    for j in 0..x.len() {
+        let v=x[j]
+        sum+=std.simd.f32x4.splat(v)*std.simd.f32x4.load_slice(y,j)
+        last+=v*y[j+4]
+    }
+    std.simd.f32x4.store_slice(sum,mut out,0)
+    out[4]=last
+}
+
+@overflow(wrap)
 priv fn plc_xcorr(x:[f32],y:[f32],mut out:[f32]) {
+    if out.len()==5 {
+        plc_xcorr5(x,y,mut out)
+        return
+    }
     let i=0u64
     while i+8<=out.len() {
         std.simd.f32x8.store_slice(plc_xcorr8(x,y,i),mut out,i)

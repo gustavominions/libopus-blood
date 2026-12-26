@@ -128,6 +128,19 @@ priv const PITCH_SECOND_CHECK: [u8; 16] = [0, 0, 3, 2, 3, 2, 5, 2, 3, 2, 3, 2, 5
 @overflow(wrap)
 priv fn pitch_gain(xy: f32, xx: f32, yy: f32) -> f32 { xy / (1.0 + xx * yy).sqrt() }
 
+@inline(always)
+@overflow(wrap)
+priv fn pitch_dot_pair(x:[f32],a:[f32],b:[f32])->(f32,f32) {
+    let p=0.0f32
+    let q=0.0f32
+    for i in 0..x.len() {
+        let v=x[i]
+        p+=v*a[i]
+        q+=v*b[i]
+    }
+    (p,q)
+}
+
 /// Checks whether the true period is a fraction of `lag0`. `x[at..at + len]` is the frame at half rate with the past before it; `t` is scratch space.
 /// Returns the period at the full rate and its gain.
 @overflow(wrap)
@@ -141,8 +154,7 @@ priv fn pitch_undouble_mode(x:[f32],at:u64,len:u64,lag0:u64,old_period:u64,old_g
     let t0 = lag0 / 2
     if t0 >= at { t0 = at - 1 }
     let old = (old_period / 2).to_i32()
-    let xx = plc_dot(x[at..at + len], x[at..at + len])
-    let xy = plc_dot(x[at..at + len], x[at - t0..at - t0 + len])
+    let (xx,xy)=pitch_dot_pair(x[at..at+len],x[at..at+len],x[at-t0..at-t0+len])
     let yy = xx
     t[0] = xx
     for i in 1..at + 1 {
@@ -160,7 +172,8 @@ priv fn pitch_undouble_mode(x:[f32],at:u64,len:u64,lag0:u64,old_period:u64,old_g
         if t1 < least { break }
         let t1b = (2 * PITCH_SECOND_CHECK[k].to_u64() * t0 + k) / (2 * k)
         if k == 2 { t1b = if t1 + t0 > at { t0 } else { t0 + t1 } }
-        xy = 0.5 * (plc_dot(x[at..at + len], x[at - t1..at - t1 + len]) + plc_dot(x[at..at + len], x[at - t1b..at - t1b + len]))
+        let (p,q)=pitch_dot_pair(x[at..at+len],x[at-t1..at-t1+len],x[at-t1b..at-t1b+len])
+        xy=0.5*(p+q)
         yy = 0.5 * (t[t1] + t[t1b])
         let g1 = pitch_gain(xy, xx, yy)
         let far = (t1.to_i32() - old).abs()
