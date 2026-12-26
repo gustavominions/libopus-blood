@@ -2593,3 +2593,20 @@ priv fn prefilter_zero_cases()->bool {
     true
 }
 test "zero comb path preserves history" {assert prefilter_zero_cases()}
+
+test "deferred dred and decoder packet duration helpers" {
+    let p=DredLatentPacket {count:4,offset:6}
+    assert p.start(48000)==6960
+    assert p.end(48000)==0
+    p.offset= -8
+    assert p.end(48000)==960
+    assert p.start(48000)==8640
+    let d=match OpusDecoder.new_rate(48000,1) {.Some(v)=>v,_=>{assert false;return}}
+    let fd=match OpusFixedDecoder.new_rate(96000,1) {.Some(v)=>v,_=>{assert false;return}}
+    assert d.packet_samples([0u8])==.Some(480)
+    assert fd.packet_samples([0u8])==.Some(960)
+    assert d.packet_samples([]).is_none()
+    assert fd.packet_samples([3u8]).is_none()
+    assert DredLatentPacket.parse([],100,48000).is_none()
+    assert DredLatentPacket.parse([],100,0).is_none()
+}

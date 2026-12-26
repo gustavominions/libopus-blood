@@ -1,0 +1,22 @@
+namespace opus
+@overflow(wrap)
+pub fn main()->u8 needs {std.sys.Stdio} fails {std.sys.IoError} {
+    for rate in [8000u64,12000,16000,24000,48000,96000] {
+        let h=14695981039346656037u64
+        for toc in 0..256u64 {
+            for second in 0..256u64 {
+                let data=[toc.to_u8(),second.to_u8()]
+                for n in 0..3u64 {
+                    let c=try {opus.packet.frame_count(data[..n])?} catch {_=>65535u64}
+                    let s=try {opus.packet.samples_at(data[..n],rate)?} catch {_=>65535u64}
+                    h=(h^c)*1099511628211
+                    h=(h^s)*1099511628211
+                }
+                h=(h^opus.packet.channels(data[0]).to_u64())*1099511628211
+                h=(h^opus.packet.frame_samples_at(data[0],rate))*1099511628211
+            }
+        }
+        std.sys.Stdio.write_out(std.bytes.of_str("$rate $h\n"))?
+    }
+    0
+}

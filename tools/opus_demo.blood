@@ -451,8 +451,7 @@ priv fn encode_run(o:Options,input:std.os.Fd,output:std.os.Fd)->u8 needs {std.sy
         }
         let used=frame_size
         if o.delayed {
-            let layout=try {opus.packet.parse_layout(packet[..len],false)?} catch {_=>return 1}
-            used=opus.packet.frame_samples(packet[0])*layout.count*o.rate/48000
+            used=try {opus.packet.samples_at(packet[..len],o.rate)?} catch {_=>return 1}
             if used>frame_size {return 1}
         }
         remaining=frame_size-used

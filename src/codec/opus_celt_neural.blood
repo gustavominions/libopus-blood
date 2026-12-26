@@ -114,12 +114,30 @@ pub struct DredFeatures {
     features:Vec<f32>
 }
 
-pub fn DredNeuralDecoder.parse(m:DredNeuralDecoder,packet:[u8],max_samples:u64,rate:u64) -> Option<DredFeatures> {
+pub fn DredLatentPacket.parse(packet:[u8],max_samples:u64,rate:u64)->Option<DredLatentPacket> {
     if rate==0||rate>96000||max_samples>rate*10 {return .None}
-    let p=DredLatentPacket.from_packet(packet,(100*max_samples+rate-1)/rate)?
+    DredLatentPacket.from_packet(packet,(100*max_samples+rate-1)/rate)
+}
+
+pub fn DredLatentPacket.start(p:DredLatentPacket,rate:u64)->u64 {
+    if rate>96000||p.count>26||p.offset < -8191||p.offset>64 {return 0}
+    fix_max(0,(p.count*rate/25).to_i32()-p.offset*rate.to_i32()/400).to_u64()
+}
+
+pub fn DredLatentPacket.end(p:DredLatentPacket,rate:u64)->u64 {
+    if rate>96000||p.count>26||p.offset < -8191||p.offset>64 {return 0}
+    fix_max(0,-p.offset*rate.to_i32()/400).to_u64()
+}
+
+pub fn DredNeuralDecoder.process(m:DredNeuralDecoder,p:DredLatentPacket)->Option<DredFeatures> {
+    if p.count>26||p.offset < -8191||p.offset>64 {return .None}
     let f=Vec.filled(80*p.count,0.0f32)
     let n=m.features(p,mut f)?
     .Some(DredFeatures {offset:p.offset,count:n,features:f})
+}
+
+pub fn DredNeuralDecoder.parse(m:DredNeuralDecoder,packet:[u8],max_samples:u64,rate:u64) -> Option<DredFeatures> {
+    m.process(DredLatentPacket.parse(packet,max_samples,rate)?)
 }
 
 pub fn DredFeatures.start(f:DredFeatures,rate:u64) -> u64 {

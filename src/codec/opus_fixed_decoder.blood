@@ -131,6 +131,10 @@ pub fn OpusFixedDecoder.reset(mut d:OpusFixedDecoder) {
     d.state.end_band=21
     d.state.range=0
 }
+pub fn OpusFixedDecoder.packet_samples(d:OpusFixedDecoder,data:[u8])->Option<u64> {
+    try {.Some(opus.packet.samples_at(data,d.state.rate)?)} catch {_=>.None}
+}
+
 pub fn OpusFixedDecoder.sample_rate(d:OpusFixedDecoder) -> u64 {d.state.rate}
 pub fn OpusFixedDecoder.bandwidth(d:OpusFixedDecoder) -> OpusBandwidth {d.state.bandwidth}
 pub fn OpusFixedDecoder.last_packet_duration(d:OpusFixedDecoder) -> u64 {d.state.last_duration}

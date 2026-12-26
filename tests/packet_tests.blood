@@ -262,3 +262,14 @@ test "padding and unpadding self delimited streams" {
         assert out==[0x80u8,3,17,23,42,0x80,17,23,42].to_vec()
     } catch {_=>assert false}
 }
+
+test "header inspection without copying or parsing payload" {
+    assert frame_count([0u8])?==1
+    assert frame_count([3u8,0])?==0
+    assert frame_count([3u8,63])?==63
+    assert samples_at([0u8],48000)?==480
+    assert samples_at([0u8],96000)?==960
+    assert frame_samples_at(0,18446744073709551615u64)==0
+    assert channels(4)==2
+    assert channels(0)==1
+}

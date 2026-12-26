@@ -171,6 +171,10 @@ pub fn OpusDecoder.reset(mut d: OpusDecoder) {
     }
 }
 
+pub fn OpusDecoder.packet_samples(d:OpusDecoder,data:[u8])->Option<u64> {
+    try {.Some(opus.packet.samples_at(data,d.rate)?)} catch {_=>.None}
+}
+
 pub fn OpusDecoder.sample_rate(d: OpusDecoder) -> u64 { d.rate }
 pub fn OpusDecoder.bandwidth(d: OpusDecoder) -> OpusBandwidth { d.bandwidth }
 pub fn OpusDecoder.last_packet_duration(d: OpusDecoder) -> u64 { d.last_duration }

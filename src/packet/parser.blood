@@ -50,9 +50,7 @@ pub fn Packet.samples_at(packet: Packet, sample_rate: u64) -> u64 {
     packet.duration_48k() * sample_rate / 48000
 }
 
-pub fn Packet.channels(packet: Packet) -> u8 {
-    if packet.toc & 4 == 0 { 1 } else { 2 }
-}
+pub fn Packet.channels(packet: Packet) -> u8 { channels(packet.toc) }
 
 pub fn Packet.bandwidth(packet: Packet) -> Bandwidth {
     bandwidth(packet.toc)
@@ -104,6 +102,34 @@ pub fn frame_samples(toc: u8) -> u64 {
         let config = (toc.to_u64() >> 3) & 3
         if config == 3 { 2880 } else { (48000 << config) / 100 }
     }
+}
+
+pub fn channels(toc:u8)->u8 {
+    if toc&4==0 {1} else {2}
+}
+
+pub fn frame_count(data:[u8])->u64 fails {PacketError} {
+    if data.is_empty() {fail .Empty}
+    match data[0]&3 {
+        0=>1,
+        1=>2,
+        2=>2,
+        _=>{if data.len()<2 {fail .Truncated};(data[1]&63).to_u64()}
+    }
+}
+
+pub fn frame_samples_at(toc:u8,rate:u64)->u64 {
+    if rate>96000 {return 0}
+    frame_samples(toc)*rate/48000
+}
+
+// Header inspection does not validate frame payloads.
+pub fn samples_at(data:[u8],rate:u64)->u64 fails {PacketError} {
+    if rate==0||rate>96000 {fail .BadFrameSize}
+    let count=frame_count(data)?
+    let samples=count*frame_samples_at(data[0],rate)
+    if samples*25>rate*3 {fail .TooLong}
+    samples
 }
 
 pub fn bandwidth(toc: u8) -> Bandwidth {
