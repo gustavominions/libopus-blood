@@ -20,6 +20,11 @@ if [ -n "${MODEL:-}" ]; then
 fi
 make -s -C "$tmp/opus" -f Makefile.unix -j"${JOBS:-4}" CDEFINES="$defs" libopus.a
 cc -O2 $flags -I"$tmp/opus/include" -I"$tmp/opus/celt" -I"$tmp/opus/silk" -I"$tmp/opus/src" -I"$tmp/opus/dnn" "$tmp/opus/src/opus_demo.c" "$tmp/opus/libopus.a" -lm -o "$tmp/oracle"
+if [ -z "${MODEL:-}" ]; then
+    for mode in TRAINING_DATA EVAL; do
+        cc -O2 $flags -DENABLE_OSCE_$mode -I"$tmp/opus/include" -I"$tmp/opus/celt" -I"$tmp/opus/silk" -I"$tmp/opus/src" -I"$tmp/opus/dnn" "$tmp/opus/src/opus_demo.c" "$tmp/opus/libopus.a" -lm -o "$tmp/oracle_$mode"
+    done
+fi
 cp "$root/package.blood" "$tmp/blood/"
 cp -R "$root/src" "$tmp/blood/"
 mkdir "$tmp/blood/tools"
@@ -187,5 +192,19 @@ if not (p/'weights_blob.bin').exists():
                     pcm(rate,ch,'-16',rate*2)
                     compare(['-e','audio',str(rate),str(ch),str(bitrate),flag])
                     assert layout(a.read_bytes())==layout(b.read_bytes()),(rate,ch,bitrate,flag)
+if not (p/'weights_blob.bin').exists():
+    for rate in [8000,16000,48000]:
+        for ch in [1,2]:
+            pcm(rate,ch,'-16',rate*3)
+            opts=[('TRAINING_DATA',['-silk_random_switching',str(n)]) for n in [1,7,31]]
+            opts += [('EVAL',flags) for flags in [['-osce_test_bitrate_switching'],['-osce_test_mode_switching'],
+                     ['-osce_test_bitrate_switching','-osce_test_mode_switching']]]
+            for mode,flags in opts:
+                args=['-e','audio',str(rate),str(ch),'24000','-framesize','20',*flags]
+                c=subprocess.run([str(p/('oracle_'+mode)),*args,str(src),str(a)],capture_output=True,timeout=30)
+                d=subprocess.run([str(p/'port'),*args,str(src),str(b)],capture_output=True,timeout=30)
+                assert c.returncode==d.returncode==0 and c.stdout==d.stdout,(args,c.stderr,d.stderr)
+                assert a.read_bytes()==b.read_bytes(),args
+                count+=1;exact+=1
 print(count,'native opus_demo outputs,',exact,'exact,',packet_diffs,'different interoperable packet streams; max pcm error',maxerr,'min snr',round(min_snr,2))
 PY

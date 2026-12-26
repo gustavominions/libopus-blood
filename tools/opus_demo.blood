@@ -26,6 +26,10 @@ priv struct Options {
     random_fec:bool=false
     random_framesize:bool=false
     mode_test:u64=0
+    silk_training:bool=false
+    silk_switch:u64=0
+    osce_rates:bool=false
+    osce_modes:bool=false
     config:opus.OpusConfig=opus.OpusConfig {complexity:10,constrained:false}
 }
 
@@ -101,6 +105,9 @@ priv fn options(args:[str])->Option<Options> {
             else if flag=="-delayed-decision" {o.delayed=true}
             else if flag=="-random_fec" {o.random_fec=true}
             else if flag=="-random_framesize" {o.random_framesize=true}
+            else if flag=="-silk_random_switching"&&i<end {o.silk_training=true;o.silk_switch=std.num.parse_u64(args[i]) ?? 0;i+=1}
+            else if flag=="-osce_test_bitrate_switching" {o.osce_rates=true}
+            else if flag=="-osce_test_mode_switching" {o.osce_modes=true}
             else if flag=="-silk8k_test" {o.mode_test=1}
             else if flag=="-silk12k_test" {o.mode_test=2}
             else if flag=="-silk16k_test" {o.mode_test=3}
@@ -320,10 +327,30 @@ priv fn mode_case(kind:u64,i:u64)->(opus.OpusForceMode,opus.OpusBandwidth,u64,u6
     (.Celt,.Full,[1u64,2,4,8][i],2)
 }
 
-priv fn encode_run(o:Options,input:std.os.Fd,output:std.os.Fd)->u8 needs {std.sys.Fs} fails {std.sys.IoError} {
+priv const TRAIN_RATES:[i32;102]=[
+    6000,6060,6120,6180,6240,6300,6360,6420,6480,6525,6561,6598,6634,6670,6707,6743,6780,6816,
+    6853,6889,6926,6962,6999,7042,7085,7128,7171,7215,7258,7301,7344,7388,7431,7474,7512,7541,
+    7570,7599,7628,7657,7686,7715,7744,7773,7802,7831,7860,7889,7918,7947,7976,8013,8096,8179,
+    8262,8344,8427,8511,8605,8699,8792,8886,8980,9100,9227,9354,9480,9561,9634,9706,9779,9851,
+    9924,9996,10161,10330,10499,10698,10898,11124,11378,11575,11719,11862,12014,12345,12751,13195,13561,13795,
+    14069,14671,15403,15790,16371,17399,17968,19382,20468,22000,32000,64000,
+]
+
+priv fn Loss.randint(mut l:Loss,max:u64,step:u64)->u64 {
+    (l.random().to_u64()*(max+1)/2147483648/step)*step
+}
+
+priv fn encode_run(o:Options,input:std.os.Fd,output:std.os.Fd)->u8 needs {std.sys.Fs,std.sys.Stdio} fails {std.sys.IoError} {
     let enc=match opus.OpusEncoder.new(o.rate,o.channels,o.application) {.Some(v)=>v,_=>return 1}
     if !enc.configure_checked(o.config)||!enc.set_lsb_depth(if o.bytes==2 {16} else {24}) {return 1}
     enc.set_qext(o.qext)
+    if o.silk_training {
+        let config=enc.config()
+        config.force_mode=.Silk
+        enc.configure(config)
+        let n=o.silk_switch
+        std.sys.Stdio.write_out(std.bytes.of_str("switching encoding parameters every ${n}th frame\n"))?
+    }
     let w=load_weights(o)?
     if (o.weights!=""||o.dred>0||o.osce_bwe)&&w.is_none() {return 1}
     if o.dred>0 {
@@ -359,6 +386,8 @@ priv fn encode_run(o:Options,input:std.os.Fd,output:std.os.Fd)->u8 needs {std.sy
     let mode=0u64
     let mode_samples=0u64
     let next_size=0u64
+    let frames=0u64
+    let osce_celt=false
     if !o.encode_only&&o.config.loss==100&&o.lossfile=="" {return 1}
     loop {
         if next_size>0 {frame_size=next_size;next_size=0}
@@ -385,6 +414,27 @@ priv fn encode_run(o:Options,input:std.os.Fd,output:std.os.Fd)->u8 needs {std.sy
             enc.configure(config)
             frame_size=o.rate*units/400
         }
+        if o.silk_switch>0&&(frames+1)%o.silk_switch==0 {
+            let config=enc.config()
+            config.bitrate=TRAIN_RATES[loss.randint(TRAIN_RATES.len()-1,1)]
+            config.complexity=loss.randint(10,1).to_i32()
+            config.loss=loss.randint(50,5).to_i32()
+            config.vbr=true
+            enc.configure(config)
+            let b=config.bitrate;let c=config.complexity;let l=config.loss
+            std.sys.Stdio.write_out(std.bytes.of_str("changing settings to $b\t$c\t$l\t1\n"))?
+        }
+        if o.osce_rates&&frames%47==0 {
+            let b=[6000i32,9000,12000,15000,18000,24000,32000][loss.randint(6,1)]
+            if !enc.set_bitrate(b) {return 1}
+        }
+        if o.osce_modes&&frames%53==0 {
+            let config=enc.config()
+            config.force_mode=if osce_celt {.Celt} else {.Silk}
+            enc.configure(config)
+            osce_celt=!osce_celt
+        }
+        frames+=1
         if frame_size<remaining||frame_size>max_frame {return 1}
         let full=read_chunk(input,mut b,(frame_size-remaining)*o.channels*o.bytes)?
         total_in+=b.len()/(o.channels*o.bytes)
@@ -447,7 +497,7 @@ priv fn encode_run(o:Options,input:std.os.Fd,output:std.os.Fd)->u8 needs {std.sy
 }
 
 priv fn usage()->u8 needs {std.sys.Stdio} fails {std.sys.IoError} {
-    std.sys.Stdio.write_err_bytes(std.bytes.of_str("usage: opus_demo [-e] application rate channels bitrate [options] input output\n       opus_demo -d rate channels [options] input output\noptions: -16 -24 -f32 -cbr -cvbr -framesize -bandwidth -complexity -dec_complexity -max_payload -forcemono -dtx -inbandfec -qext -ignore_extensions -loss -sim_loss -lossfile -enc_loss -delayed-decision -dred -weights -enable_osce_bwe -sweep -sweep_max -random_fec -random_framesize -silk8k_test -silk12k_test -silk16k_test -silk_bw_switch_test -hybrid24k_test -hybrid48k_test -celt_test -celt_hq_test\n"))?
+    std.sys.Stdio.write_err_bytes(std.bytes.of_str("usage: opus_demo [-e] application rate channels bitrate [options] input output\n       opus_demo -d rate channels [options] input output\noptions: -16 -24 -f32 -cbr -cvbr -framesize -bandwidth -complexity -dec_complexity -max_payload -forcemono -dtx -inbandfec -qext -ignore_extensions -loss -sim_loss -lossfile -enc_loss -delayed-decision -dred -weights -enable_osce_bwe -sweep -sweep_max -random_fec -random_framesize -silk8k_test -silk12k_test -silk16k_test -silk_bw_switch_test -hybrid24k_test -hybrid48k_test -celt_test -celt_hq_test -silk_random_switching -osce_test_bitrate_switching -osce_test_mode_switching\n"))?
     1
 }
 
