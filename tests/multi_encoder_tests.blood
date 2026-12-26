@@ -878,3 +878,44 @@ test "mixed stream partitions cover all channels" {
         }
     }
 }
+
+test "bundled short frames use total decode duration" {
+    let e=match OpusEncoder.new(48000,1,.LowDelay) {.Some(v)=>v,_=>{assert false;return}}
+    assert e.configure_checked(OpusConfig {bitrate:64000,bandwidth:.Full,complexity:5,vbr:false})
+    let k=OpusEncScratch.new()
+    let pcm=[0i16;120]
+    let packet=[0u8;1276]
+    let seed=0x7821c4c9u32
+    let r=opus.packet.Repacketizer.new()
+    for _ in 0..8u64 {
+        for i in 0..120u64 {seed=celt_rand(seed);pcm[i]=seed.to_i16()>>4}
+        let n=match e.encode(mut k,pcm,mut packet) {.Some(v)=>v,_=>{assert false;return}}
+        let p=try {opus.packet.parse(packet[..n].to_vec())?} catch {_=>{assert false;return}}
+        try {r.cat(p)?} catch {_=>{assert false;return}}
+    }
+    let a=match OpusMultiDecoder.new_surround(48000,8,255) {.Some(v)=>v,_=>{assert false;return}}
+    let b=match OpusMultiDecoder.new_surround(48000,8,255) {.Some(v)=>v,_=>{assert false;return}}
+    let f=match OpusFixedMultiDecoder.new_surround_res24(48000,8,255) {.Some(v)=>v,_=>{assert false;return}}
+    let g=match OpusFixedMultiDecoder.new_surround_res24(48000,8,255) {.Some(v)=>v,_=>{assert false;return}}
+    let x=[0f32;7680]
+    let y=[0f32;7680]
+    let u=[0i32;7680]
+    let v=[0i32;7680]
+    provide {std.tasks.PoolTasks} {
+        for count in [4u64,8] {
+            let framed=try {r.out_range_framed(0,count,1276,true,false)?} catch {_=>{assert false;return}}
+            let last=try {r.out_range(0,count)?} catch {_=>{assert false;return}}
+            let p=Vec.new<u8>()
+            for _ in 0..7u64 {p.push_bytes(framed)}
+            p.push_bytes(last)
+            let n=count*120
+            assert a.decode_float(p,mut x)==.Some(n)&&b.decode_float_parallel(p,mut y)==.Some(n)
+            assert a.final_range()==b.final_range()
+            assert f.decode24(p,mut u)==.Some(n)&&g.decode24_parallel(p,mut v)==.Some(n)
+            assert f.final_range()==g.final_range()
+            for i in 0..n*8 {assert x[i].to_bits()==y[i].to_bits()&&u[i]==v[i]}
+            if count==4 {assert b.parallel.is_empty()&&g.parallel.is_empty()}
+            else if std.tasks.Tasks.width()>1 {assert !b.parallel.is_empty()&&!g.parallel.is_empty()}
+        }
+    }
+}

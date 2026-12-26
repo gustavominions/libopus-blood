@@ -186,10 +186,13 @@ priv fn opus_fixed_multi_run_parallel(mut d:OpusFixedMultiDecoder,packet:[u8],ca
 @overflow(wrap)
 priv fn opus_fixed_multi_run_parallel_mode(mut d:OpusFixedMultiDecoder,packet:[u8],capacity:u64,fec:u64)->Option<u64> needs {std.tasks.Tasks} {
     let workers=std.tasks.Tasks.width()
-    let frame=if packet.is_empty()||fec!=0 {0u64} else {opus.packet.frame_samples(packet[0])}
-    let minimum=if fec>=960*d.scale/d.downsample||frame>=960 {8u64} else if fec>=480*d.scale/d.downsample||frame>=480 {16u64} else {32u64}
+    if workers<=1||d.streams<8 {return opus_fixed_multi_run(mut d,packet,capacity,fec)}
+    if d.streams<32 {
+        let frame=if packet.is_empty()||fec!=0 {0u64} else {try {opus.packet.samples_at(packet,48000)?} catch {_=>0u64}}
+        let minimum=if fec>=960*d.scale/d.downsample||frame>=960 {8u64} else if fec>=480*d.scale/d.downsample||frame>=480 {16u64} else {32u64}
+        if d.streams<minimum {return opus_fixed_multi_run(mut d,packet,capacity,fec)}
+    }
     let width=if d.streams<16 {std.num.min(workers,4u64)} else {workers}
-    if d.streams<minimum||width<=1 {return opus_fixed_multi_run(mut d,packet,capacity,fec)}
     if fec!=0&&(fec>OPUS_MAX_SAMPLES*d.scale/d.downsample||fec%(120*d.scale/d.downsample)!=0) {return .None}
     let at=0u64
     let samples=0u64
@@ -814,12 +817,20 @@ priv fn fixed_multi_encode_streams_parallel_into(mut e:OpusFixedMultiEncoder,pcm
 priv fn fixed_multi_encode_streams_prefix_into(mut e:OpusFixedMultiEncoder,pcm:[i16],res:[i32],fp:[f32],length:u64,samples:u64,prefix:u64,cap:u64,capacities:[u64],projected:bool,mut out:Vec<u8>)->Option<u64> needs {std.tasks.Tasks} {
     let cbr=!e.encoders[0].state.config.vbr
     let width=std.tasks.Tasks.width()
-    let chunk=(prefix+width-1)/width
-    let count=(prefix+chunk-1)/chunk
+    let stereo=std.num.min(prefix,e.coupled)
+    let balanced=prefix>=16&&stereo>0&&stereo<prefix
+    let work=if balanced {prefix+stereo} else {prefix}
+    let chunk=std.num.max((work+width-1)/width,if balanced {2u64} else {1u64})
+    let count=(work+chunk-1)/chunk
     let groups=std.mem.take(mut e.parallel)
     if groups.cap()<count {groups=Vec.with_capacity<FixedParallelEncodeGroup>(count)}
     while groups.len()<count {groups.push(FixedParallelEncodeGroup {start:0,end:0})}
-    for g in 0..count {groups[g].start=g*chunk;groups[g].end=std.num.min((g+1)*chunk,prefix)}
+    for g in 0..count {
+        let start=if balanced {multi_stream_at_channel(g*chunk,stereo)} else {g*chunk}
+        let last=std.num.min((g+1)*chunk,work)
+        groups[g].start=start
+        groups[g].end=if balanced {multi_stream_at_channel(last,stereo)} else {last}
+    }
     let encoders:[OpusFixedEncoder]=e.encoders[..]
     let mixed=if projected {e.mixed[..samples*e.channels]} else {e.mixed[..0]}
     let sources=e.sources[..]
