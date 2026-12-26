@@ -834,10 +834,22 @@ priv fn opus_to_i16x8(x:simd<f32,8>)->[i32;8] {
     std.simd.i32x8.to_array(rounded)
 }
 
+@inline(always)
+@overflow(wrap)
+priv fn opus_convert16(x:[f32],mut pcm:[i16]) {
+    let i=0u64
+    while i+8<=x.len() {
+        let v=opus_to_i16x8(std.simd.f32x8.load_slice(x,i))
+        std.simd.i16x8.store_slice(std.simd.i16x8.from_array([v[0].to_i16(),v[1].to_i16(),v[2].to_i16(),v[3].to_i16(),v[4].to_i16(),v[5].to_i16(),v[6].to_i16(),v[7].to_i16()]),mut pcm,i)
+        i+=8
+    }
+    while i<x.len() {pcm[i]=opus_to_i16(x[i]).to_i16();i+=1}
+}
+
 @overflow(wrap)
 priv fn opus_write_pcm(d:OpusDecoder,k:OpusScratch,n:u64,mut pcm:[i16]) {
     if d.channels==1 {
-        for i in 0..n { pcm[i]=opus_to_i16(k.pcm0[i]).to_i16() }
+        opus_convert16(k.pcm0[..n],mut pcm[..n])
         return
     }
     let i=0u64
