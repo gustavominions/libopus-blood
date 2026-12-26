@@ -218,13 +218,13 @@ pub fn OpusCustomFixedEncoder.encode_float(mut e:OpusCustomFixedEncoder,pcm:[f32
     if pcm.len()%ch!=0||pcm.is_empty()||pcm.len()/ch>e.mode.short<<e.mode.max_lm {return .None}
     for v in pcm {if !v.is_finite() {return .None}}
     if res24 {
-        let x=Vec.filled(pcm.len(),0i32)
-        opus_convert24(pcm,mut x)
-        e.encode24(x,mut output)
+        let x=[0i32;3840]
+        opus_convert24(pcm,mut x[..pcm.len()])
+        e.encode24(x[..pcm.len()],mut output)
     } else {
-        let x=Vec.filled(pcm.len(),0i16)
+        let x=[0i16;3840]
         for i in 0..pcm.len() {x[i]=opus_to_i16(pcm[i]).to_i16()}
-        e.encode(x,mut output)
+        e.encode(x[..pcm.len()],mut output)
     }
 }
 
@@ -232,13 +232,13 @@ pub fn OpusCustomFixedDecoder.decode_frame_float(mut d:OpusCustomFixedDecoder,pa
     if samples==0||samples>d.mode.short<<d.mode.max_lm||pcm.len()<samples*d.descriptor.channels {return .None}
     let ch=d.descriptor.channels
     if res24 {
-        let x=Vec.filled(samples*ch,0i32)
-        let n=d.decode_frame24(packet,samples,mut x)?
+        let x=[0i32;3840]
+        let n=d.decode_frame24(packet,samples,mut x[..samples*ch])?
         for i in 0..n*ch {pcm[i]=x[i].to_f32()/8388608.0}
         .Some(n)
     } else {
-        let x=Vec.filled(samples*ch,0i16)
-        let n=d.decode_frame(packet,samples,mut x)?
+        let x=[0i16;3840]
+        let n=d.decode_frame(packet,samples,mut x[..samples*ch])?
         for i in 0..n*ch {pcm[i]=x[i].to_f32()/32768.0}
         .Some(n)
     }

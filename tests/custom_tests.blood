@@ -138,3 +138,43 @@ test "fixed custom reset retains warm history" {
         assert x==y&&dec.final_range()==fresh.final_range()&&dec.codec.mem.cap()==cap
     }
 }
+
+test "fixed custom float conversion across frame sizes" {
+    for rate in [48000u64,96000] {
+        let frame=rate/50
+        let e=match OpusCustomFixedEncoder.new_qext(rate,frame,2) {.Some(v)=>v,_=>{assert false;return}}
+        let a=match OpusCustomFixedEncoder.new_qext(rate,frame,2) {.Some(v)=>v,_=>{assert false;return}}
+        let d=match OpusCustomFixedDecoder.new_qext(rate,frame,2) {.Some(v)=>v,_=>{assert false;return}}
+        let b=match OpusCustomFixedDecoder.new_qext(rate,frame,2) {.Some(v)=>v,_=>{assert false;return}}
+        assert e.set_bitrate(192000)&&a.set_bitrate(192000)
+        for res24 in [false,true] {
+            e.reset();a.reset();d.reset();b.reset()
+            for n in [frame/8,frame/4,frame/2,frame] {
+                let fp=[0f32;3840]
+                let pcm=[0i16;3840]
+                let res=[0i32;3840]
+                let out=[0f32;3840]
+                let packet=[0u8;4096]
+                let other=[0u8;4096]
+                for i in 0..n*2 {
+                    pcm[i]=((i*3217%8192).to_i32()-4096).to_i16()
+                    res[i]=pcm[i].to_i32()*256
+                    fp[i]=pcm[i].to_f32()/32768.0
+                }
+                let bytes=match e.encode_float(fp[..n*2],res24,mut packet) {.Some(v)=>v,_=>{assert false;return}}
+                let count=if res24 {a.encode24(res[..n*2],mut other)} else {a.encode(pcm[..n*2],mut other)}
+                assert count==.Some(bytes)
+                for i in 0..bytes {assert packet[i]==other[i]}
+                assert d.decode_frame_float(packet[..bytes],n,res24,mut out)==.Some(n)
+                if res24 {
+                    assert b.decode_frame24(packet[..bytes],n,mut res)==.Some(n)
+                    for i in 0..n*2 {assert out[i].to_bits()==(res[i].to_f32()/8388608.0).to_bits()}
+                } else {
+                    assert b.decode_frame(packet[..bytes],n,mut pcm)==.Some(n)
+                    for i in 0..n*2 {assert out[i].to_bits()==(pcm[i].to_f32()/32768.0).to_bits()}
+                }
+                assert d.final_range()==b.final_range()
+            }
+        }
+    }
+}
