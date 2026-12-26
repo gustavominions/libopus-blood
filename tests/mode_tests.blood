@@ -3050,3 +3050,17 @@ test "silk cached lpc history matches scalar synthesis" {
         }
     }
 }
+
+test "float celt caps energy prediction after loss" {
+    let s=CeltDecoder.new(2)
+    s.lost=1
+    for c in 0..2u64 {
+        let i=c*CELT_BANDS
+        s.energy[i]= -8.0
+        s.log1[i]= -2.0
+        s.log2[i]= -1.0
+    }
+    celt_guess_energy(mut s,0,1,0)
+    assert s.energy[0]== -13.5
+    assert s.energy[CELT_BANDS]== -13.5
+}

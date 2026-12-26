@@ -345,7 +345,7 @@ priv fn celt_guess_energy(mut s: CeltDecoder, start: u64, end: u64, lm: u64) {
             let e1 = s.log1[i]
             let e2 = s.log2[i]
             if e0 < std.f32.max(e1, e2) {
-                let slope = std.f32.max(e1 - e0, 0.5 * (e2 - e0))
+                let slope = std.f32.min(2.0, std.f32.max(e1 - e0, 0.5 * (e2 - e0)))
                 e0 = std.f32.max(-20.0, e0 - std.f32.max(0.0, (1.0 + missing) * slope))
             } else {
                 e0 = std.f32.min(std.f32.min(e0, e1), e2)
