@@ -75,7 +75,30 @@ if [ "${BLOOD_PARALLEL:-0}" = 1 ]; then
     sed -i 's/pub fn main()/priv fn run()/;s/std.sys.Env}/std.sys.Env,std.tasks.Tasks}/;s/dec.decode_float(/dec.decode_float_parallel(/;s/dec.decode24(/dec.decode24_parallel(/;s/dec.decode(/dec.decode_parallel(/;s/enc.encode_float(/enc.encode_float_parallel(/;s/enc.encode24(/enc.encode24_parallel(/;s/enc.encode(/enc.encode_parallel(/' "$tmp/blood/main.blood"
     printf '\npub fn main()->u8 needs {std.sys.Stdio,std.sys.Env} fails {std.sys.IoError} {provide {std.tasks.PoolTasks} {run()?}}\n' >> "$tmp/blood/main.blood"
 fi
-(cd "$tmp/blood"; blood build opus.main --release -o "$tmp/port")
+if [ "${BLOOD_PGO:-0}" = 1 ]; then
+    test "$bench" = codec
+    mkdir "$tmp/profile"
+    (cd "$tmp/blood"; blood build opus.main --release --pgo="generate=$tmp/profile" -o "$tmp/train")
+    export LLVM_PROFILE_FILE="$tmp/profile/%p.profraw"
+    if [ "${QEXT96:-0}" = 1 ]; then
+        "$tmp/train" celt96 encode 2.5 impulse >/dev/null
+        "$tmp/train" celt96 encode 10 ramp >/dev/null
+        "$tmp/train" celt96 encode 20 noise >/dev/null
+        "$tmp/train" celt96 decode 2.5 ramp >/dev/null
+        "$tmp/train" celt96 decode 10 noise >/dev/null
+        "$tmp/train" celt96 decode 20 impulse >/dev/null
+    else
+        for mode in silk hybrid celt; do
+            "$tmp/train" "$mode" encode >/dev/null
+            "$tmp/train" "$mode" decode >/dev/null
+        done
+    fi
+    "${LLVM_PROFDATA:-llvm-profdata}" merge -o "$tmp/profile/merged.profdata" "$tmp/profile/"*.profraw
+    unset LLVM_PROFILE_FILE
+    (cd "$tmp/blood"; blood build opus.main --release --pgo="use=$tmp/profile/merged.profdata" -o "$tmp/port")
+else
+    (cd "$tmp/blood"; blood build opus.main --release -o "$tmp/port")
+fi
 python3 - "$tmp" "$native" "$bench" <<'PY'
 import os
 import statistics
@@ -90,7 +113,7 @@ repeats = int(os.environ.get("REPEATS", "5"))
 if repeats < 3:
     raise SystemExit("use at least three repeats")
 
-print(f"native build: {native_mode}, fixed: {os.environ.get('FIXED', '0')}, blood parallel: {os.environ.get('BLOOD_PARALLEL', '0')}, vbr: {os.environ.get('VBR', '0')}, qext96: {os.environ.get('QEXT96', '0')}", flush=True)
+print(f"native build: {native_mode}, fixed: {os.environ.get('FIXED', '0')}, blood parallel: {os.environ.get('BLOOD_PARALLEL', '0')}, vbr: {os.environ.get('VBR', '0')}, qext96: {os.environ.get('QEXT96', '0')}, blood pgo: {os.environ.get('BLOOD_PGO', '0')}, blood cpu: {os.environ.get('BLOOD_CPU', 'default')}", flush=True)
 print("mode action format frames native_ms blood_ms blood/native checksum", flush=True)
 if bench == "codec" and os.environ.get("QEXT96") == "1":
     cases = [("celt96", a, d + "/" + s) for a in ("encode", "decode") for d, s in (("2.5", "noise"), ("10", "impulse"), ("20", "noise"), ("20", "ramp"))]
