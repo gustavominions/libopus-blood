@@ -343,20 +343,36 @@ priv fn surround_analysis_mode(mut s:SurroundState,modes:Vec<CeltMode>,channels:
     for c in 0..channels {
         opus_copy(mut x[..overlap],s.overlap[c*overlap..(c+1)*overlap])
         let m = s.preemph[c]
-        for i in 0..n {
-            let v: f32 = 0.0
-            if i%up == 0 {
-                let at = i/up*channels+c
-                v = if pcm16.len()!=0 { pcm16[at].to_f32() } else if pcm24.len()!=0 { pcm24[at].to_f32()/256.0 } else { pcmf[at]*32768.0 }
-            }
-            if scale==2 {
-                let pre=modes[0].preemph
+        if scale==2 {
+            let pre=modes[0].preemph
+            let at=c
+            for i in 0..n {
+                let v=if pcm16.len()!=0 {pcm16[at].to_f32()} else if pcm24.len()!=0 {pcm24[at].to_f32()/256.0} else {pcmf[at]*32768.0}
                 let t=pre[2]*std.f32.max(-65536.0,std.f32.min(65536.0,v))
                 x[overlap+i]=t+m
                 m=pre[1]*x[overlap+i]-pre[0]*t
-            } else {
+                at+=channels
+            }
+        } else if up==1 {
+            let at=c
+            for i in 0..n {
+                let v=if pcm16.len()!=0 {pcm16[at].to_f32()} else if pcm24.len()!=0 {pcm24[at].to_f32()/256.0} else {pcmf[at]*32768.0}
                 x[overlap+i]=v-m
                 m=0.85000610*v
+                at+=channels
+            }
+        } else {
+            let at=c
+            let i=overlap
+            for _ in 0..samples {
+                let v=if pcm16.len()!=0 {pcm16[at].to_f32()} else if pcm24.len()!=0 {pcm24[at].to_f32()/256.0} else {pcmf[at]*32768.0}
+                x[i]=v-m
+                m=0.85000610*v
+                x[i+1]=0.0-m
+                for j in 2..up {x[i+j]=0.0}
+                m=0.0
+                at+=channels
+                i+=up
             }
         }
         if !(celt_energy(x[..n+overlap]) < 1.0e18) {
@@ -851,7 +867,13 @@ priv fn multi_encode_mixed_into(mut e:OpusMultiEncoder,pcm16:[i16],pcmf:[f32],pc
 @overflow(wrap)
 priv fn multi_append_packet(mut out:Vec<u8>,packet:[u8],capacity:u64,cbr:bool,last:bool,mut packed:[u8])->Option<u64> {
     let parsed=opus_parse_packet(packet)?
-    if parsed.padding==0&&(!cbr||!last||packet.len()==capacity) {
+    let code=packet[0]&3
+    let canonical=if parsed.count==1 {code==0} else if parsed.count==2 {code==if parsed.size[0]==parsed.size[1] {1} else {2}} else {
+        let same=true
+        for i in 1..parsed.count {if parsed.size[i]!=parsed.size[0] {same=false;break}}
+        code==3&&(packet[1]&0xc0)==if same {0} else {0x80}
+    }
+    if canonical&&parsed.padding==0&&(!cbr||!last||packet.len()==capacity) {
         if !last {
             out.push_bytes(packet[..parsed.offset])
             write_self_delimited_size(mut out,parsed.size[parsed.count-1].to_u64())

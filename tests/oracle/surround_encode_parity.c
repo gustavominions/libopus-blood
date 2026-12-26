@@ -3,14 +3,16 @@
 #include <stdlib.h>
 #include "opus_multistream.h"
 
-int main(void)
+int main(int argc,char **argv)
 {
+    int low=argc>1;
+    (void)argv;
     unsigned id=0;
-    for (int rate=48000;rate<=96000;rate*=2)
-      for (int ch=3;ch<=36;ch=ch==3?6:ch==6?8:ch==8?16:ch==16?36:37)
+    for (int rate=low?8000:48000;rate<=(low?48000:96000);rate=rate==8000?12000:rate==12000?16000:rate==16000?24000:rate==24000?48000:96000+(rate==96000))
+      for (int ch=3;ch<=(low?7:36);ch=low?ch+2:ch==3?6:ch==6?8:ch==8?16:ch==16?36:37)
        for (int u=0;u<6;u++)
         for (int vbr=0;vbr<2;vbr++)
-         for (int qext=0;qext<2;qext++)
+         for (int qext=0;qext<(low?1:2);qext++)
           for (int app=0;app<2;app++) {
             const int durations[]={1,2,4,8,24,48};
             int units=durations[u];
@@ -27,7 +29,7 @@ int main(void)
                 e=opus_multistream_encoder_create(rate,ch,streams,coupled,mapping,application,&err);
             }
             if (!e||err) return 1;
-            if (opus_multistream_encoder_ctl(e,OPUS_SET_BITRATE(ch*(qext?256000:24000)))||
+            if (opus_multistream_encoder_ctl(e,OPUS_SET_BITRATE(ch*(low?6000:qext?256000:24000)))||
                 opus_multistream_encoder_ctl(e,OPUS_SET_COMPLEXITY(5))||
                 opus_multistream_encoder_ctl(e,OPUS_SET_VBR(vbr))||
                 opus_multistream_encoder_ctl(e,OPUS_SET_VBR_CONSTRAINT(0))||

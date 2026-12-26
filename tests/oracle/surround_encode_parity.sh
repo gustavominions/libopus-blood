@@ -20,3 +20,8 @@ cp "$test_dir/surround_encode_parity.blood.in" "$tmp/blood/main.blood"
 diff -u "$tmp/expected" "$tmp/actual"
 test "$(wc -l < "$tmp/actual")" = 1344
 echo "1344 surround packets match native exactly"
+"$tmp/oracle" low > "$tmp/expected"
+"$tmp/port" low > "$tmp/actual"
+diff -u "$tmp/expected" "$tmp/actual"
+test "$(wc -l < "$tmp/actual")" = 1440
+echo "1440 low bitrate surround packets match native exactly"

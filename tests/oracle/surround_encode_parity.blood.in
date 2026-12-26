@@ -1,21 +1,25 @@
 namespace opus
 @overflow(wrap)
-priv fn run()->u8 needs {std.sys.Stdio,std.tasks.Tasks} fails {std.sys.IoError} {
+priv fn run(low:bool)->u8 needs {std.sys.Stdio,std.tasks.Tasks} fails {std.sys.IoError} {
     let id=0u64
-    for rate in [48000u64,96000] {
-        for ch in [3u64,6,8,16,36] {
+    for rate in [8000u64,12000,16000,24000,48000,96000] {
+        if (low&&rate>48000)||(!low&&rate<48000) {continue}
+        for ch in [3u64,5,6,7,8,16,36] {
+            if low&&ch!=3&&ch!=5&&ch!=7 {continue}
+            if !low&&(ch==5||ch==7) {continue}
             for units in [1u64,2,4,8,24,48] {
                 if ch>8&&units<8 {continue}
                 for vbr in [false,true] {
                     if ch>8&&vbr {id+=4;continue}
                     for qext in [false,true] {
+                      if low&&qext {continue}
                       for app in [0u64,1] {
                         let n=rate*units/400
                         let application:OpusApplication=if app==0 {.LowDelay} else {.Audio}
                         let mapping=Vec.filled(ch,0u8)
                         for i in 0..ch {mapping[i]=i.to_u8()}
                         let e=match if ch<=8 {OpusMultiEncoder.new_surround(rate,ch,1,application)} else {OpusMultiEncoder.new(rate,ch,ch-ch/4,ch/4,mapping,application)} {.Some(v)=>v,_=>return 1}
-                        let c=OpusConfig {bitrate:ch.to_i32()*if qext {256000} else {24000},vbr,constrained:false,complexity:5,signal:.Music,bandwidth:.Full}
+                        let c=OpusConfig {bitrate:ch.to_i32()*if low {6000} else if qext {256000} else {24000},vbr,constrained:false,complexity:5,signal:.Music,bandwidth:.Full}
                         if !e.configure_checked(c) {return 2}
                         e.set_qext(qext)
                         let p=e.clone()
@@ -50,4 +54,4 @@ priv fn run()->u8 needs {std.sys.Stdio,std.tasks.Tasks} fails {std.sys.IoError} 
     0
 }
 
-pub fn main()->u8 needs {std.sys.Stdio} fails {std.sys.IoError} {provide {std.tasks.PoolTasks} {run()?}}
+pub fn main()->u8 needs {std.sys.Stdio,std.sys.Env} fails {std.sys.IoError} {provide {std.tasks.PoolTasks} {run(!std.os.args().is_empty())?}}
