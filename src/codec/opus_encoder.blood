@@ -1088,6 +1088,59 @@ priv fn enc_qext_plain(payload:[u8],sizes:[u64],mut out:[u8],emit:bool)->Option<
 }
 
 @overflow(wrap)
+priv fn enc_qext_mixed(payload:[u8],sizes:[u64],dred:[u8],dred_frame:u64,mut out:[u8],emit:bool)->Option<u64> {
+    if sizes.len()==0||sizes.len()>48||dred_frame>=sizes.len()||dred.is_empty() {return .None}
+    let last=sizes.len()
+    while last>dred_frame+1&&sizes[last-1]==0 {last-=1}
+    let repeat=sizes.len()
+    while repeat>dred_frame+1&&sizes[repeat-1]!=0 {repeat-=1}
+    let at=0u64
+    let offset=0u64
+    let frame=0u64
+    for i in 0..last {
+        let n=sizes[i]
+        if n==0&&i!=dred_frame {continue}
+        if n>payload.len()-offset {return .None}
+        if i!=frame {
+            let diff=i-frame
+            enc_qext_byte(mut out,mut at,if diff==1 {2} else {3},emit)
+            if diff!=1 {enc_qext_byte(mut out,mut at,diff.to_u8(),emit)}
+            frame=i
+        }
+        if i==dred_frame {
+            let final=n==0&&i+1==last
+            enc_qext_byte(mut out,mut at,(DRED_EXTENSION_ID<<1)|if final {0u8} else {1u8},emit)
+            if !final {
+                let len=dred.len()+2
+                for _ in 0..len/255 {enc_qext_byte(mut out,mut at,255,emit)}
+                enc_qext_byte(mut out,mut at,(len%255).to_u8(),emit)
+            }
+            enc_qext_byte(mut out,mut at,68,emit)
+            enc_qext_byte(mut out,mut at,DRED_VERSION,emit)
+            if emit {opus_copy_bytes(mut out[at..at+dred.len()],dred)}
+            at+=dred.len()
+        }
+        if n==0 {continue}
+        let final=i+1==last
+        enc_qext_byte(mut out,mut at,if final {248} else {249},emit)
+        enc_qext_payload(mut out,mut at,payload[offset..offset+n],final,emit)
+        offset+=n
+        if i==repeat&&i+1<sizes.len() {
+            enc_qext_byte(mut out,mut at,4,emit)
+            for j in i+1..sizes.len() {
+                let n=sizes[j]
+                if n>payload.len()-offset {return .None}
+                enc_qext_payload(mut out,mut at,payload[offset..offset+n],j+1==sizes.len(),emit)
+                offset+=n
+            }
+            break
+        }
+    }
+    if offset!=payload.len() {return .None}
+    .Some(at)
+}
+
+@overflow(wrap)
 priv fn enc_pack_qext_single(toc:u8,frames:[u8],body:u64,limit:u64,pad:bool,mut out:[u8],payload:[u8])->Option<u64> {
     let base=body+2
     let ext_len=payload.len()+1
@@ -1120,6 +1173,19 @@ priv fn enc_pack_qext(toc:u8,frames:[u8],sizes:[u64],limit:u64,pad:bool,mut out:
             let (at,total)=enc_pack_extension_layout(toc,frames,sizes,limit,pad,mut out,n)?
             let _=enc_qext_plain(payload,ext_sizes,mut out[at..total],true)?
             return .Some(total)
+        }
+    }
+    if !dred.is_empty()&&sizes.len()==ext_sizes.len() {
+        if enc_qext_mixed(payload,ext_sizes,dred,dred_frame,mut out[..0],false) is .Some(n) {
+            if enc_pack_extension_layout(toc,frames,sizes,limit,pad,mut out,n) is .Some((at,total)) {
+                let _=enc_qext_mixed(payload,ext_sizes,dred,dred_frame,mut out[at..total],true)?
+                return .Some(total)
+            }
+            if enc_qext_plain(payload,ext_sizes,mut out[..0],false) is .Some(n) {
+                let (at,total)=enc_pack_extension_layout(toc,frames,sizes,limit,pad,mut out,n)?
+                let _=enc_qext_plain(payload,ext_sizes,mut out[at..total],true)?
+                return .Some(total)
+            }
         }
     }
     let exts=Vec.new<opus.packet.PacketExtension>()

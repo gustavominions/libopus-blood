@@ -2181,3 +2181,54 @@ priv fn fixed_surround_reuse_test()->bool {
 test "fixed surround reuses conversion buffers" {
     assert fixed_surround_reuse_test()
 }
+
+test "mixed qext and dred extensions match general packing" {
+    let qext=[0u8;4096]
+    let dred=[0u8;700]
+    for i in 0..qext.len() {qext[i]=(i%251).to_u8()}
+    for i in 0..dred.len() {dred[i]=(i%253).to_u8()}
+    let data=Vec.new<u8>()
+    let a=[0u8;3826]
+    let b=[0u8;3826]
+    let body=[0u8;48]
+    for frames in 1..7u64 {
+        let sizes=[8u64;6]
+        for mask in 1..(1u64<<frames) {
+            let ext_sizes=[0u64;6]
+            let exts=Vec.new<opus.packet.PacketExtension>()
+            let total=0u64
+            for i in 0..frames {
+                if mask&(1u64<<i)!=0 {
+                    let n=253+i
+                    ext_sizes[i]=n
+                    total+=n
+                }
+            }
+            for f in 0..frames {
+                for d in [1u64,253,254,700] {
+                    data.clear()
+                    data.push_bytes(qext[..total])
+                    data.push(68);data.push(DRED_VERSION);data.push_bytes(dred[..d])
+                    exts.clear()
+                    exts.push(opus.packet.PacketExtension {id:DRED_EXTENSION_ID,frame:f,offset:total,len:d+2})
+                    let offset=0u64
+                    for i in 0..frames {
+                        if ext_sizes[i]>0 {
+                            exts.push(opus.packet.PacketExtension {id:124,frame:i,offset:offset,len:ext_sizes[i]})
+                            offset+=ext_sizes[i]
+                        }
+                    }
+                    for limit in [3826u64,total+96] {
+                        for pad in [false,true] {
+                            let expected=enc_pack_extensions(0xfc,body[..8*frames],sizes[..frames],limit,pad,mut a,data,exts)
+                            if expected.is_none() {expected=enc_pack_extensions(0xfc,body[..8*frames],sizes[..frames],limit,pad,mut a,qext[..total],exts[1..])}
+                            let actual=enc_pack_qext(0xfc,body[..8*frames],sizes[..frames],limit,pad,mut b,qext[..total],ext_sizes[..frames],dred[..d],f)
+                            assert expected==actual
+                            if actual is .Some(n) {for i in 0..n {assert a[i]==b[i]}}
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
