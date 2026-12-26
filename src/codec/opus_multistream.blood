@@ -495,6 +495,19 @@ priv fn multi_encode_projected_stream(mut k:OpusEncScratch,enc:OpusEncoder,sampl
     }
 }
 
+@overflow(wrap)
+priv fn multi_cbr_bound(rate:u64,channels:u64,bitrate0:i32,samples:u64,available:u64,inner_cap:u64)->Option<(u64,u64)> {
+    if bitrate0<=0 {return .None}
+    let bitrate=fix_limit(bitrate0,500,750000*channels.to_i32()).to_u64()
+    let needed=(bitrate*samples+8*rate-1)/(8*rate)
+    let sixth=6*rate/samples
+    let limit=(bitrate*6/sixth+4)/8
+    if limit<3 {return .None}
+    let required=std.num.max(needed,limit)
+    if required>available||required>inner_cap {return .None}
+    .Some((required,limit+if limit>=253 {2} else {1}))
+}
+
 // Once all earlier packets are bounded, a CBR stream whose bitrate fits
 // even the worst remaining capacity can be encoded independently.
 @overflow(wrap)
@@ -505,22 +518,15 @@ priv fn multi_cbr_prefix(e:OpusMultiEncoder,samples:u64,cap:u64,budget:u64,mut c
         let enc=e.encoders[stream]
         let rate=enc.rate
         if enc.config.vbr||enc.config.bitrate<=0||rate!=e.rate {return stream}
-        let bitrate=fix_limit(enc.config.bitrate,500,750000*enc.channels.to_i32()).to_u64()
-        let needed=(bitrate*samples+8*rate-1)/(8*rate)
-        let sixth=6*rate/samples
-        let limit=(bitrate*6/sixth+4)/8
-        // enc_empty can emit a special packet at tiny capacities.
-        if limit<3 {return stream}
         let remaining=e.streams-stream-1
         let reserve=2*remaining-1+if long {remaining} else {0}
         if consumed+reserve>=budget {return stream}
         let available=std.num.min(cap,budget-consumed-reserve)
         available-=if available>253 {2} else {1}
         let inner_cap=if enc.qext {22950u64} else {7656u64}
-        let required=std.num.max(needed,limit)
-        if required>available||required>inner_cap {return stream}
+        let (required,bound)=match multi_cbr_bound(rate,enc.channels,enc.config.bitrate,samples,available,inner_cap) {.Some(v)=>v,_=>return stream}
         capacities[stream]=required
-        consumed+=limit+if limit>=253 {2} else {1}
+        consumed+=bound
     }
     e.streams-1
 }

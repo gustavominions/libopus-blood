@@ -3,6 +3,7 @@ priv const ORACLE_RES24:bool=false
 priv const ORACLE_INPUT24:bool=false
 priv const ORACLE_FLOAT:bool=false
 priv const ORACLE_ANALYSIS:bool=false
+priv const ORACLE_HOA:bool=false
 
 priv fn oracle_projection(rate:u64,ch:u64) -> Option<OpusFixedProjectionEncoder> {
     if ORACLE_RES24 {OpusFixedProjectionEncoder.new_res24(rate,ch,.Audio)} else {OpusFixedProjectionEncoder.new(rate,ch,.Audio)}
@@ -35,7 +36,34 @@ priv fn fixed_multi_enc_digest(x:[u8]) -> u64 {
     (h^x.len())*1099511628211
 }
 @overflow(wrap)
+priv fn oracle_hoa()->u8 needs {std.sys.Stdio,std.tasks.Tasks} fails {std.sys.IoError} {
+    for rate in [24000u64,48000] {
+        for ch in [64u64,81,169] {
+            for ms in [2u64,20,60] {
+                let len=if ms==2 {rate/400} else {rate*ms/1000}
+                let bps=24000i32
+                for cbr in 0..2u64 {
+                    let c=OpusConfig {bitrate:ch.to_i32()*bps,vbr:cbr==0,complexity:if ORACLE_ANALYSIS {10} else {9}}
+                    let e=match if ORACLE_RES24 {OpusFixedProjectionEncoder.new_extended_res24(rate,ch,.Audio)} else {OpusFixedProjectionEncoder.new_extended(rate,ch,.Audio)} {.Some(v)=>v,_=>return 2}
+                    let _=e.configure_checked(c)
+                    if ORACLE_ANALYSIS {e.set_analysis_enabled(true)}
+                    let pcm=Vec.filled(len*ch,0i16)
+                    for trial in 0..3u64 {
+                        let seed:u32=0x78a5b431+trial.to_u32()
+                        for i in 0..pcm.len() {seed=celt_rand(seed);pcm[i]=(((seed&65535).to_i32()-32768)>>(trial%7).to_i32()).to_i16()}
+                        let out=match if ORACLE_FLOAT {e.encode_float_parallel(oracle_float(pcm,trial))} else if ORACLE_INPUT24 {e.encode24_parallel(oracle_input24(pcm,trial))} else {e.encode_parallel(pcm)} {.Some(v)=>v,_=>return 3}
+                        std.sys.Stdio.write_out(std.bytes.of_str("$rate $ch 3 $ms $cbr $bps $trial ${e.final_range()} ${fixed_multi_enc_digest(out)}\n"))?
+                    }
+                }
+            }
+        }
+    }
+    0
+}
+
+@overflow(wrap)
 pub fn main() -> u8 needs {std.sys.Stdio} fails {std.sys.IoError} {
+    if ORACLE_HOA {return provide {std.tasks.PoolTasks} {oracle_hoa()?}}
     for rate in [8000u64,12000,16000,24000,48000] {
         if ORACLE_ANALYSIS&&rate<16000 {continue}
         for pair in [[1u64,0],[2,0],[5,99],[4,2],[6,2],[5,255],[3,1],[4,1],[5,1],[6,1],[7,1],[8,1],[4,3],[6,3],[9,3],[11,3]] {

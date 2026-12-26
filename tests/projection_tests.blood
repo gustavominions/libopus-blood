@@ -484,3 +484,75 @@ test "finite cbr projection parallel prefix matches ordered streams" {
         }
     }
 }
+
+test "fixed parallel projection budgets and state" {
+    let ch=64u64
+    let seed:u32=0x824eace5
+    provide {std.tasks.PoolTasks} {
+        for rate in [8000u64,48000,96000] {
+            let a=match OpusFixedProjectionEncoder.new_extended_res24(rate,ch,.Audio) {.Some(v)=>v,_=>{assert false;return}}
+            let b=match OpusFixedProjectionEncoder.new_extended_res24(rate,ch,.Audio) {.Some(v)=>v,_=>{assert false;return}}
+            let pcm=Vec.filled(ch*rate*3/25,0i32)
+            let f=Vec.filled(pcm.len(),0f32)
+            let s=Vec.filled(pcm.len(),0i16)
+            a.set_analysis_enabled(true)
+            b.set_analysis_enabled(true)
+            for mode in 0..7u64 {
+                let target=if mode==0 {-1i32} else if mode==1 {500*ch.to_i32()} else if mode==2 {0} else if mode==3 {32000*ch.to_i32()} else {128000*ch.to_i32()}
+                let cfg=OpusConfig {complexity:0,bitrate:target,vbr:mode==4||mode==5,dtx:true}
+                assert a.configure_checked(cfg)&&b.configure_checked(cfg)
+                a.set_qext(mode>=5)
+                b.set_qext(mode>=5)
+                for units in [1u64,4,8,16,48] {
+                    let n=rate*units/400
+                    for i in 0..ch*n {
+                        seed=celt_rand(seed)
+                        pcm[i]=if units==4||mode==1 {0} else {seed.to_i32()>>10}
+                        f[i]=pcm[i].to_f32()/8388608.0
+                        s[i]=(pcm[i]>>8).to_i16()
+                    }
+                    let x=if units==1 {a.encode(s[..ch*n])} else if units==8 {a.encode_float(f[..ch*n])} else {a.encode24(pcm[..ch*n])}
+                    let y=if units==1 {b.encode_parallel(s[..ch*n])} else if units==8 {b.encode_float_parallel(f[..ch*n])} else {b.encode24_parallel(pcm[..ch*n])}
+                    assert x==y&&a.final_range()==b.final_range()
+                }
+            }
+            a.set_qext(false)
+            b.set_qext(false)
+            assert a.configure_checked(OpusConfig {complexity:0,bitrate:(ch*32000).to_i32(),vbr:false})
+            assert b.configure_checked(OpusConfig {complexity:0,bitrate:(ch*32000).to_i32(),vbr:false})
+            let n=rate/50
+            let x=a.encode24(pcm[..ch*n])
+            let y=b.encode24_parallel(pcm[..ch*n])
+            assert x==y&&x is .Some(_)
+            if std.tasks.Tasks.width()>1 {
+                let covered=0u64
+                for group in b.multistream.parallel {covered=std.num.max(covered,group.end)}
+                assert covered>=ch/2-2
+            }
+        }
+    }
+}
+
+test "fixed parallel encoding preserves first analysis failure" {
+    let ch=64u64
+    let a=match OpusFixedProjectionEncoder.new_extended_res24(48000,ch,.Audio) {.Some(v)=>v,_=>{assert false;return}}
+    let b=match OpusFixedProjectionEncoder.new_extended_res24(48000,ch,.Audio) {.Some(v)=>v,_=>{assert false;return}}
+    let cfg=OpusConfig {complexity:10,bitrate:(ch*32000).to_i32(),vbr:true}
+    assert a.configure_checked(cfg)&&b.configure_checked(cfg)
+    a.set_analysis_enabled(true)
+    b.set_analysis_enabled(true)
+    assert a.set_frame_duration(1)&&b.set_frame_duration(1)
+    let f=Vec.filled(ch*240,0f32)
+    let seed:u32=0x1238470d
+    for i in 0..f.len() {seed=celt_rand(seed);f[i]=(seed.to_i32()>>10).to_f32()/8388608.0}
+    provide {std.tasks.PoolTasks} {
+        f[120*ch+22]=std.f32.from_bits(0x7fc00000)
+        assert a.encode_float(f) is .None
+        assert b.encode_float_parallel(f) is .None
+        assert a.final_range()==b.final_range()
+        f[120*ch+22]=0.0
+        let x=a.encode_float(f)
+        let y=b.encode_float_parallel(f)
+        assert x==y&&x is .Some(_)&&a.final_range()==b.final_range()
+    }
+}
