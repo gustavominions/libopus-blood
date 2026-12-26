@@ -109,6 +109,35 @@ pub fn OpusMultiDecoder.new_surround_checked(rate: u64, channels: u64, family: u
     match OpusMultiDecoder.new_surround(rate,channels,family) {.Some(v)=>v,_=>fail .BadArgument}
 }
 
+priv fn multi_encoder_qext_precision(mut e:OpusMultiEncoder) {
+    for i in 0..e.streams {e.encoders[i].celt.qext_precision=true}
+    e.set_qext(true)
+}
+
+priv fn multi_decoder_qext_precision(mut d:OpusMultiDecoder) {
+    for i in 0..d.streams {d.decoders[i].celt.qext_precision=true}
+}
+
+pub fn OpusMultiEncoder.new_surround_qext(rate:u64,channels:u64,family:u64,application:OpusApplication)->Option<OpusMultiEncoder> {
+    let e=OpusMultiEncoder.new_surround(rate,channels,family,application)?
+    multi_encoder_qext_precision(mut e)
+    .Some(e)
+}
+
+pub fn OpusMultiEncoder.new_surround_qext_checked(rate:u64,channels:u64,family:u64,application:OpusApplication)->OpusMultiEncoder fails {OpusError} {
+    match OpusMultiEncoder.new_surround_qext(rate,channels,family,application) {.Some(v)=>v,_=>fail .BadArgument}
+}
+
+pub fn OpusMultiDecoder.new_surround_qext(rate:u64,channels:u64,family:u64)->Option<OpusMultiDecoder> {
+    let d=OpusMultiDecoder.new_surround(rate,channels,family)?
+    multi_decoder_qext_precision(mut d)
+    .Some(d)
+}
+
+pub fn OpusMultiDecoder.new_surround_qext_checked(rate:u64,channels:u64,family:u64)->OpusMultiDecoder fails {OpusError} {
+    match OpusMultiDecoder.new_surround_qext(rate,channels,family) {.Some(v)=>v,_=>fail .BadArgument}
+}
+
 pub fn OpusMultiEncoder.streams(e: OpusMultiEncoder) -> u64 { e.streams }
 pub fn OpusMultiEncoder.coupled_streams(e: OpusMultiEncoder) -> u64 { e.coupled }
 
@@ -131,6 +160,16 @@ pub fn OpusMultiEncoder.new(rate: u64, channels: u64, streams: u64, coupled: u64
         encoders.push(OpusEncoder.new(rate, count, application)?)
     }
     .Some(OpusMultiEncoder { rate, channels, streams, coupled, sources, encoders, scratch:OpusEncScratch.new(), application })
+}
+
+pub fn OpusMultiEncoder.new_qext(rate:u64,channels:u64,streams:u64,coupled:u64,mapping:[u8],application:OpusApplication)->Option<OpusMultiEncoder> {
+    let e=OpusMultiEncoder.new(rate,channels,streams,coupled,mapping,application)?
+    multi_encoder_qext_precision(mut e)
+    .Some(e)
+}
+
+pub fn OpusMultiEncoder.new_qext_checked(rate:u64,channels:u64,streams:u64,coupled:u64,mapping:[u8],application:OpusApplication)->OpusMultiEncoder fails {OpusError} {
+    match OpusMultiEncoder.new_qext(rate,channels,streams,coupled,mapping,application) {.Some(v)=>v,_=>fail .BadArgument}
 }
 
 pub fn OpusMultiEncoder.new_checked(rate: u64, channels: u64, streams: u64, coupled: u64, mapping: [u8], application: OpusApplication)->OpusMultiEncoder fails {OpusError} {
@@ -156,6 +195,16 @@ pub fn OpusMultiDecoder.new_rate(rate: u64, channels: u64, streams: u64, coupled
         if channel != 255 && channel.to_u64() >= streams + coupled { return .None }
     }
     .Some(OpusMultiDecoder { downsample:if rate==96000 {1} else {48000/rate},scale:if rate==96000 {2} else {1}, channels, streams, coupled, mapping: mapping.to_vec(), decoders, scratch:OpusScratch.new(), packets:Vec.with_capacity<OpusPacket>(streams) })
+}
+
+pub fn OpusMultiDecoder.new_qext(rate:u64,channels:u64,streams:u64,coupled:u64,mapping:[u8])->Option<OpusMultiDecoder> {
+    let d=OpusMultiDecoder.new_rate(rate,channels,streams,coupled,mapping)?
+    multi_decoder_qext_precision(mut d)
+    .Some(d)
+}
+
+pub fn OpusMultiDecoder.new_qext_checked(rate:u64,channels:u64,streams:u64,coupled:u64,mapping:[u8])->OpusMultiDecoder fails {OpusError} {
+    match OpusMultiDecoder.new_qext(rate,channels,streams,coupled,mapping) {.Some(v)=>v,_=>fail .BadArgument}
 }
 
 pub fn OpusMultiDecoder.new_rate_checked(rate: u64, channels: u64, streams: u64, coupled: u64, mapping: [u8])->OpusMultiDecoder fails {OpusError} {

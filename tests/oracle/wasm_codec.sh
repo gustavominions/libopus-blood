@@ -102,3 +102,16 @@ for mode in fixed16 fixed24; do
     test "$(wc -l < "$tmp/actual")" = 200
     printf '%s custom float: native/wasm checksums match\n' "$mode"
 done
+for mode in projection multistream; do
+    cp "$test_dir/wasm_qext_projection.blood.in" main.blood
+    if [ "$mode" = multistream ]; then
+        sed -i 's/OpusProjectionEncoder.new_extended_qext(48000,ch,.LowDelay)/OpusMultiEncoder.new_surround_qext(48000,ch,255,.LowDelay)/; s/OpusProjectionDecoder.new_extended_qext(48000,ch)/OpusMultiDecoder.new_surround_qext(48000,ch,255)/' main.blood
+    fi
+    native_build
+    blood build opus.main --release --target wasm32-wasip1 -o "$tmp/codec.wasm"
+    BLOOD_THREADS=4 native_run > "$tmp/expected"
+    node --no-warnings "$tmp/run.mjs" "$tmp/codec.wasm" > "$tmp/actual"
+    diff -u "$tmp/expected" "$tmp/actual"
+    test "$(wc -l < "$tmp/actual")" = 2
+    printf 'float qext %s: native/wasm checksums match\n' "$mode"
+done

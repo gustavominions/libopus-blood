@@ -88,6 +88,26 @@ pub fn OpusProjectionDecoder.new_rate_checked(rate: u64, channels: u64, streams:
     match OpusProjectionDecoder.new_rate(rate,channels,streams,coupled,demixing) {.Some(v)=>v,_=>fail .BadArgument}
 }
 
+pub fn OpusProjectionDecoder.new_extended_qext(rate:u64,channels:u64)->Option<OpusProjectionDecoder> {
+    let d=OpusProjectionDecoder.new_extended(rate,channels)?
+    multi_decoder_qext_precision(mut d.decoder)
+    .Some(d)
+}
+
+pub fn OpusProjectionDecoder.new_extended_qext_checked(rate:u64,channels:u64)->OpusProjectionDecoder fails {OpusError} {
+    match OpusProjectionDecoder.new_extended_qext(rate,channels) {.Some(v)=>v,_=>fail .BadArgument}
+}
+
+pub fn OpusProjectionDecoder.new_qext(rate:u64,channels:u64,streams:u64,coupled:u64,demixing:[u8])->Option<OpusProjectionDecoder> {
+    let d=OpusProjectionDecoder.new_rate(rate,channels,streams,coupled,demixing)?
+    multi_decoder_qext_precision(mut d.decoder)
+    .Some(d)
+}
+
+pub fn OpusProjectionDecoder.new_qext_checked(rate:u64,channels:u64,streams:u64,coupled:u64,demixing:[u8])->OpusProjectionDecoder fails {OpusError} {
+    match OpusProjectionDecoder.new_qext(rate,channels,streams,coupled,demixing) {.Some(v)=>v,_=>fail .BadArgument}
+}
+
 pub fn OpusProjectionDecoder.reset(mut d: OpusProjectionDecoder) { d.decoder.reset() }
 pub fn OpusProjectionDecoder.sample_rate(d: OpusProjectionDecoder) -> u64 { d.decoder.sample_rate() }
 pub fn OpusProjectionDecoder.final_range(d: OpusProjectionDecoder) -> u32 { d.decoder.final_range() }
@@ -1121,6 +1141,25 @@ pub fn OpusProjectionEncoder.new_extended(rate: u64, channels: u64, application:
 
 pub fn OpusProjectionEncoder.new_extended_checked(rate: u64, channels: u64, application: OpusApplication)->OpusProjectionEncoder fails {OpusError} {
     match OpusProjectionEncoder.new_extended(rate,channels,application) {.Some(v)=>v,_=>fail .BadArgument}
+}
+
+pub fn OpusProjectionEncoder.new_qext(rate:u64,channels:u64,application:OpusApplication)->Option<OpusProjectionEncoder> {
+    if projection_dimension(channels)>38 {return .None}
+    OpusProjectionEncoder.new_extended_qext(rate,channels,application)
+}
+
+pub fn OpusProjectionEncoder.new_qext_checked(rate:u64,channels:u64,application:OpusApplication)->OpusProjectionEncoder fails {OpusError} {
+    match OpusProjectionEncoder.new_qext(rate,channels,application) {.Some(v)=>v,_=>fail .BadArgument}
+}
+
+pub fn OpusProjectionEncoder.new_extended_qext(rate:u64,channels:u64,application:OpusApplication)->Option<OpusProjectionEncoder> {
+    let e=OpusProjectionEncoder.new_extended(rate,channels,application)?
+    multi_encoder_qext_precision(mut e.multistream)
+    .Some(e)
+}
+
+pub fn OpusProjectionEncoder.new_extended_qext_checked(rate:u64,channels:u64,application:OpusApplication)->OpusProjectionEncoder fails {OpusError} {
+    match OpusProjectionEncoder.new_extended_qext(rate,channels,application) {.Some(v)=>v,_=>fail .BadArgument}
 }
 
 pub fn OpusProjectionEncoder.streams(e: OpusProjectionEncoder) -> u64 { e.multistream.streams }

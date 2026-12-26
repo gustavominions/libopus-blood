@@ -1,0 +1,38 @@
+namespace opus
+
+@overflow(wrap)
+priv fn run(ch:u64,n:u64)->Option<u64> needs {std.tasks.Tasks} {
+    let e=OpusProjectionEncoder.new_extended_qext(48000,ch,.LowDelay)?
+    let d=OpusProjectionDecoder.new_extended_qext(48000,ch)?
+    let decoded=Vec.filled(ch*n,0i32)
+    let pcm=Vec.filled(ch*n,0i32)
+    let seed:u32=0x7319c421
+    let h:u64=14695981039346656037
+    for vbr in [true,false] {
+        if !e.configure_checked(OpusConfig {complexity:3,bitrate:(ch*128000).to_i32(),vbr}) {return .None}
+        for i in 0..3u64 {
+            e.set_qext(i!=1)
+            for j in 0..pcm.len() {seed=celt_rand(seed);pcm[j]=(seed.to_i32()>>10)}
+            let packet=e.encode24_parallel(pcm)?
+            h=(h^e.final_range().to_u64())*1099511628211
+            h=(h^packet.len())*1099511628211
+            let count=d.decode24_parallel(packet,mut decoded)?
+            if count!=n {return .None}
+            h=(h^d.final_range().to_u64())*1099511628211
+            for v in decoded {h=(h^v.to_u32().to_u64())*1099511628211}
+            for b in packet {h=(h^b.to_u64())*1099511628211}
+        }
+    }
+    .Some(h)
+}
+
+pub fn main()->u8 needs {std.sys.Stdio} fails {std.sys.IoError} {
+    let (a,b)=provide {std.tasks.PoolTasks} {(run(64,120),run(169,960))}
+    if a is .Some(x) {
+        if b is .Some(y) {
+            std.sys.Stdio.write_out(std.bytes.of_str("$x\n$y\n"))?
+            return 0
+        }
+    }
+    1
+}

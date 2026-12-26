@@ -31,7 +31,6 @@ if [ "${QEXT96:-0}" = 1 ]; then
 fi
 if [ "${QEXT48:-0}" = 1 ]; then
     test "$bench" = multistream || test "$bench" = projection
-    test "${FIXED:-0}" = 1
     test "${QEXT96:-0}" = 0
     defs="$defs ENABLE_QEXT"
 fi
@@ -92,13 +91,20 @@ if [ "${FIXED:-0}" = 1 ]; then
     esac
 fi
 if [ "${QEXT48:-0}" = 1 ]; then
-    case "$bench" in
-        multistream) sed -i 's/OpusFixedMultiEncoder.new_res24(48000,channels,channels-coupled,coupled,mapping,.LowDelay)/OpusFixedMultiEncoder.new_qext(48000,channels,channels-coupled,coupled,mapping,.LowDelay,true)/;s/OpusFixedMultiDecoder.new_res24(48000,channels,channels-coupled,coupled,mapping)/OpusFixedMultiDecoder.new_qext(48000,channels,channels-coupled,coupled,mapping,true)/' "$tmp/blood/main.blood" ;;
-        projection) sed -i 's/OpusFixedProjectionEncoder.new_extended_res24(48000,channels,.LowDelay)/OpusFixedProjectionEncoder.new_extended_qext(48000,channels,.LowDelay,true)/;s/OpusFixedProjectionDecoder.new_extended_res24(48000,channels)/OpusFixedProjectionDecoder.new_extended_qext(48000,channels,true)/' "$tmp/blood/main.blood" ;;
-    esac
-    if [ "${QEXT_ACTIVE:-0}" = 1 ]; then sed -i 's/channels\*32000/channels*128000/' "$tmp/blood/main.blood"
-    else sed -i '/let dec=match/a\    if !enc.set_qext(false) {return 2}' "$tmp/blood/main.blood"
+    if [ "${FIXED:-0}" = 1 ]; then
+        case "$bench" in
+            multistream) sed -i 's/OpusFixedMultiEncoder.new_res24(48000,channels,channels-coupled,coupled,mapping,.LowDelay)/OpusFixedMultiEncoder.new_qext(48000,channels,channels-coupled,coupled,mapping,.LowDelay,true)/;s/OpusFixedMultiDecoder.new_res24(48000,channels,channels-coupled,coupled,mapping)/OpusFixedMultiDecoder.new_qext(48000,channels,channels-coupled,coupled,mapping,true)/' "$tmp/blood/main.blood" ;;
+            projection) sed -i 's/OpusFixedProjectionEncoder.new_extended_res24(48000,channels,.LowDelay)/OpusFixedProjectionEncoder.new_extended_qext(48000,channels,.LowDelay,true)/;s/OpusFixedProjectionDecoder.new_extended_res24(48000,channels)/OpusFixedProjectionDecoder.new_extended_qext(48000,channels,true)/' "$tmp/blood/main.blood" ;;
+        esac
+        if [ "${QEXT_ACTIVE:-0}" = 0 ]; then sed -i '/let dec=match/a\    if !enc.set_qext(false) {return 2}' "$tmp/blood/main.blood"; fi
+    else
+        case "$bench" in
+            multistream) sed -i 's/OpusMultiEncoder.new(/OpusMultiEncoder.new_qext(/;s/OpusMultiDecoder.new_rate(/OpusMultiDecoder.new_qext(/' "$tmp/blood/main.blood" ;;
+            projection) sed -i 's/OpusProjectionEncoder.new_extended(/OpusProjectionEncoder.new_extended_qext(/;s/OpusProjectionDecoder.new_extended(/OpusProjectionDecoder.new_extended_qext(/' "$tmp/blood/main.blood" ;;
+        esac
+        if [ "${QEXT_ACTIVE:-0}" = 0 ]; then sed -i '/let dec=match/a\    enc.set_qext(false)' "$tmp/blood/main.blood"; fi
     fi
+    if [ "${QEXT_ACTIVE:-0}" = 1 ]; then sed -i 's/channels\*32000/channels*128000/' "$tmp/blood/main.blood"; fi
 fi
 if [ "${BLOOD_PARALLEL:-0}" = 1 ]; then
     test "$bench" = projection || test "$bench" = multistream || test "$bench" = bundled || test "$bench" = surround || test "$bench" = surround_decode

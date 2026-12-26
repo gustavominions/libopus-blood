@@ -1105,3 +1105,22 @@ test "independent streams preserve small parallel packets and pcm" {
         }}}
     }
 }
+
+test "float multistream qext precision is independent of the payload flag" {
+    let layout=[0u8,1,2,3]
+    let e=match OpusMultiEncoder.new_qext(16000,4,3,1,layout,.LowDelay) {.Some(v)=>v,_=>{assert false;return}}
+    let d=match OpusMultiDecoder.new_qext(16000,4,3,1,layout) {.Some(v)=>v,_=>{assert false;return}}
+    let pcm=[0i16;1280]
+    let out=[0i16;1280]
+    let seed=0x64812ad3u32
+    for i in 0..1280u64 {seed=celt_rand(seed);pcm[i]=(seed>>19).to_i16()}
+    assert e.configure_checked(OpusConfig {bitrate:512000,vbr:false,complexity:9})
+    for i in 0..4u64 {
+        if i==2 {e.reset();d.reset()}
+        e.set_qext(i%2==0)
+        for s in 0..3u64 {assert e.encoders[s].celt.qext_precision&&d.decoders[s].celt.qext_precision}
+        let p=match e.encode(pcm) {.Some(v)=>v,_=>{assert false;return}}
+        assert d.decode(p,mut out)==.Some(320)
+        assert d.final_range()==e.final_range()
+    }
+}

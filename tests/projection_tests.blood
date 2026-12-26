@@ -756,3 +756,26 @@ test "fixed qext projection constructors preserve precision" {
         }
     }
 }
+
+test "float projection qext constructors retain per-stream precision" {
+    let e=match OpusProjectionEncoder.new_qext(48000,4,.LowDelay) {.Some(v)=>v,_=>{assert false;return}}
+    let d=match OpusProjectionDecoder.new_extended_qext(48000,4) {.Some(v)=>v,_=>{assert false;return}}
+    let a=match OpusProjectionDecoder.new_qext(48000,4,e.streams(),e.coupled_streams(),e.demixing_matrix()) {.Some(v)=>v,_=>{assert false;return}}
+    let pcm=[0i16;3840]
+    let x=[0i16;3840]
+    let y=[0i16;3840]
+    let seed=0x2ba4198fu32
+    for i in 0..3840u64 {seed=celt_rand(seed);pcm[i]=(seed>>19).to_i16()}
+    assert e.configure_checked(OpusConfig {bitrate:512000,vbr:false,complexity:9})
+    for i in 0..4u64 {
+        if i==2 {e.reset();d.reset();a.reset()}
+        e.set_qext(i%2==0)
+        for s in 0..e.streams() {
+            assert e.multistream.encoders[s].celt.qext_precision&&d.decoder.decoders[s].celt.qext_precision&&a.decoder.decoders[s].celt.qext_precision
+        }
+        let p=match e.encode(pcm) {.Some(v)=>v,_=>{assert false;return}}
+        assert d.decode(p,mut x)==.Some(960)&&a.decode(p,mut y)==.Some(960)
+        assert d.final_range()==e.final_range()&&a.final_range()==d.final_range()
+        for j in 0..3840u64 {assert x[j]==y[j]}
+    }
+}

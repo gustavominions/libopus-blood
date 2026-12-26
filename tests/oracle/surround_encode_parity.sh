@@ -14,6 +14,9 @@ cc -O2 -DENABLE_QEXT -I"$tmp/native/include" "$test_dir/surround_encode_parity.c
 cp "$root/package.blood" "$tmp/blood/"
 cp -R "$root/src" "$tmp/blood/"
 cp "$test_dir/surround_encode_parity.blood.in" "$tmp/blood/main.blood"
+if [ "${QEXT:-0}" = 1 ]; then
+    sed -i 's/OpusMultiEncoder.new_surround(/OpusMultiEncoder.new_surround_qext(/;s/OpusMultiEncoder.new(/OpusMultiEncoder.new_qext(/' "$tmp/blood/main.blood"
+fi
 (cd "$tmp/blood"; blood build --release opus.main -o "$tmp/port")
 "$tmp/oracle" > "$tmp/expected"
 BLOOD_THREADS="${BLOOD_THREADS:-4}" "$tmp/port" > "$tmp/actual"
