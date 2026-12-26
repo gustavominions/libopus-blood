@@ -139,7 +139,15 @@ priv fn enc_snapshot(mut dst:OpusEncoder,src:OpusEncoder) {
         if dst.silk.cap()==0 {dst.silk=Vec.with_capacity<SilkEncoder>(1)}
         dst.silk.push(src.silk[0].clone())
     } else {dst.silk[0]=src.silk[0].clone()}
-    dst.celt96=src.celt96.clone()
+    if dst.celt96.len()!=src.celt96.len() {
+        dst.celt96=src.celt96.clone()
+    } else if !src.celt96.is_empty() {
+        let a=dst.celt96[0]
+        let b=src.celt96[0]
+        if a.rate!=b.rate||a.short!=b.short||a.max_lm!=b.max_lm||a.qext!=b.qext {
+            dst.celt96=src.celt96.clone()
+        }
+    }
     dst.dred_model=src.dred_model.clone()
     dst.dred_state=src.dred_state.clone()
 }

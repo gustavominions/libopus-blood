@@ -630,3 +630,24 @@ test "float parallel silk snapshots survive mode changes" {
         if std.tasks.Tasks.width()>1 {assert !b.parallel.is_empty()&&b.parallel[0].done>0}
     }
 }
+
+test "parallel 96k encoders retain their mode" {
+    let ch=36u64
+    let a=match OpusMultiEncoder.new_surround(96000,ch,255,.LowDelay) {.Some(v)=>v,_=>{assert false;return}}
+    let b=match OpusMultiEncoder.new_surround(96000,ch,255,.LowDelay) {.Some(v)=>v,_=>{assert false;return}}
+    let pcm=Vec.filled(ch*1920,0i32)
+    let seed:u32=0x5c7f73b1
+    provide {std.tasks.PoolTasks} {
+        for vbr in [true,false] {
+            let cfg=OpusConfig {bitrate:(ch*128000).to_i32(),complexity:5,vbr}
+            assert a.configure_checked(cfg)&&b.configure_checked(cfg)
+            a.set_qext(true); b.set_qext(true)
+            for _ in 0..4u64 {
+                for i in 0..pcm.len() {seed=celt_rand(seed);pcm[i]=seed.to_i32()>>10}
+                let p=a.encode24(pcm)
+                let q=b.encode24_parallel(pcm)
+                assert p.is_some()&&p==q&&a.final_range()==b.final_range()
+            }
+        }
+    }
+}
