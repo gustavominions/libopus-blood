@@ -3391,3 +3391,38 @@ test "custom fixed input clipping persists and bounds signal conversion" {
     pcm[0]=-134217728
     assert f.encode24(pcm,mut b) is .None
 }
+
+test "fixed plc repeat blocks preserve scalar attenuation and energy" {
+    let seed=0x5143ebc9u32
+    let a=[0i16;960];let b=[0i16;960]
+    let out=[0i32;2160];let ref=[0i32;2160]
+    for pitch in [1u64,7,8,9,17,120,160,480,960] {for n in [1u64,120,960,2160] {
+        for j in 0..pitch {seed=celt_rand(seed);a[j]=seed.to_i16();seed=celt_rand(seed);b[j]=seed.to_i16()}
+        for shift in [0i32,1,5,12,17] {
+            let gain=31234i32
+            let decay=24678i32
+            let sum=0i64
+            let j=0u64
+            for i in 0..n {
+                if j>=pitch {j=0;gain=celt_fix_q15(gain,decay)}
+                ref[i]=celt_fix_pshr(gain*a[j].to_i32(),3)
+                let v=celt_fix_q15(gain,b[j].to_i32())
+                sum+=((v*v)>>shift).to_i64()
+                j+=1
+            }
+            assert celt_fixed_plc_repeat(mut out[..n],a[..pitch],b[..pitch],31234,decay,shift)==sum.to_i32()
+            for i in 0..n {assert out[i]==ref[i]}
+        }
+    }}
+}
+
+test "fixed plc rounding preserves scalar signal samples" {
+    let seed=0x6a19e02du32
+    let x=[0i32;2160];let y=[0i16;2160]
+    for n in [0u64,1,7,8,9,120,960,2160] {
+        for i in 0..n {seed=celt_rand(seed);x[i]=seed.to_i32()}
+        if n>=8 {x[0]=2147483647;x[1]=-2147483648;x[2]=134217728;x[3]=-134217728}
+        celt_fixed_plc_sround(mut y[..n],x[..n])
+        for i in 0..n {assert y[i]==celt_fix_sround(x[i])}
+    }
+}

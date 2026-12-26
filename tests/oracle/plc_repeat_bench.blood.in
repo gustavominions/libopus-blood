@@ -1,0 +1,38 @@
+namespace opus
+@overflow(wrap)
+pub fn main()->u8 needs {std.sys.Stdio,std.sys.Env} fails {std.sys.IoError} {
+    let args=std.os.args()
+    if args.len()!=3 {return 1}
+    let pitch=std.num.parse_u64(args[0])??0
+    let n=std.num.parse_u64(args[1])??0
+    let vector=args[2]=="simd"
+    if pitch==0||pitch>960||n==0||n>2160 {return 2}
+    let seed=0x6293abf1u32
+    let a=[0i16;960];let b=[0i16;960]
+    let out=[0i32;2160]
+    for i in 0..pitch {seed=celt_rand(seed);a[i]=seed.to_i16();seed=celt_rand(seed);b[i]=seed.to_i16()}
+    let h=0u64
+    for t in 0..4096u64 {
+        let gain=31234i32
+        let decay=24567i32
+        let shift=(t%12).to_i32()
+        a[t%pitch]= -a[t%pitch]
+        let sum=if vector {celt_fixed_plc_repeat(mut out[..n],a[..pitch],b[..pitch],gain,decay,shift)}
+        else {
+            let sum=0i32
+            let j=0u64
+            for i in 0..n {
+                if j>=pitch {j-=pitch;gain=celt_fix_q15(gain,decay)}
+                out[i]=celt_fix_pshr(gain*a[j].to_i32(),3)
+                let v=celt_fix_q15(gain,b[j].to_i32())
+                sum+=(v*v)>>shift
+                j+=1
+            }
+            sum
+        }
+        h+=sum.to_u32().to_u64()+out[t%n].to_u32().to_u64()
+    }
+    for i in 0..n {h+=out[i].to_u32().to_u64()}
+    std.sys.Stdio.write_out(std.bytes.of_str("$h\n"))?
+    0
+}

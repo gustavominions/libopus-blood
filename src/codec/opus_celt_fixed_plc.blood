@@ -152,6 +152,54 @@ priv fn celt_fixed_plc_sig_energy(v:[i32],shift:i32)->i32 {
 }
 
 @overflow(wrap)
+priv fn celt_fixed_plc_sround(mut out:[i16],x:[i32]) {
+    let sh=std.simd.i32x8.splat(12)
+    let round=std.simd.i32x8.splat(2048)
+    let i=0u64
+    while i+8<=out.len() {
+        let v=std.simd.i32x8.to_array(std.simd.i32x8.clamp((std.simd.i32x8.load_slice(x,i)+round)>>sh,-32767,32767))
+        std.simd.i16x8.store_slice(std.simd.i16x8.from_array([v[0].to_i16(),v[1].to_i16(),v[2].to_i16(),v[3].to_i16(),v[4].to_i16(),v[5].to_i16(),v[6].to_i16(),v[7].to_i16()]),mut out,i)
+        i+=8
+    }
+    while i<out.len() {out[i]=celt_fix_sround(x[i]);i+=1}
+}
+
+@overflow(wrap)
+priv fn celt_fixed_plc_repeat(mut out:[i32],exc:[i16],sig:[i16],attenuation:i32,decay:i32,shift:i32)->i32 {
+    let pitch=exc.len()
+    let gain=attenuation
+    let sh=std.simd.i32x8.splat(shift)
+    let q15=std.simd.i32x8.splat(15)
+    let q3=std.simd.i32x8.splat(3)
+    let round=std.simd.i32x8.splat(4)
+    let sums=std.simd.i32x8.splat(0)
+    let sum=0i32
+    let at=0u64
+    while at<out.len() {
+        let n=std.num.min(pitch,out.len()-at)
+        let g=std.simd.i32x8.splat(gain)
+        let j=0u64
+        while j+8<=n {
+            let a=std.simd.i32x8.widen_i16(std.simd.i16x8.load_slice(exc,j))
+            let b=std.simd.i32x8.widen_i16(std.simd.i16x8.load_slice(sig,j))
+            std.simd.i32x8.store_slice((g*a+round)>>q3,mut out,at+j)
+            let v=(g*b)>>q15
+            sums+=(v*v)>>sh
+            j+=8
+        }
+        while j<n {
+            out[at+j]=celt_fix_pshr(gain*exc[j].to_i32(),3)
+            let v=celt_fix_q15(gain,sig[j].to_i32())
+            sum+=(v*v)>>shift
+            j+=1
+        }
+        at+=n
+        gain=celt_fix_q15(gain,decay)
+    }
+    sum+std.simd.i32x8.reduce_add(sums)
+}
+
+@overflow(wrap)
 priv fn celt_fixed_periodic_plc(mut s:CeltFixedDecoder,mode:CeltModeView,m:CeltFixedMdct,n:u64,lm:u64) {
     let overlap=mode.overlap
     let scale=m.qscale
@@ -173,7 +221,7 @@ priv fn celt_fixed_periodic_plc(mut s:CeltFixedDecoder,mode:CeltModeView,m:CeltF
         let base=c*size
         let at=base+history-n
         let pitch=s.pitch
-        for i in 0..length+24 { sig[i]=celt_fix_sround(s.mem[base+history-length-24+i]) }
+        celt_fixed_plc_sround(mut sig[..length+24],s.mem[base+history-length-24..base+history])
         if !s.fold {
             let ac=[0i32;25]
             let win=[0i16;512]
@@ -216,15 +264,7 @@ priv fn celt_fixed_periodic_plc(mut s:CeltFixedDecoder,mode:CeltModeView,m:CeltF
         let ext=n+overlap
         let attenuation=celt_fix_q15(fade,decay)
         let shift1=fix_max(0,2*celt_fix_logi(celt_fix_q15(attenuation,celt_fixed_peak16(sig[24+offset..24+length])))-18)+if scale==2 {1} else {0}
-        let energy1:i32=0
-        let j:u64=0
-        for i in 0..ext {
-            if j>=pitch { j-=pitch; attenuation=celt_fix_q15(attenuation,decay) }
-            s.mem[at+i]=celt_fix_pshr(attenuation*exc[offset+j].to_i32(),3)
-            let v=celt_fix_q15(attenuation,sig[24+offset+j].to_i32())
-            energy1+=(v*v)>>shift1
-            j+=1
-        }
+        let energy1=celt_fixed_plc_repeat(mut s.mem[at..at+ext],exc[offset..length],sig[24+offset..24+length],attenuation,decay,shift1)
         let old=[0i32;24]
         for i in 0..24u64 { old[i]=s.mem[at-24+i] }
         celt_fixed_plc_iir(mut s.mem[at..at+ext],s.lpc[c*24..c*24+24],old)
