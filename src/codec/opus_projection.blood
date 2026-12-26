@@ -1101,6 +1101,38 @@ pub fn OpusProjectionEncoder.encode24(mut e: OpusProjectionEncoder, pcm: [i32]) 
     multi_encode(mut e.multistream, [], [], pcm, pcm.len(), e.matrix, e.dimension,e.matrix24)
 }
 
+pub fn OpusProjectionEncoder.encode_into(mut e:OpusProjectionEncoder,pcm:[i16],mut out:Vec<u8>)->Option<u64> {
+    multi_encode_reuse(mut e.multistream,pcm,[],[],pcm.len(),e.matrix,e.dimension,[],mut out)
+}
+
+pub fn OpusProjectionEncoder.encode_float_into(mut e:OpusProjectionEncoder,pcm:[f32],mut out:Vec<u8>)->Option<u64> {
+    multi_encode_reuse(mut e.multistream,[],pcm,[],pcm.len(),e.matrix,e.dimension,[],mut out)
+}
+
+pub fn OpusProjectionEncoder.encode24_into(mut e:OpusProjectionEncoder,pcm:[i32],mut out:Vec<u8>)->Option<u64> {
+    if e.channels>=64&&pcm.len()>=e.channels&&pcm.len()%e.channels==0&&e.matrix24.is_empty() {
+        e.matrix24=Vec.with_capacity<f64>(e.matrix.len())
+        for v in e.matrix {e.matrix24.push(v.to_f64())}
+    }
+    multi_encode_reuse(mut e.multistream,[],[],pcm,pcm.len(),e.matrix,e.dimension,e.matrix24,mut out)
+}
+
+pub fn OpusProjectionEncoder.encode_parallel_into(mut e:OpusProjectionEncoder,pcm:[i16],mut out:Vec<u8>)->Option<u64> needs {std.tasks.Tasks} {
+    multi_encode_parallel_reuse(mut e.multistream,pcm,[],[],pcm.len(),e.matrix,e.dimension,[],mut out)
+}
+
+pub fn OpusProjectionEncoder.encode_float_parallel_into(mut e:OpusProjectionEncoder,pcm:[f32],mut out:Vec<u8>)->Option<u64> needs {std.tasks.Tasks} {
+    multi_encode_parallel_reuse(mut e.multistream,[],pcm,[],pcm.len(),e.matrix,e.dimension,[],mut out)
+}
+
+pub fn OpusProjectionEncoder.encode24_parallel_into(mut e:OpusProjectionEncoder,pcm:[i32],mut out:Vec<u8>)->Option<u64> needs {std.tasks.Tasks} {
+    if e.channels>=64&&pcm.len()>=e.channels&&pcm.len()%e.channels==0&&e.matrix24.is_empty() {
+        e.matrix24=Vec.with_capacity<f64>(e.matrix.len())
+        for v in e.matrix {e.matrix24.push(v.to_f64())}
+    }
+    multi_encode_parallel_reuse(mut e.multistream,[],[],pcm,pcm.len(),e.matrix,e.dimension,e.matrix24,mut out)
+}
+
 /// opt-in parallel input and independent streams when the packet budget permits.
 pub fn OpusProjectionEncoder.encode_parallel(mut e:OpusProjectionEncoder,pcm:[i16]) -> Option<Vec<u8>> needs {std.tasks.Tasks} {
     multi_encode_parallel(mut e.multistream,pcm,[],[],pcm.len(),e.matrix,e.dimension,[])

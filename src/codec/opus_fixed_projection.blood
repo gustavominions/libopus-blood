@@ -205,6 +205,30 @@ pub fn OpusFixedProjectionEncoder.encode_float(mut e:OpusFixedProjectionEncoder,
     fixed_multi_encode_input(mut e.multistream,[],[],pcm,e.matrix,e.dimension)
 }
 
+pub fn OpusFixedProjectionEncoder.encode_into(mut e:OpusFixedProjectionEncoder,pcm:[i16],mut out:Vec<u8>)->Option<u64> {
+    fixed_multi_encode_reuse(mut e.multistream,pcm,[],[],e.matrix,e.dimension,mut out)
+}
+
+pub fn OpusFixedProjectionEncoder.encode24_into(mut e:OpusFixedProjectionEncoder,pcm:[i32],mut out:Vec<u8>)->Option<u64> {
+    fixed_multi_encode_reuse(mut e.multistream,[],pcm,[],e.matrix,e.dimension,mut out)
+}
+
+pub fn OpusFixedProjectionEncoder.encode_float_into(mut e:OpusFixedProjectionEncoder,pcm:[f32],mut out:Vec<u8>)->Option<u64> {
+    fixed_multi_encode_reuse(mut e.multistream,[],[],pcm,e.matrix,e.dimension,mut out)
+}
+
+pub fn OpusFixedProjectionEncoder.encode_parallel_into(mut e:OpusFixedProjectionEncoder,pcm:[i16],mut out:Vec<u8>)->Option<u64> needs {std.tasks.Tasks} {
+    fixed_multi_encode_parallel_reuse(mut e.multistream,pcm,[],[],e.matrix,e.dimension,mut out)
+}
+
+pub fn OpusFixedProjectionEncoder.encode24_parallel_into(mut e:OpusFixedProjectionEncoder,pcm:[i32],mut out:Vec<u8>)->Option<u64> needs {std.tasks.Tasks} {
+    fixed_multi_encode_parallel_reuse(mut e.multistream,[],pcm,[],e.matrix,e.dimension,mut out)
+}
+
+pub fn OpusFixedProjectionEncoder.encode_float_parallel_into(mut e:OpusFixedProjectionEncoder,pcm:[f32],mut out:Vec<u8>)->Option<u64> needs {std.tasks.Tasks} {
+    fixed_multi_encode_parallel_reuse(mut e.multistream,[],[],pcm,e.matrix,e.dimension,mut out)
+}
+
 /// opt-in parallel input and independent streams when the budget permits.
 pub fn OpusFixedProjectionEncoder.encode_parallel(mut e:OpusFixedProjectionEncoder,pcm:[i16]) -> Option<Vec<u8>> needs {std.tasks.Tasks} {
     fixed_multi_encode_parallel(mut e.multistream,pcm,[],[],e.matrix,e.dimension)

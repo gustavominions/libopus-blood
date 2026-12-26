@@ -2065,3 +2065,119 @@ test "multiple qext extensions match general packing" {
         }
     }
 }
+
+@overflow(wrap)
+priv fn multi_reuse_output_test()->bool {
+    let a=match OpusMultiEncoder.new_surround(48000,4,255,.LowDelay) {.Some(v)=>v,_=>return false}
+    let b=match OpusMultiEncoder.new_surround(48000,4,255,.LowDelay) {.Some(v)=>v,_=>return false}
+    let c=match OpusFixedMultiEncoder.new_surround_res24(48000,4,255,.LowDelay) {.Some(v)=>v,_=>return false}
+    let d=match OpusFixedMultiEncoder.new_surround_res24(48000,4,255,.LowDelay) {.Some(v)=>v,_=>return false}
+    let config=OpusConfig {complexity:6,bitrate:128000,vbr:false}
+    if !a.configure_checked(config)||!b.configure_checked(config)||!c.configure_checked(config)||!d.configure_checked(config) {return false}
+    let pcm=[0i16;3840]
+    let fp=[0f32;3840]
+    let res=[0i32;3840]
+    let seed:u32=0x7319c421
+    for i in 0..pcm.len() {
+        seed=celt_rand(seed)
+        pcm[i]=(seed>>16).to_i16()>>3
+        fp[i]=pcm[i].to_f32()/32768.0
+        res[i]=pcm[i].to_i32()<<8
+    }
+    let out=Vec.new<u8>()
+    let fixed_out=Vec.new<u8>()
+    for i in 0..12u64 {
+        let kind=i%3
+        let expected=match (if kind==0 {a.encode(pcm)} else if kind==1 {a.encode24(res)} else {a.encode_float(fp)}) {.Some(v)=>v,_=>return false}
+        let before=std.perf.heap_allocs()
+        let actual=match (if kind==0 {b.encode_into(pcm,mut out)} else if kind==1 {b.encode24_into(res,mut out)} else {b.encode_float_into(fp,mut out)}) {.Some(v)=>v,_=>return false}
+        if i>=3&&std.perf.heap_allocs()!=before {return false}
+        if actual!=expected.len()||out.len()!=actual {return false}
+        for j in 0..actual {if out[j]!=expected[j] {return false}}
+        if a.final_range()!=b.final_range() {return false}
+        let expected_fixed=match (if kind==0 {c.encode(pcm)} else if kind==1 {c.encode24(res)} else {c.encode_float(fp)}) {.Some(v)=>v,_=>return false}
+        let before_fixed=std.perf.heap_allocs()
+        let actual_fixed=match (if kind==0 {d.encode_into(pcm,mut fixed_out)} else if kind==1 {d.encode24_into(res,mut fixed_out)} else {d.encode_float_into(fp,mut fixed_out)}) {.Some(v)=>v,_=>return false}
+        if i>=3&&std.perf.heap_allocs()!=before_fixed {return false}
+        if actual_fixed!=expected_fixed.len()||fixed_out.len()!=actual_fixed {return false}
+        for j in 0..actual_fixed {if fixed_out[j]!=expected_fixed[j] {return false}}
+        if c.final_range()!=d.final_range() {return false}
+    }
+    true
+}
+
+test "multistream reusable packet output matches owned output" {
+    assert multi_reuse_output_test()
+}
+
+@overflow(wrap)
+priv fn projection_reuse_output_test()->bool {
+    let a=match OpusProjectionEncoder.new_extended(48000,4,.LowDelay) {.Some(v)=>v,_=>return false}
+    let b=match OpusProjectionEncoder.new_extended(48000,4,.LowDelay) {.Some(v)=>v,_=>return false}
+    let c=match OpusFixedProjectionEncoder.new_extended_res24(48000,4,.LowDelay) {.Some(v)=>v,_=>return false}
+    let d=match OpusFixedProjectionEncoder.new_extended_res24(48000,4,.LowDelay) {.Some(v)=>v,_=>return false}
+    let config=OpusConfig {complexity:6,bitrate:128000,vbr:false}
+    if !a.configure_checked(config)||!b.configure_checked(config)||!c.configure_checked(config)||!d.configure_checked(config) {return false}
+    let pcm=[0i16;3840]
+    let fp=[0f32;3840]
+    let res=[0i32;3840]
+    let seed:u32=0x7319c421
+    for i in 0..pcm.len() {
+        seed=celt_rand(seed)
+        pcm[i]=(seed>>16).to_i16()>>3
+        fp[i]=pcm[i].to_f32()/32768.0
+        res[i]=pcm[i].to_i32()<<8
+    }
+    let out=Vec.new<u8>()
+    let fixed_out=Vec.new<u8>()
+    for i in 0..12u64 {
+        let kind=i%3
+        let expected=match (if kind==0 {a.encode(pcm)} else if kind==1 {a.encode24(res)} else {a.encode_float(fp)}) {.Some(v)=>v,_=>return false}
+        let before=std.perf.heap_allocs()
+        let actual=match (if kind==0 {b.encode_into(pcm,mut out)} else if kind==1 {b.encode24_into(res,mut out)} else {b.encode_float_into(fp,mut out)}) {.Some(v)=>v,_=>return false}
+        if i>=3&&std.perf.heap_allocs()!=before {return false}
+        if actual!=expected.len()||out.len()!=actual {return false}
+        for j in 0..actual {if out[j]!=expected[j] {return false}}
+        if a.final_range()!=b.final_range() {return false}
+        let expected_fixed=match (if kind==0 {c.encode(pcm)} else if kind==1 {c.encode24(res)} else {c.encode_float(fp)}) {.Some(v)=>v,_=>return false}
+        let before_fixed=std.perf.heap_allocs()
+        let actual_fixed=match (if kind==0 {d.encode_into(pcm,mut fixed_out)} else if kind==1 {d.encode24_into(res,mut fixed_out)} else {d.encode_float_into(fp,mut fixed_out)}) {.Some(v)=>v,_=>return false}
+        if i>=3&&std.perf.heap_allocs()!=before_fixed {return false}
+        if actual_fixed!=expected_fixed.len()||fixed_out.len()!=actual_fixed {return false}
+        for j in 0..actual_fixed {if fixed_out[j]!=expected_fixed[j] {return false}}
+        if c.final_range()!=d.final_range() {return false}
+    }
+    true
+}
+
+test "projection reusable packet output matches owned output" {
+    assert projection_reuse_output_test()
+}
+
+@overflow(wrap)
+priv fn fixed_surround_reuse_test()->bool {
+    for res24 in [false,true] {
+        let e=match (if res24 {OpusFixedMultiEncoder.new_surround_res24(48000,6,1,.Audio)} else {OpusFixedMultiEncoder.new_surround(48000,6,1,.Audio)}) {.Some(v)=>v,_=>return false}
+        if !e.configure_checked(OpusConfig {complexity:6,bitrate:192000,vbr:false}) {return false}
+        let f=[0f32;5760]
+        let r=[0i32;5760]
+        let seed:u32=0x7319c421
+        for i in 0..f.len() {
+            seed=celt_rand(seed)
+            r[i]=((seed>>16).to_i16().to_i32())<<5
+            f[i]=r[i].to_f32()/8388608.0
+        }
+        let out=Vec.new<u8>()
+        for i in 0..12u64 {
+            let before=std.perf.heap_allocs()
+            let n=if i%2==0 {e.encode_float_into(f,mut out)} else {e.encode24_into(r,mut out)}
+            if n.is_none() {return false}
+            if i>=4&&std.perf.heap_allocs()!=before {return false}
+        }
+    }
+    true
+}
+
+test "fixed surround reuses conversion buffers" {
+    assert fixed_surround_reuse_test()
+}

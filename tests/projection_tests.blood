@@ -390,6 +390,8 @@ test "parallel projection input preserves frame and analysis state" {
     let pcm24=Vec.filled(ch*960,0i32)
     let fp=Vec.filled(ch*960,0f32)
     let seed:u32=0x65e21732
+    let y=Vec.new<u8>()
+    let fy=Vec.new<u8>()
     provide {std.tasks.PoolTasks} {
         for n in [120u64,480,960] {
             assert a.set_frame_duration(n/120)&&b.set_frame_duration(n/120)
@@ -403,22 +405,24 @@ test "parallel projection input preserves frame and analysis state" {
             }
             for kind in [0u64,1,2] {
                 let x=match if kind==0 {a.encode(pcm[..ch*length])} else if kind==1 {a.encode24(pcm24[..ch*length])} else {a.encode_float(fp[..ch*length])} {.Some(v)=>v,_=>{assert false;return}}
-                let y=match if kind==0 {b.encode_parallel(pcm[..ch*length])} else if kind==1 {b.encode24_parallel(pcm24[..ch*length])} else {b.encode_float_parallel(fp[..ch*length])} {.Some(v)=>v,_=>{assert false;return}}
+                let used=if kind==0 {b.encode_parallel_into(pcm[..ch*length],mut y)} else if kind==1 {b.encode24_parallel_into(pcm24[..ch*length],mut y)} else {b.encode_float_parallel_into(fp[..ch*length],mut y)}
+                assert used==.Some(y.len())
                 assert x.len()==y.len()&&a.final_range()==b.final_range()
                 for i in 0..x.len() {assert x[i]==y[i]}
                 let x=match if kind==0 {fa.encode(pcm[..ch*length])} else if kind==1 {fa.encode24(pcm24[..ch*length])} else {fa.encode_float(fp[..ch*length])} {.Some(v)=>v,_=>{assert false;return}}
-                let y=match if kind==0 {fb.encode_parallel(pcm[..ch*length])} else if kind==1 {fb.encode24_parallel(pcm24[..ch*length])} else {fb.encode_float_parallel(fp[..ch*length])} {.Some(v)=>v,_=>{assert false;return}}
-                assert x.len()==y.len()&&fa.final_range()==fb.final_range()
-                for i in 0..x.len() {assert x[i]==y[i]}
+                let used=if kind==0 {fb.encode_parallel_into(pcm[..ch*length],mut fy)} else if kind==1 {fb.encode24_parallel_into(pcm24[..ch*length],mut fy)} else {fb.encode_float_parallel_into(fp[..ch*length],mut fy)}
+                assert used==.Some(fy.len())
+                assert x.len()==fy.len()&&fa.final_range()==fb.final_range()
+                for i in 0..x.len() {assert x[i]==fy[i]}
             }
         }
         assert a.encode([]) is .None
-        assert b.encode_parallel([]) is .None
+        assert b.encode_parallel_into([],mut y) is .None&&y.is_empty()
         fp[0]=std.f32.from_bits(0x7fc00000)
         assert a.encode_float(fp) is .None
-        assert b.encode_float_parallel(fp) is .None
+        assert b.encode_float_parallel_into(fp,mut y) is .None&&y.is_empty()
         assert fa.encode_float(fp) is .None
-        assert fb.encode_float_parallel(fp) is .None
+        assert fb.encode_float_parallel_into(fp,mut fy) is .None&&fy.is_empty()
     }
 }
 

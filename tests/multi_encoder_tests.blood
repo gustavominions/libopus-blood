@@ -532,6 +532,8 @@ test "parallel raw multistream preserves mapping and packet budget" {
     let fp=Vec.filled(pcm.len(),0f32)
     f.set_analysis_enabled(true)
     g.set_analysis_enabled(true)
+    let out=Vec.new<u8>()
+    let fixed_out=Vec.new<u8>()
     provide {std.tasks.PoolTasks} {
         for mode in 0..5u64 {
             let bitrate=if mode==0 {-1i32} else if mode==1 {500*ch.to_i32()} else {(ch*32000).to_i32()}
@@ -551,11 +553,11 @@ test "parallel raw multistream preserves mapping and packet budget" {
                     fp[i]=pcm24[i].to_f32()/8388608.0
                 }
                 let x=if units==1 {a.encode(pcm[..ch*n])} else if units==4 {a.encode24(pcm24[..ch*n])} else {a.encode_float(fp[..ch*n])}
-                let y=if units==1 {b.encode_parallel(pcm[..ch*n])} else if units==4 {b.encode24_parallel(pcm24[..ch*n])} else {b.encode_float_parallel(fp[..ch*n])}
-                assert x==y&&a.final_range()==b.final_range()
+                let y=if units==1 {b.encode_parallel_into(pcm[..ch*n],mut out)} else if units==4 {b.encode24_parallel_into(pcm24[..ch*n],mut out)} else {b.encode_float_parallel_into(fp[..ch*n],mut out)}
+                assert y==.Some(out.len())&&x==.Some(out.clone())&&a.final_range()==b.final_range()
                 let xf=if units==1 {f.encode(pcm[..ch*n])} else if units==4 {f.encode24(pcm24[..ch*n])} else {f.encode_float(fp[..ch*n])}
-                let yf=if units==1 {g.encode_parallel(pcm[..ch*n])} else if units==4 {g.encode24_parallel(pcm24[..ch*n])} else {g.encode_float_parallel(fp[..ch*n])}
-                assert xf==yf&&f.final_range()==g.final_range()
+                let yf=if units==1 {g.encode_parallel_into(pcm[..ch*n],mut fixed_out)} else if units==4 {g.encode24_parallel_into(pcm24[..ch*n],mut fixed_out)} else {g.encode_float_parallel_into(fp[..ch*n],mut fixed_out)}
+                assert yf==.Some(fixed_out.len())&&xf==.Some(fixed_out.clone())&&f.final_range()==g.final_range()
             }
         }
         if std.tasks.Tasks.width()>1 {assert !b.parallel.is_empty()&&!g.parallel.is_empty()}

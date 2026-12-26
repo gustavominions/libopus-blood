@@ -240,6 +240,30 @@ pub fn OpusMultiEncoder.encode24(mut e: OpusMultiEncoder, pcm: [i32]) -> Option<
     multi_encode(mut e, [], [], pcm, pcm.len(), [], 0, [])
 }
 
+pub fn OpusMultiEncoder.encode_into(mut e:OpusMultiEncoder,pcm:[i16],mut out:Vec<u8>)->Option<u64> {
+    multi_encode_reuse(mut e,pcm,[],[],pcm.len(),[],0,[],mut out)
+}
+
+pub fn OpusMultiEncoder.encode_float_into(mut e:OpusMultiEncoder,pcm:[f32],mut out:Vec<u8>)->Option<u64> {
+    multi_encode_reuse(mut e,[],pcm,[],pcm.len(),[],0,[],mut out)
+}
+
+pub fn OpusMultiEncoder.encode24_into(mut e:OpusMultiEncoder,pcm:[i32],mut out:Vec<u8>)->Option<u64> {
+    multi_encode_reuse(mut e,[],[],pcm,pcm.len(),[],0,[],mut out)
+}
+
+pub fn OpusMultiEncoder.encode_parallel_into(mut e:OpusMultiEncoder,pcm:[i16],mut out:Vec<u8>)->Option<u64> needs {std.tasks.Tasks} {
+    multi_encode_parallel_reuse(mut e,pcm,[],[],pcm.len(),[],0,[],mut out)
+}
+
+pub fn OpusMultiEncoder.encode24_parallel_into(mut e:OpusMultiEncoder,pcm:[i32],mut out:Vec<u8>)->Option<u64> needs {std.tasks.Tasks} {
+    multi_encode_parallel_reuse(mut e,[],[],pcm,pcm.len(),[],0,[],mut out)
+}
+
+pub fn OpusMultiEncoder.encode_float_parallel_into(mut e:OpusMultiEncoder,pcm:[f32],mut out:Vec<u8>)->Option<u64> needs {std.tasks.Tasks} {
+    multi_encode_parallel_reuse(mut e,[],pcm,[],pcm.len(),[],0,[],mut out)
+}
+
 pub fn OpusMultiEncoder.encode_parallel(mut e:OpusMultiEncoder,pcm:[i16])->Option<Vec<u8>> needs {std.tasks.Tasks} {
     multi_encode_parallel(mut e,pcm,[],[],pcm.len(),[],0,[])
 }
@@ -449,18 +473,37 @@ priv fn multi_encode(mut e:OpusMultiEncoder,pcm16:[i16],pcmf:[f32],pcm24:[i32],l
     multi_encode_mixed(mut e,pcm16,pcmf,pcm24,length,projection,dimension,projection24,false)
 }
 
+priv fn multi_encode_reuse(mut e:OpusMultiEncoder,pcm16:[i16],pcmf:[f32],pcm24:[i32],length:u64,projection:[i16],dimension:u64,projection24:[f64],mut out:Vec<u8>)->Option<u64> {
+    let result=multi_encode_mixed_into(mut e,pcm16,pcmf,pcm24,length,projection,dimension,projection24,false,mut out)
+    if result.is_none() {out.clear()}
+    result
+}
+
 priv fn multi_encode_parallel(mut e:OpusMultiEncoder,pcm16:[i16],pcmf:[f32],pcm24:[i32],length:u64,projection:[i16],dimension:u64,projection24:[f64]) -> Option<Vec<u8>> needs {std.tasks.Tasks} {
+    let out=Vec.new<u8>()
+    let _=multi_encode_parallel_into(mut e,pcm16,pcmf,pcm24,length,projection,dimension,projection24,mut out)?
+    .Some(out)
+}
+
+priv fn multi_encode_parallel_reuse(mut e:OpusMultiEncoder,pcm16:[i16],pcmf:[f32],pcm24:[i32],length:u64,projection:[i16],dimension:u64,projection24:[f64],mut out:Vec<u8>) -> Option<u64> needs {std.tasks.Tasks} {
+    let result=multi_encode_parallel_into(mut e,pcm16,pcmf,pcm24,length,projection,dimension,projection24,mut out)
+    if result.is_none() {out.clear()}
+    result
+}
+
+priv fn multi_encode_parallel_into(mut e:OpusMultiEncoder,pcm16:[i16],pcmf:[f32],pcm24:[i32],length:u64,projection:[i16],dimension:u64,projection24:[f64],mut out:Vec<u8>) -> Option<u64> needs {std.tasks.Tasks} {
+    out.clear()
     let channels=e.channels
     let width=std.tasks.Tasks.width()
     if width<=1||e.streams<32||e.family==1||dimension!=0&&channels<64 {
-        return multi_encode(mut e,pcm16,pcmf,pcm24,length,projection,dimension,projection24)
+        return multi_encode_mixed_into(mut e,pcm16,pcmf,pcm24,length,projection,dimension,projection24,false,mut out)
     }
     if length==0||length%channels!=0 {return .None}
     let coded=e.encoders[0].channels
     let samples=enc_frame_size(e.encoders[0],length/channels*coded,OPUS_MAX_PACKET)?
-    if samples<64 {return multi_encode(mut e,pcm16,pcmf,pcm24,length,projection,dimension,projection24)}
+    if samples<64 {return multi_encode_mixed_into(mut e,pcm16,pcmf,pcm24,length,projection,dimension,projection24,false,mut out)}
     if !pcmf.is_empty() {for i in 0..samples*channels {if !pcmf[i].is_finite() {return .None}}}
-    if dimension==0 {return multi_encode_streams_parallel(mut e,pcm16,pcmf,pcm24,length,samples,false)}
+    if dimension==0 {return multi_encode_streams_parallel_into(mut e,pcm16,pcmf,pcm24,length,samples,false,mut out)}
     if e.mixed.len()<samples*channels {e.mixed=Vec.filled(samples*channels,0f32)}
     let chunk=((samples+width-1)/width+3)/4*4*channels
     std.tasks.par_for_chunks_mut(mut e.mixed[..samples*channels],chunk,|i,mut out| {
@@ -472,9 +515,9 @@ priv fn multi_encode_parallel(mut e:OpusMultiEncoder,pcm16:[i16],pcmf:[f32],pcm2
             if pcm24.is_empty() {pcm24[..0]} else {pcm24[at..end]},projection24,mut out)
     })
     if e.streams>=32&&e.family!=1 {
-        return multi_encode_streams_parallel(mut e,pcm16,pcmf,pcm24,length,samples,true)
+        return multi_encode_streams_parallel_into(mut e,pcm16,pcmf,pcm24,length,samples,true,mut out)
     }
-    multi_encode_mixed(mut e,pcm16,pcmf,pcm24,length,projection,dimension,projection24,true)
+    multi_encode_mixed_into(mut e,pcm16,pcmf,pcm24,length,projection,dimension,projection24,true,mut out)
 }
 
 priv struct ParallelEncodeGroup {
@@ -550,7 +593,7 @@ priv fn multi_cbr_prefix(e:OpusMultiEncoder,samples:u64,cap:u64,budget:u64,mut c
 }
 
 @overflow(wrap)
-priv fn multi_encode_streams_parallel(mut e:OpusMultiEncoder,pcm16:[i16],pcmf:[f32],pcm24:[i32],length:u64,samples:u64,projected:bool)->Option<Vec<u8>> needs {std.tasks.Tasks} {
+priv fn multi_encode_streams_parallel_into(mut e:OpusMultiEncoder,pcm16:[i16],pcmf:[f32],pcm24:[i32],length:u64,samples:u64,projected:bool,mut out:Vec<u8>)->Option<u64> needs {std.tasks.Tasks} {
     let total_rate=multi_alloc_rates(mut e,samples)
     let cap=if e.qext() {22956u64} else {7656u64}
     let cbr=!e.encoders[0].config.vbr
@@ -566,7 +609,7 @@ priv fn multi_encode_streams_parallel(mut e:OpusMultiEncoder,pcm16:[i16],pcmf:[f
         prefix=multi_cbr_prefix(e,samples,cap,budget,mut capacities[..e.streams])
     }
     if prefix<2 {prefix=0}
-    let out=if prefix==0 {Vec.new<u8>()} else {multi_encode_streams_prefix(mut e,pcm16,pcmf,pcm24,length,samples,prefix,cap,capacities[..prefix],projected)?}
+    if prefix!=0 {let _=multi_encode_streams_prefix_into(mut e,pcm16,pcmf,pcm24,length,samples,prefix,cap,capacities[..prefix],projected,mut out)?}
     let packet=[0u8;22956]
     let padded=[0u8;22956]
     for stream in prefix..e.streams {
@@ -593,11 +636,11 @@ priv fn multi_encode_streams_parallel(mut e:OpusMultiEncoder,pcm16:[i16],pcmf:[f
             out.push_bytes(padded[..n])
         } else {out.push_bytes(packet[..size])}
     }
-    .Some(out)
+    .Some(out.len())
 }
 
 @overflow(wrap)
-priv fn multi_encode_streams_prefix(mut e:OpusMultiEncoder,pcm16:[i16],pcmf:[f32],pcm24:[i32],length:u64,samples:u64,prefix:u64,cap:u64,capacities:[u64],projected:bool)->Option<Vec<u8>> needs {std.tasks.Tasks} {
+priv fn multi_encode_streams_prefix_into(mut e:OpusMultiEncoder,pcm16:[i16],pcmf:[f32],pcm24:[i32],length:u64,samples:u64,prefix:u64,cap:u64,capacities:[u64],projected:bool,mut out:Vec<u8>)->Option<u64> needs {std.tasks.Tasks} {
     let cbr=!e.encoders[0].config.vbr
     let width=std.tasks.Tasks.width()
     let chunk=(prefix+width-1)/width
@@ -664,16 +707,23 @@ priv fn multi_encode_streams_prefix(mut e:OpusMultiEncoder,pcm16:[i16],pcmf:[f32
             items[g].scratch=scratch
         }
     })
-    let result=multi_commit_encode_groups(mut e,mut groups[..count])
+    let result=multi_commit_encode_groups_into(mut e,mut groups[..count],mut out)
     e.parallel=groups
     result
 }
 
 @overflow(wrap)
 priv fn multi_commit_encode_groups(mut e:OpusMultiEncoder,mut groups:[ParallelEncodeGroup])->Option<Vec<u8>> {
+    let out=Vec.new<u8>()
+    let _=multi_commit_encode_groups_into(mut e,mut groups,mut out)?
+    .Some(out)
+}
+
+@overflow(wrap)
+priv fn multi_commit_encode_groups_into(mut e:OpusMultiEncoder,mut groups:[ParallelEncodeGroup],mut out:Vec<u8>)->Option<u64> {
     let total=0u64
     for g in 0..groups.len() {total+=groups[g].packets.len()}
-    let out=Vec.with_capacity<u8>(total)
+    if out.cap()<out.len()+total {out.reserve_u8(total)}
     let good=true
     for g in 0..groups.len() {
         if good {
@@ -689,11 +739,19 @@ priv fn multi_commit_encode_groups(mut e:OpusMultiEncoder,mut groups:[ParallelEn
         groups[g].packets.clear()
     }
     if !good {return .None}
-    .Some(out)
+    .Some(out.len())
 }
 
 @overflow(wrap)
 priv fn multi_encode_mixed(mut e: OpusMultiEncoder, pcm16: [i16], pcmf: [f32], pcm24: [i32], length: u64, projection: [i16], dimension: u64,projection24:[f64],ready:bool) -> Option<Vec<u8>> {
+    let out=Vec.new<u8>()
+    let _=multi_encode_mixed_into(mut e,pcm16,pcmf,pcm24,length,projection,dimension,projection24,ready,mut out)?
+    .Some(out)
+}
+
+@overflow(wrap)
+priv fn multi_encode_mixed_into(mut e:OpusMultiEncoder,pcm16:[i16],pcmf:[f32],pcm24:[i32],length:u64,projection:[i16],dimension:u64,projection24:[f64],ready:bool,mut out:Vec<u8>)->Option<u64> {
+    out.clear()
     if length == 0 || length % e.channels != 0 { return .None }
     let coded = e.encoders[0].channels
     let samples = enc_frame_size(e.encoders[0], length / e.channels * coded, OPUS_MAX_PACKET)?
@@ -729,7 +787,7 @@ priv fn multi_encode_mixed(mut e: OpusMultiEncoder, pcm16: [i16], pcmf: [f32], p
         if e.mixed.len()<samples*e.channels {e.mixed=Vec.filled(samples*e.channels,0f32)}
         project_mix_input(projection,dimension,e.channels,pcm16,pcmf,pcm24,projection24,mut e.mixed[..samples*e.channels])
     }
-    let out=Vec.with_capacity<u8>(if cbr&&e.bitrate!=-1 {budget} else {0})
+    if cbr&&e.bitrate!=-1&&out.cap()<budget {out.reserve_u8(budget)}
     let packet=[0u8;22956]
     let padded=[0u8;22956]
     for stream in 0..e.streams {
@@ -791,7 +849,7 @@ priv fn multi_encode_mixed(mut e: OpusMultiEncoder, pcm16: [i16], pcmf: [f32], p
             out.push_bytes(packet[..size])
         }
     }
-    .Some(out)
+    .Some(out.len())
 }
 
 priv fn multi_repack(packet:[u8],p:OpusPacket,sizes:[u64],capacity:u64,pad:bool,mut out:[u8]) -> Option<u64> {

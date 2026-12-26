@@ -321,6 +321,7 @@ pub struct OpusFixedMultiEncoder {
     family: u64 = 255
     lfe: i32 = -1
     surround:FixedSurroundState=FixedSurroundState {}
+    surround16:Vec<i16>=Vec.new<i16>()
     encoders: Vec<OpusFixedEncoder>
     scratch:Vec<OpusFixedEncScratch>=Vec.new<OpusFixedEncScratch>()
     mixed:Vec<i32>=Vec.new<i32>()
@@ -481,6 +482,30 @@ pub fn OpusFixedMultiEncoder.encode_float(mut e:OpusFixedMultiEncoder,pcm:[f32])
     fixed_multi_encode_input(mut e,[],[],pcm,[],0)
 }
 
+pub fn OpusFixedMultiEncoder.encode_into(mut e:OpusFixedMultiEncoder,pcm:[i16],mut out:Vec<u8>)->Option<u64> {
+    fixed_multi_encode_reuse(mut e,pcm,[],[],[],0,mut out)
+}
+
+pub fn OpusFixedMultiEncoder.encode24_into(mut e:OpusFixedMultiEncoder,pcm:[i32],mut out:Vec<u8>)->Option<u64> {
+    fixed_multi_encode_reuse(mut e,[],pcm,[],[],0,mut out)
+}
+
+pub fn OpusFixedMultiEncoder.encode_float_into(mut e:OpusFixedMultiEncoder,pcm:[f32],mut out:Vec<u8>)->Option<u64> {
+    fixed_multi_encode_reuse(mut e,[],[],pcm,[],0,mut out)
+}
+
+pub fn OpusFixedMultiEncoder.encode_parallel_into(mut e:OpusFixedMultiEncoder,pcm:[i16],mut out:Vec<u8>)->Option<u64> needs {std.tasks.Tasks} {
+    fixed_multi_encode_parallel_reuse(mut e,pcm,[],[],[],0,mut out)
+}
+
+pub fn OpusFixedMultiEncoder.encode24_parallel_into(mut e:OpusFixedMultiEncoder,pcm:[i32],mut out:Vec<u8>)->Option<u64> needs {std.tasks.Tasks} {
+    fixed_multi_encode_parallel_reuse(mut e,[],pcm,[],[],0,mut out)
+}
+
+pub fn OpusFixedMultiEncoder.encode_float_parallel_into(mut e:OpusFixedMultiEncoder,pcm:[f32],mut out:Vec<u8>)->Option<u64> needs {std.tasks.Tasks} {
+    fixed_multi_encode_parallel_reuse(mut e,[],[],pcm,[],0,mut out)
+}
+
 pub fn OpusFixedMultiEncoder.encode_parallel(mut e:OpusFixedMultiEncoder,pcm:[i16])->Option<Vec<u8>> needs {std.tasks.Tasks} {
     fixed_multi_encode_parallel(mut e,pcm,[],[],[],0)
 }
@@ -583,17 +608,36 @@ priv fn fixed_multi_encode_input(mut e:OpusFixedMultiEncoder,pcm:[i16],res:[i32]
     fixed_multi_encode_mixed(mut e,pcm,res,fp,projection,dimension,false)
 }
 
+priv fn fixed_multi_encode_reuse(mut e:OpusFixedMultiEncoder,pcm:[i16],res:[i32],fp:[f32],projection:[i16],dimension:u64,mut out:Vec<u8>)->Option<u64> {
+    let result=fixed_multi_encode_mixed_into(mut e,pcm,res,fp,projection,dimension,false,mut out)
+    if result.is_none() {out.clear()}
+    result
+}
+
 priv fn fixed_multi_encode_parallel(mut e:OpusFixedMultiEncoder,pcm:[i16],res:[i32],fp:[f32],projection:[i16],dimension:u64) -> Option<Vec<u8>> needs {std.tasks.Tasks} {
+    let out=Vec.new<u8>()
+    let _=fixed_multi_encode_parallel_into(mut e,pcm,res,fp,projection,dimension,mut out)?
+    .Some(out)
+}
+
+priv fn fixed_multi_encode_parallel_reuse(mut e:OpusFixedMultiEncoder,pcm:[i16],res:[i32],fp:[f32],projection:[i16],dimension:u64,mut out:Vec<u8>) -> Option<u64> needs {std.tasks.Tasks} {
+    let result=fixed_multi_encode_parallel_into(mut e,pcm,res,fp,projection,dimension,mut out)
+    if result.is_none() {out.clear()}
+    result
+}
+
+priv fn fixed_multi_encode_parallel_into(mut e:OpusFixedMultiEncoder,pcm:[i16],res:[i32],fp:[f32],projection:[i16],dimension:u64,mut out:Vec<u8>) -> Option<u64> needs {std.tasks.Tasks} {
+    out.clear()
     let channels=e.channels
     let width=std.tasks.Tasks.width()
-    if width<=1||e.streams<32||e.family==1||dimension!=0&&channels<64 {return fixed_multi_encode_input(mut e,pcm,res,fp,projection,dimension)}
+    if width<=1||e.streams<32||e.family==1||dimension!=0&&channels<64 {return fixed_multi_encode_mixed_into(mut e,pcm,res,fp,projection,dimension,false,mut out)}
     let length=if !fp.is_empty() {fp.len()} else if res.is_empty() {pcm.len()} else {res.len()}
     if length==0||length%channels!=0 {return .None}
     let coded=e.encoders[0].state.channels
     let samples=fixed_enc_frame_size(e.encoders[0],length/channels*coded,OPUS_MAX_PACKET)?
-    if samples<64 {return fixed_multi_encode_input(mut e,pcm,res,fp,projection,dimension)}
+    if samples<64 {return fixed_multi_encode_mixed_into(mut e,pcm,res,fp,projection,dimension,false,mut out)}
     for i in 0..std.num.min(fp.len(),samples*channels) {if !fp[i].is_finite() {return .None}}
-    if dimension==0 {return fixed_multi_encode_streams_parallel(mut e,pcm,res,fp,length,samples,false)}
+    if dimension==0 {return fixed_multi_encode_streams_parallel_into(mut e,pcm,res,fp,length,samples,false,mut out)}
     if e.mixed.len()<samples*channels {e.mixed=Vec.filled(samples*channels,0i32)}
     let chunk=((samples+width-1)/width+3)/4*4*channels
     let res24=e.res24
@@ -605,8 +649,8 @@ priv fn fixed_multi_encode_parallel(mut e:OpusFixedMultiEncoder,pcm:[i16],res:[i
             if res.is_empty() {res[..0]} else {res[at..end]},
             if fp.is_empty() {fp[..0]} else {fp[at..end]},res24,mut out)
     })
-    if e.streams>=32&&e.family!=1 {return fixed_multi_encode_streams_parallel(mut e,pcm,res,fp,length,samples,true)}
-    fixed_multi_encode_mixed(mut e,pcm,res,fp,projection,dimension,true)
+    if e.streams>=32&&e.family!=1 {return fixed_multi_encode_streams_parallel_into(mut e,pcm,res,fp,length,samples,true,mut out)}
+    fixed_multi_encode_mixed_into(mut e,pcm,res,fp,projection,dimension,true,mut out)
 }
 
 priv struct FixedParallelEncodeGroup {
@@ -687,7 +731,7 @@ priv fn fixed_multi_cbr_prefix(e:OpusFixedMultiEncoder,samples:u64,cap:u64,budge
 }
 
 @overflow(wrap)
-priv fn fixed_multi_encode_streams_parallel(mut e:OpusFixedMultiEncoder,pcm:[i16],res:[i32],fp:[f32],length:u64,samples:u64,projected:bool)->Option<Vec<u8>> needs {std.tasks.Tasks} {
+priv fn fixed_multi_encode_streams_parallel_into(mut e:OpusFixedMultiEncoder,pcm:[i16],res:[i32],fp:[f32],length:u64,samples:u64,projected:bool,mut out:Vec<u8>)->Option<u64> needs {std.tasks.Tasks} {
     let total_rate=fixed_multi_alloc_rates(mut e,samples)
     let cap=if e.qext() {22956u64} else {7656u64}
     let cbr=!e.encoders[0].state.config.vbr
@@ -703,7 +747,7 @@ priv fn fixed_multi_encode_streams_parallel(mut e:OpusFixedMultiEncoder,pcm:[i16
         prefix=fixed_multi_cbr_prefix(e,samples,cap,budget,mut capacities[..e.streams])
     }
     if prefix<2 {prefix=0}
-    let out=if prefix==0 {Vec.new<u8>()} else {fixed_multi_encode_streams_prefix(mut e,pcm,res,fp,length,samples,prefix,cap,capacities[..prefix],projected)?}
+    if prefix!=0 {let _=fixed_multi_encode_streams_prefix_into(mut e,pcm,res,fp,length,samples,prefix,cap,capacities[..prefix],projected,mut out)?}
     if prefix<e.streams&&e.scratch.is_empty() {
         e.scratch=Vec.with_capacity<OpusFixedEncScratch>(1)
         e.scratch.push(OpusFixedEncScratch.new())
@@ -724,11 +768,11 @@ priv fn fixed_multi_encode_streams_parallel(mut e:OpusFixedMultiEncoder,pcm:[i16
         let size=fixed_enc_packet(mut e.encoders[stream],mut e.scratch[0],samples,mut packet[..capacity])?
         let _=fixed_multi_append_packet(mut out,packet[..size],capacity,cbr,remaining==0,mut packed)?
     }
-    .Some(out)
+    .Some(out.len())
 }
 
 @overflow(wrap)
-priv fn fixed_multi_encode_streams_prefix(mut e:OpusFixedMultiEncoder,pcm:[i16],res:[i32],fp:[f32],length:u64,samples:u64,prefix:u64,cap:u64,capacities:[u64],projected:bool)->Option<Vec<u8>> needs {std.tasks.Tasks} {
+priv fn fixed_multi_encode_streams_prefix_into(mut e:OpusFixedMultiEncoder,pcm:[i16],res:[i32],fp:[f32],length:u64,samples:u64,prefix:u64,cap:u64,capacities:[u64],projected:bool,mut out:Vec<u8>)->Option<u64> needs {std.tasks.Tasks} {
     let cbr=!e.encoders[0].state.config.vbr
     let width=std.tasks.Tasks.width()
     let chunk=(prefix+width-1)/width
@@ -778,16 +822,23 @@ priv fn fixed_multi_encode_streams_prefix(mut e:OpusFixedMultiEncoder,pcm:[i16],
             items[g].scratch=scratch
         }
     })
-    let result=fixed_multi_commit_encode_groups(mut e,mut groups[..count])
+    let result=fixed_multi_commit_encode_groups_into(mut e,mut groups[..count],mut out)
     e.parallel=groups
     result
 }
 
 @overflow(wrap)
 priv fn fixed_multi_commit_encode_groups(mut e:OpusFixedMultiEncoder,mut groups:[FixedParallelEncodeGroup])->Option<Vec<u8>> {
+    let out=Vec.new<u8>()
+    let _=fixed_multi_commit_encode_groups_into(mut e,mut groups,mut out)?
+    .Some(out)
+}
+
+@overflow(wrap)
+priv fn fixed_multi_commit_encode_groups_into(mut e:OpusFixedMultiEncoder,mut groups:[FixedParallelEncodeGroup],mut out:Vec<u8>)->Option<u64> {
     let total=0u64
     for g in 0..groups.len() {total+=groups[g].packets.len()}
-    let out=Vec.with_capacity<u8>(total)
+    if out.cap()<out.len()+total {out.reserve_u8(total)}
     let good=true
     for g in 0..groups.len() {
         if good {
@@ -803,11 +854,20 @@ priv fn fixed_multi_commit_encode_groups(mut e:OpusFixedMultiEncoder,mut groups:
         groups[g].packets.clear()
     }
     if !good {return .None}
-    .Some(out)
+    .Some(out.len())
 }
 
 @overflow(wrap)
 priv fn fixed_multi_encode_mixed(mut e:OpusFixedMultiEncoder,pcm:[i16],res:[i32],fp:[f32],projection:[i16],dimension:u64,ready:bool) -> Option<Vec<u8>> {
+    let out=Vec.new<u8>()
+    let _=fixed_multi_encode_mixed_into(mut e,pcm,res,fp,projection,dimension,ready,mut out)?
+    .Some(out)
+}
+
+@overflow(wrap)
+priv fn fixed_multi_encode_mixed_into(mut e:OpusFixedMultiEncoder,pcm:[i16],res:[i32],fp:[f32],projection:[i16],dimension:u64,ready:bool,mut out:Vec<u8>)->Option<u64> {
+    out.clear()
+
 
     let length=if !fp.is_empty() {fp.len()} else if res.is_empty() {pcm.len()} else {res.len()}
     if length == 0 || length % e.channels != 0 { return .None }
@@ -817,20 +877,23 @@ priv fn fixed_multi_encode_mixed(mut e:OpusFixedMultiEncoder,pcm:[i16],res:[i32]
     if e.family==1&&e.channels>2&&e.application!=.SilkOnly {
         if !fp.is_empty() {
             if e.res24 {
-                let input=Vec.filled(samples*e.channels,0i32)
-                for i in 0..input.len() {input[i]=opus_to_i24(fp[i])}
-                fixed_surround_input(mut e.surround,e.encoders[0].mode,e.encoders[0].mdct,e.channels,e.rate,samples,[],input)
+                let n=samples*e.channels
+                if e.mixed.len()<n {e.mixed=Vec.filled(n,0i32)}
+                for i in 0..n {e.mixed[i]=opus_to_i24(fp[i])}
+                fixed_surround_input(mut e.surround,e.encoders[0].mode,e.encoders[0].mdct,e.channels,e.rate,samples,[],e.mixed[..n])
             } else {
-                let input=Vec.filled(samples*e.channels,0i16)
-                for i in 0..input.len() {input[i]=opus_to_i16(fp[i]).to_i16()}
-                fixed_surround_analysis(mut e.surround,e.encoders[0].mode,e.encoders[0].mdct,e.channels,e.rate,samples,input)
+                let n=samples*e.channels
+                if e.surround16.len()<n {e.surround16=Vec.filled(n,0i16)}
+                for i in 0..n {e.surround16[i]=opus_to_i16(fp[i]).to_i16()}
+                fixed_surround_analysis(mut e.surround,e.encoders[0].mode,e.encoders[0].mdct,e.channels,e.rate,samples,e.surround16[..n])
             }
         } else if res.is_empty() {fixed_surround_analysis(mut e.surround,e.encoders[0].mode,e.encoders[0].mdct,e.channels,e.rate,samples,pcm)}
         else if e.res24 {fixed_surround_input(mut e.surround,e.encoders[0].mode,e.encoders[0].mdct,e.channels,e.rate,samples,[],res)}
         else {
-            let input=Vec.filled(samples*e.channels,0i16)
-            for i in 0..input.len() {input[i]=opus_fixed_res16(fix_limit(res[i],-16777216,16777216),true)}
-            fixed_surround_analysis(mut e.surround,e.encoders[0].mode,e.encoders[0].mdct,e.channels,e.rate,samples,input)
+            let n=samples*e.channels
+            if e.surround16.len()<n {e.surround16=Vec.filled(n,0i16)}
+            for i in 0..n {e.surround16[i]=opus_fixed_res16(fix_limit(res[i],-16777216,16777216),true)}
+            fixed_surround_analysis(mut e.surround,e.encoders[0].mode,e.encoders[0].mdct,e.channels,e.rate,samples,e.surround16[..n])
         }
         for stream in 0..e.streams {
             let first=if stream<e.coupled {2*stream} else {stream+e.coupled}
@@ -858,7 +921,7 @@ priv fn fixed_multi_encode_mixed(mut e:OpusFixedMultiEncoder,pcm:[i16],res:[i32]
         if e.mixed.len()<samples*e.channels {e.mixed=Vec.filled(samples*e.channels,0i32)}
         fixed_project_mix_input(projection,dimension,e.channels,pcm,res,fp,e.res24,mut e.mixed[..samples*e.channels])
     }
-    let out=Vec.with_capacity<u8>(if cbr&&e.bitrate!=-1 {budget} else {0})
+    if cbr&&e.bitrate!=-1&&out.cap()<budget {out.reserve_u8(budget)}
     if e.scratch.is_empty() {
         e.scratch=Vec.with_capacity<OpusFixedEncScratch>(1)
         e.scratch.push(OpusFixedEncScratch.new())
@@ -931,7 +994,7 @@ priv fn fixed_multi_encode_mixed(mut e:OpusFixedMultiEncoder,pcm:[i16],res:[i32]
         let _=fixed_multi_append_packet(mut out,packet[..size],capacity,cbr,remaining==0,mut packed)?
 
     }
-    .Some(out)
+    .Some(out.len())
 }
 
 
