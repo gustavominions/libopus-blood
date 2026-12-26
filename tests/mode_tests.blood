@@ -1632,3 +1632,90 @@ test "standard planar fft matches scalar complex butterflies" {
         }
     }
 }
+
+test "96k decoder conversion buffers preserve output and limits" {
+    if OpusQext96Encoder.new(2) is .Some(e) {
+        if OpusQext96Decoder.new(2) is .Some(a) {
+            if OpusQext96Decoder.new(2) is .Some(b) {
+                if OpusQext96Decoder.new(2) is .Some(c) {
+                    e.config.bitrate=256000
+                    let input=[0i16;3840]
+                    let pcm=[0.0f32;3840]
+                    let pcm16=[0i16;3840]
+                    let pcm24=[0i32;3840]
+                    let expected=[0i32;3840]
+                    let packet=[0u8;3826]
+                    let seed:u32=37
+                    for frame in [1920u64,240,960,480,1920] {
+                        for i in 0..2*frame {
+                            seed=celt_rand(seed)
+                            input[i]=((seed>>16).to_i32()-32768).to_i16()
+                        }
+                        if e.encode(input[..2*frame],mut packet) is .Some(n) {
+                            let p=packet[..n]
+                            assert b.decode16(p,mut pcm16[..1])==.None
+                            assert c.decode24(p,mut pcm24[..1])==.None
+                            assert a.decode_float(p,mut pcm)==.Some(frame)
+                            assert b.decode16(p,mut pcm16[..2*frame])==.Some(frame)
+                            assert c.decode24(p,mut pcm24[..2*frame])==.Some(frame)
+                            assert a.final_range()==b.final_range()&&a.final_range()==c.final_range()
+                            opus_convert24(pcm[..2*frame],mut expected[..2*frame])
+                            for i in 0..2*frame {
+                                assert pcm16[i]==opus_to_i16(pcm[i]).to_i16()
+                                assert pcm24[i]==expected[i]
+                            }
+                            assert a.conceal_float(240,mut pcm)==240
+                            assert b.conceal16(240,mut pcm16[..480])==240
+                            assert c.conceal24(240,mut pcm24[..480])==240
+                            opus_convert24(pcm[..480],mut expected[..480])
+                            for i in 0..480u64 {
+                                assert pcm16[i]==opus_to_i16(pcm[i]).to_i16()
+                                assert pcm24[i]==expected[i]
+                            }
+                        } else {assert false}
+                    }
+                } else {assert false}
+            } else {assert false}
+        } else {assert false}
+    } else {assert false}
+    for res24 in [false,true] {
+        if OpusFixedQext96Encoder.new(2,res24) is .Some(e) {
+            if OpusFixedQext96Decoder.new(2,res24) is .Some(a) {
+                if OpusFixedQext96Decoder.new(2,res24) is .Some(b) {
+                    if OpusFixedQext96Decoder.new(2,res24) is .Some(c) {
+                        e.config.bitrate=256000
+                        let input=[0i16;3840]
+                        let pcm=[0i32;3840]
+                        let pcm16=[0i16;3840]
+                        let pcmf=[0.0f32;3840]
+                        let packet=[0u8;3826]
+                        let seed:u32=42
+                        for frame in [1920u64,240,960,480,1920] {
+                            for i in 0..2*frame {
+                                seed=celt_rand(seed)
+                                input[i]=((seed>>16).to_i32()-32768).to_i16()
+                            }
+                            if e.encode(input[..2*frame],mut packet) is .Some(n) {
+                                let p=packet[..n]
+                                assert b.decode(p,mut pcm16[..1])==.None
+                                assert c.decode_float(p,mut pcmf[..1])==.None
+                                assert a.decode24(p,mut pcm)==.Some(frame)
+                                assert b.decode(p,mut pcm16[..2*frame])==.Some(frame)
+                                assert c.decode_float(p,mut pcmf[..2*frame])==.Some(frame)
+                                assert a.final_range()==b.final_range()&&a.final_range()==c.final_range()
+                                for i in 0..2*frame {
+                                    assert pcm16[i]==opus_fixed_res16(if res24 {pcm[i]} else {pcm[i]>>8},res24)
+                                    assert pcmf[i]==pcm[i].to_f32()/8388608.0
+                                }
+                                assert a.conceal24(240,mut pcm)==240
+                                assert b.conceal(240,mut pcm16[..480])==240
+                                assert c.conceal24(240,mut pcm[..480])==240
+                                for i in 0..480u64 {assert pcm16[i]==opus_fixed_res16(if res24 {pcm[i]} else {pcm[i]>>8},res24)}
+                            } else {assert false}
+                        }
+                    } else {assert false}
+                } else {assert false}
+            } else {assert false}
+        } else {assert false}
+    }
+}
