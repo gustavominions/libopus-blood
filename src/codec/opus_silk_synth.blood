@@ -15,9 +15,37 @@ priv fn silk_predict(h: [i32], lpc: [i32; 16], order: u64) -> i32 {
 @inline(always)
 @overflow(wrap)
 priv fn silk_lpc_run(mut sig: [i32], lpc: [i32; 16], order: u64) {
+    if sig.len() <= 16 { return }
+    let h0 = sig[15]
+    let h1 = sig[14]
+    let h2 = sig[13]
+    let h3 = sig[12]
     for i in 16..sig.len() {
-        let p = silk_predict(sig[i - 16..i], lpc, order)
-        sig[i] = fix_add_sat(sig[i], fix_shl_sat(p, 4))
+        let p = (order / 2).to_i32()
+        p += fix_mulwb(h0, lpc[0])
+        p += fix_mulwb(h1, lpc[1])
+        p += fix_mulwb(h2, lpc[2])
+        p += fix_mulwb(h3, lpc[3])
+        p += fix_mulwb(sig[i - 5], lpc[4])
+        p += fix_mulwb(sig[i - 6], lpc[5])
+        p += fix_mulwb(sig[i - 7], lpc[6])
+        p += fix_mulwb(sig[i - 8], lpc[7])
+        p += fix_mulwb(sig[i - 9], lpc[8])
+        p += fix_mulwb(sig[i - 10], lpc[9])
+        if order == 16 {
+            p += fix_mulwb(sig[i - 11], lpc[10])
+            p += fix_mulwb(sig[i - 12], lpc[11])
+            p += fix_mulwb(sig[i - 13], lpc[12])
+            p += fix_mulwb(sig[i - 14], lpc[13])
+            p += fix_mulwb(sig[i - 15], lpc[14])
+            p += fix_mulwb(sig[i - 16], lpc[15])
+        }
+        let x = fix_add_sat(sig[i], fix_shl_sat(p, 4))
+        sig[i] = x
+        h3 = h2
+        h2 = h1
+        h1 = h0
+        h0 = x
     }
 }
 

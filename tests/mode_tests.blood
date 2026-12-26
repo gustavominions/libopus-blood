@@ -3018,3 +3018,35 @@ test "fixed standard mdct plans do not allocate" {
         }
     }
 }
+
+test "silk cached lpc history matches scalar synthesis" {
+    let a = [0i32; 336]
+    let b = [0i32; 336]
+    let lpc = [0i16; 16]
+    let wide = [0i32; 16]
+    let seed = 0xc392f154u32
+    for order in [10u64,16] {
+        for n in [0u64,1,2,3,4,5,10,16,24,40,60,80,320] {
+            for trial in 0..24u64 {
+                for i in 0..16u64 {
+                    seed = celt_rand(seed)
+                    lpc[i] = if trial==0 {0} else {seed.to_i16()}
+                    wide[i] = lpc[i].to_i32()
+                }
+                for i in 0..16+n {
+                    seed = celt_rand(seed)
+                    a[i] = if trial==1 {2147483647} else if trial==2 {-2147483647-1} else {seed.to_i32()}
+                    b[i] = a[i]
+                }
+                if n>0 {
+                    for i in 16..16+n {
+                        let p = silk_predict(a[i-16..i], wide, order)
+                        a[i] = fix_add_sat(a[i], fix_shl_sat(p,4))
+                    }
+                }
+                silk_lpc_synth(mut b[..16+n], lpc, order)
+                for i in 0..16+n { assert a[i]==b[i] }
+            }
+        }
+    }
+}
