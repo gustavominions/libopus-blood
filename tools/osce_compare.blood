@@ -1,0 +1,344 @@
+// Copyright (c) 2026 Xiph.Org Foundation
+// See LICENSE.
+namespace opus.tools.osce_compare
+
+priv const PI:f64=3.141592653589793
+
+priv struct RadixPlan {
+    n:u64
+    reverse:Vec<u64>
+    wr:Vec<f64>
+    wi:Vec<f64>
+}
+
+@overflow(wrap)
+priv fn radix_plan(n:u64)->RadixPlan {
+    let p=RadixPlan {n,reverse:Vec.filled(n,0u64),wr:Vec.filled(n-1,0.0f64),wi:Vec.filled(n-1,0.0f64)}
+    let j=0u64
+    for i in 1..n {
+        let bit=n>>1
+        while j&bit!=0 {j^=bit;bit>>=1}
+        j^=bit
+        p.reverse[i]=j
+    }
+    let len=2u64
+    while len<=n {
+        let a= -2.0*PI/len.to_f64()
+        let wr=std.f64.cos(a)
+        let wi=std.f64.sin(a)
+        let r=1.0f64
+        let im=0.0f64
+        for k in 0..len/2 {
+            let at=len/2-1+k
+            p.wr[at]=r
+            p.wi[at]=im
+            let nr=r*wr-im*wi
+            im=r*wi+im*wr
+            r=nr
+        }
+        len*=2
+    }
+    p
+}
+
+@overflow(wrap)
+priv fn fft_pow2(p:RadixPlan,mut re:[f64],mut im:[f64],inv:bool) {
+    for i in 1..p.n {
+        let j=p.reverse[i]
+        if i<j {
+            let v=re[i];re[i]=re[j];re[j]=v
+            let v=im[i];im[i]=im[j];im[j]=v
+        }
+    }
+    let len=2u64
+    while len<=p.n {
+        let half=len/2
+        for j in 0..p.n/len {
+            let i=j*len
+            let k=0u64
+            while k+4<=half {
+                let a=i+k
+                let b=a+half
+                let wr=std.simd.f64x4.load_slice(p.wr,half-1+k)
+                let wi=std.simd.f64x4.load_slice(p.wi,half-1+k)
+                if inv {wi=std.simd.f64x4.splat(0.0)-wi}
+                let br=std.simd.f64x4.load_slice(re,b)
+                let bi=std.simd.f64x4.load_slice(im,b)
+                let vr=br*wr-bi*wi
+                let vi=br*wi+bi*wr
+                let ur=std.simd.f64x4.load_slice(re,a)
+                let ui=std.simd.f64x4.load_slice(im,a)
+                std.simd.f64x4.store_slice(ur+vr,mut re,a)
+                std.simd.f64x4.store_slice(ui+vi,mut im,a)
+                std.simd.f64x4.store_slice(ur-vr,mut re,b)
+                std.simd.f64x4.store_slice(ui-vi,mut im,b)
+                k+=4
+            }
+            for k in k..half {
+                let a=i+k
+                let b=a+half
+                let wr=p.wr[half-1+k]
+                let wi=if inv {-p.wi[half-1+k]} else {p.wi[half-1+k]}
+                let vr=re[b]*wr-im[b]*wi
+                let vi=re[b]*wi+im[b]*wr
+                let ur=re[a]
+                let ui=im[a]
+                re[a]=ur+vr
+                im[a]=ui+vi
+                re[b]=ur-vr
+                im[b]=ui-vi
+            }
+        }
+        len*=2
+    }
+    if inv {for i in 0..p.n {re[i]/=p.n.to_f64();im[i]/=p.n.to_f64()}}
+}
+
+priv struct FftPlan {
+    n:u64
+    m:u64
+    radix:RadixPlan
+    wr:Vec<f64>
+    wi:Vec<f64>
+    br:Vec<f64>
+    bi:Vec<f64>
+    ar:Vec<f64>
+    ai:Vec<f64>
+}
+
+priv fn fft_plan(n:u64)->FftPlan {
+    let m=1u64
+    while m<2*n-1 {m*=2}
+    let p=FftPlan {n,m,radix:radix_plan(m),wr:Vec.filled(n,0.0f64),wi:Vec.filled(n,0.0f64),br:Vec.filled(m,0.0f64),bi:Vec.filled(m,0.0f64),ar:Vec.filled(m,0.0f64),ai:Vec.filled(m,0.0f64)}
+    for k in 0..n {
+        let a=PI*((k*k)%(2*n)).to_f64()/n.to_f64()
+        p.wr[k]=std.f64.cos(a)
+        p.wi[k]= -std.f64.sin(a)
+        p.br[k]=p.wr[k]
+        p.bi[k]= -p.wi[k]
+        if k>0 {
+            p.br[m-k]=p.wr[k]
+            p.bi[m-k]= -p.wi[k]
+        }
+    }
+    fft_pow2(p.radix,mut p.br,mut p.bi,false)
+    p
+}
+
+priv fn plan_power(mut p:FftPlan,frame:[f64],mut power:[f64]) {
+    for i in 0..p.n {p.ar[i]=frame[i]*p.wr[i];p.ai[i]=frame[i]*p.wi[i]}
+    for i in p.n..p.m {p.ar[i]=0.0;p.ai[i]=0.0}
+    fft_pow2(p.radix,mut p.ar,mut p.ai,false)
+    for i in 0..p.m {
+        let r=p.ar[i]*p.br[i]-p.ai[i]*p.bi[i]
+        let im=p.ar[i]*p.bi[i]+p.ai[i]*p.br[i]
+        p.ar[i]=r
+        p.ai[i]=im
+    }
+    fft_pow2(p.radix,mut p.ar,mut p.ai,true)
+    for k in 0..power.len() {
+        let r=p.wr[k]*p.ar[k]-p.wi[k]*p.ai[k]
+        let im=p.wr[k]*p.ai[k]+p.wi[k]*p.ar[k]
+        power[k]=r*r+im*im
+    }
+}
+
+
+priv const LB:[u64;18]=[0,2,4,6,7,9,11,13,15,18,22,26,31,36,43,51,60,75]
+priv const HB:[u64;5]=[80,96,120,156,200]
+
+priv fn pcm(raw:[u8])->Vec<f64> {
+    let x=Vec.filled(raw.len()/2,0.0f64)
+    for i in 0..x.len() {
+        let v=raw[2*i].to_u16()|(raw[2*i+1].to_u16()<<8)
+        x[i]=v.to_i16().to_f64()/32768.0
+    }
+    x
+}
+
+priv fn lowband_psd(x:[f64],rate:u64)->Vec<f64> {
+    let factor=rate/16000
+    let ws=160*factor
+    let hop=40*factor
+    if x.len()<ws+hop {return Vec.new()}
+    let nf=(x.len()-ws-hop)/hop
+    let win=Vec.filled(ws,0.0f64)
+    for i in 0..ws {win[i]=0.54-0.46*std.f64.cos(2.0*PI*i.to_f64()/ws.to_f64())}
+    let frame=Vec.filled(ws,0.0f64)
+    let power=[0.0f64;81]
+    let plan=fft_plan(ws)
+    let psd=Vec.filled(nf*81,0.0f64)
+    let inv=1.0/(factor.to_f64()*factor.to_f64())
+    for f in 0..nf {
+        for i in 0..ws {frame[i]=x[f*hop+i]*32768.0*win[i]}
+        plan_power(mut plan,frame,mut power)
+        for b in 0..81 {psd[f*81+b]=power[b]*inv+100000.0}
+    }
+    psd
+}
+
+priv fn lowband_score(x:[f64],rx:u64,y:[f64],ry:u64)->f64 {
+    let duration=std.f64.min(x.len().to_f64()/rx.to_f64(),y.len().to_f64()/ry.to_f64())
+    let nx=(duration*rx.to_f64()).to_u64()
+    let ny=(duration*ry.to_f64()).to_u64()
+    let px=lowband_psd(x[..nx],rx)
+    let py=lowband_psd(y[..ny],ry)
+    let nf=std.num.min(px.len(),py.len())/81
+    if nf<=1 {return 0.0}
+    let up=[0.0f64;289]
+    let dn=[0.0f64;289]
+    let fm=[0.0f64;289]
+    for i in 0..17 {for j in 0..17 {
+        if j<=i {up[17*i+j]=std.f64.pow(0.1,(i-j).to_f64())}
+        if j>=i {dn[17*i+j]=std.f64.pow(0.03,(j-i).to_f64())}
+    }}
+    for i in 0..17 {for j in 0..17 {
+        let s=0.0f64
+        for k in 0..17 {s+=dn[17*i+k]*up[17*k+j]}
+        fm[17*i+j]=s
+    }}
+    let mask=Vec.filled(nf*17,0.0f64)
+    for f in 0..nf {
+        let be=[0.0f64;17]
+        for b in 0..17 {
+            for k in LB[b]..LB[b+1] {be[b]+=px[f*81+k]}
+            be[b]/=(LB[b+1]-LB[b]).to_f64()
+        }
+        for b in 0..17 {
+            let s=0.0f64
+            for j in 0..17 {s+=be[j]*fm[17*b+j]}
+            mask[17*f+b]=s
+        }
+    }
+    for f in 1..nf {for b in 0..17 {mask[17*f+b]+=0.5*mask[17*(f-1)+b]}}
+    let m=nf-1
+    let cube=Vec.filled(m,0.0f64)
+    for f in 0..m {
+        let ef=0.0f64
+        for b in 0..17 {
+            let a0=0.1*mask[17*f+b]
+            let a1=0.1*mask[17*(f+1)+b]
+            let eb=0.0f64
+            for k in LB[b]..LB[b+1] {
+                let xx=(px[81*(f+1)+k]+a1)+(px[81*f+k]+a0)
+                let yy=(py[81*(f+1)+k]+a1)+(py[81*f+k]+a0)
+                let lr=(yy/xx).ln()
+                eb+=lr*lr
+            }
+            ef+=eb/(LB[b+1]-LB[b]).to_f64()
+        }
+        ef/=17.0
+        cube[f]=ef*ef*ef
+    }
+    let best=0.0f64
+    let acc=0.0f64
+    for j in 0..std.num.min(200u64,m) {acc+=cube[j]}
+    for i in 0..m {
+        best=std.f64.max(best,acc/400.0)
+        if i>=200 {acc-=cube[i-200]}
+        if i+200<m {acc+=cube[i+200]}
+    }
+    std.f64.pow(best,1.0/6.0)
+}
+
+priv fn highband_psd(x:[f64],peak:f64)->Vec<f64> {
+    let nf=x.len()/240+1
+    let win=[0.0f64;480]
+    let winsum=0.0f64
+    for i in 0..480 {win[i]=0.5-0.5*std.f64.cos(2.0*PI*i.to_f64()/480.0);winsum+=win[i]}
+    let inv=1.0/winsum
+    let frame=[0.0f64;480]
+    let power=[0.0f64;241]
+    let plan=fft_plan(480)
+    let psd=Vec.filled(nf*4,0.0f64)
+    for f in 0..nf {
+        for i in 0..480 {
+            let k=f*240+i
+            let v=if k>=240&&k-240<x.len() {x[k-240]/peak} else {0.0}
+            frame[i]=v*win[i]*inv
+        }
+        plan_power(mut plan,frame,mut power)
+        for b in 0..4 {
+            let s=0.0f64
+            for i in HB[b]..HB[b+1] {s+=power[i]}
+            psd[4*f+b]=s
+        }
+    }
+    psd
+}
+
+priv fn highband_compare(x:[f64],y:[f64],tau:f64)->([f64;4],bool) {
+    let n=std.num.min(x.len(),y.len())
+    let peak=0.0f64
+    for i in 0..n {peak=std.f64.max(peak,x[i].abs())}
+    let margins=[0.0f64;4]
+    if peak==0.0 {return (margins,false)}
+    let px=highband_psd(x[..n],peak)
+    let py=highband_psd(y[..n],peak)
+    let nf=n/240+1
+    let passed=true
+    for b in 0..4 {
+        let top=0.0f64
+        for f in 0..nf {top=std.f64.max(top,px[4*f+b])}
+        let floor=top*std.f64.pow(10.0,-3.0)
+        let low=std.f64.pow(floor,0.25)
+        let a=0.0f64
+        let c=0.0f64
+        for f in 0..nf {
+            let ref=std.f64.pow(std.f64.max(px[4*f+b],floor),0.25)
+            let cmp=std.f64.pow(std.f64.max(py[4*f+b],floor),0.25)
+            let d=(ref-cmp).abs()
+            let e=(ref-low).abs()
+            a+=d*d
+            c+=e*e
+        }
+        margins[b]=1000.0*(c.sqrt()/nf.to_f64())-1000.0*(a.sqrt()/nf.to_f64())
+        if margins[b]<tau {passed=false}
+    }
+    (margins,passed)
+}
+
+priv struct Options {high:bool=false,rx:u64=16000,ry:u64=16000,delay:u64=0,tau:f64=0.0}
+
+priv fn options(args:[str])->Option<Options> {
+    if args.len()<2 {return .None}
+    let o=Options {}
+    let i=0u64
+    let end=args.len()-2
+    while i<end {
+        let flag=args[i]
+        i+=1
+        if flag=="-highband" {o.high=true}
+        else if flag=="-fs_ref"&&i<end {o.rx=try {std.num.parse_u64(args[i])?} catch {_=>return .None};i+=1}
+        else if flag=="-fs_test"&&i<end {o.ry=try {std.num.parse_u64(args[i])?} catch {_=>return .None};i+=1}
+        else if flag=="-delay"&&i<end {let n=try {std.num.parse_i64(args[i])?} catch {_=>return .None};o.delay=if n>0 {n.to_u64()} else {0};i+=1}
+        else if flag=="-tau"&&i<end {o.tau=try {std.num.parse_f64(args[i])?} catch {_=>return .None};i+=1}
+        else {return .None}
+    }
+    if o.high {o.rx=48000;o.ry=48000}
+    if o.rx==0||o.ry==0||o.rx%16000!=0||o.ry%16000!=0 {return .None}
+    .Some(o)
+}
+
+priv fn fmt(x:f64)->str {std.text.fmt_f64_fixed_ties_even(x,8)}
+
+pub fn main()->u8 needs {std.sys.Stdio,std.sys.Env,std.sys.Fs} fails {std.sys.IoError} {
+    let args=std.os.args()
+    let o=match options(args) {
+        .Some(v)=>v,
+        _=>{std.sys.Stdio.write_err_bytes(std.bytes.of_str("usage: osce_compare [-highband] [-fs_ref RATE] [-fs_test RATE] [-tau X] [-delay D] ref.s16 test.s16\n"))?;return 2}
+    }
+    let x=pcm(std.sys.Fs.read(args[args.len()-2])?)
+    let y=pcm(std.sys.Fs.read(args[args.len()-1])?)
+    let skip=if o.delay<y.len() {o.delay} else {0}
+    if o.high {
+        let (m,ok)=highband_compare(x,y[skip..],o.tau)
+        let a=fmt(m[0]);let b=fmt(m[1]);let c=fmt(m[2]);let d=fmt(m[3])
+        let status=if ok {"PASS"} else {"FAIL"}
+        std.sys.Stdio.write_out(std.bytes.of_str("$a $b $c $d $status\n"))?
+    } else {
+        let s=fmt(lowband_score(x,o.rx,y[skip..],o.ry))
+        std.sys.Stdio.write_out(std.bytes.of_str("$s\n"))?
+    }
+    0
+}
