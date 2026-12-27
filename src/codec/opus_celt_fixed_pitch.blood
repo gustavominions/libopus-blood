@@ -114,6 +114,7 @@ priv fn celt_fixed_pitch_peak(x:[i32])->i32 {
     p
 }
 
+@inline(always)
 @overflow(wrap)
 priv fn celt_fixed_pitch_downsample_mode(left:[i32],right:[i32],mut lp:[i16],factor:u64) {
     let offset=factor/2
@@ -188,6 +189,7 @@ priv fn celt_fixed_pitch_downsample_mode(left:[i32],right:[i32],mut lp:[i16],fac
     }
 }
 
+@inline(always)
 @overflow(wrap)
 priv fn celt_fixed_pitch_best(xcorr:[i32],y:[i16],n:u64,sh:i32,maxcorr:i32) -> (u64,u64) {
     let xshift=celt_fix_logi(maxcorr)-14

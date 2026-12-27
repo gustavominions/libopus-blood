@@ -27,6 +27,7 @@ priv struct CeltFixedCoarse {
     lfe: bool = false
 }
 
+@inline(always)
 @overflow(wrap)
 priv fn celt_fixed_energy_pass(mut r: OpusRangeEnc,log: [i32],mut s: CeltFixedEnergy,p: CeltFixedCoarse,intra: bool) -> i32 {
     let coef=if intra { 0 } else { CELT_FIX_PRED[p.lm] }
