@@ -264,11 +264,11 @@ priv fn neural_quant8(p:simd<f32,8>)->simd<i32,8> {
     std.simd.i32x8.from_array(q)
 }
 
-@inline(never)
+@inline(always)
 @overflow(wrap)
-priv fn neural_unsigned(l:NeuralLinear,mut y:[f32],x:[f32],mut uv:[simd<u8,32>]) {
+priv fn neural_pack_unsigned(x:[f32],mut uv:[simd<u8,32>]) {
     let j=0u64
-    while j+2<=l.inputs/4 {
+    while j+2<=x.len()/4 {
         let p=std.simd.f32x8.load_slice(x,4*j)*std.simd.f32x8.splat(127.0)
         let q=std.simd.i32x8.to_array(neural_quant8(p))
         for k in 0..2u64 {
@@ -280,7 +280,7 @@ priv fn neural_unsigned(l:NeuralLinear,mut y:[f32],x:[f32],mut uv:[simd<u8,32>])
         }
         j+=2
     }
-    while j<l.inputs/4 {
+    while j<x.len()/4 {
         let a=((0.5f64+(127.0f32*x[4*j]).to_f64()).floor().to_i32()+128).to_u8()
         let b=((0.5f64+(127.0f32*x[4*j+1]).to_f64()).floor().to_i32()+128).to_u8()
         let c=((0.5f64+(127.0f32*x[4*j+2]).to_f64()).floor().to_i32()+128).to_u8()
@@ -288,6 +288,11 @@ priv fn neural_unsigned(l:NeuralLinear,mut y:[f32],x:[f32],mut uv:[simd<u8,32>])
         uv[j]=std.simd.u8x32.from_array([a,b,c,d,a,b,c,d,a,b,c,d,a,b,c,d,a,b,c,d,a,b,c,d,a,b,c,d,a,b,c,d])
         j+=1
     }
+}
+
+@inline(never)
+@overflow(wrap)
+priv fn neural_unsigned_dot(l:NeuralLinear,mut y:[f32],uv:[simd<u8,32>]) {
     let zero=std.simd.i32x8.splat(0)
     let w=0u64
     if l.indices.is_empty() {
@@ -338,6 +343,12 @@ priv fn neural_unsigned(l:NeuralLinear,mut y:[f32],x:[f32],mut uv:[simd<u8,32>])
             neural_unsigned_store(l,mut y,group,sum)
         }
     }
+}
+
+@inline(never)
+priv fn neural_unsigned(l:NeuralLinear,mut y:[f32],x:[f32],mut uv:[simd<u8,32>]) {
+    neural_pack_unsigned(x[..l.inputs],mut uv)
+    neural_unsigned_dot(l,mut y,uv)
 }
 
 @inline(always)
@@ -496,9 +507,31 @@ priv fn neural_linear(l:NeuralLinear,mut y:[f32],x:[f32]) {
     } else {
         for i in 0..l.outputs {y[i]=if l.bias.is_empty() {0.0} else {0.0+l.bias[i]}}
     }
+    neural_diag(l,mut y,x)
+}
+
+@inline(always)
+priv fn neural_diag(l:NeuralLinear,mut y:[f32],x:[f32]) {
     if l.diag.len()!=0 {
         for j in 0..3u64 {for i in 0..l.inputs {y[j*l.inputs+i]+=l.diag[j*l.inputs+i]*x[i]}}
     }
+}
+
+priv struct NeuralPrefix {
+    values:[simd<u8,32>;144]=[std.simd.u8x32.splat(0);144]
+    used:u64=0
+}
+
+priv fn neural_prefix_linear(l:NeuralLinear,mut y:[f32],x:[f32],mut p:NeuralPrefix) {
+    if l.floats.is_empty()&&l.pairs.is_empty()&&!l.weights.is_empty()&&!l.offsets.is_empty()&&l.inputs<=p.values.len()*4 {
+        let n=l.inputs/4
+        if p.used<n {
+            neural_pack_unsigned(x[4*p.used..l.inputs],mut p.values[p.used..n])
+            p.used=n
+        }
+        neural_unsigned_dot(l,mut y,p.values[..n])
+        neural_diag(l,mut y,x)
+    } else {neural_linear(l,mut y,x)}
 }
 
 @derive(Copy,Eq)
@@ -571,11 +604,29 @@ priv fn neural_dense(l:NeuralLinear,mut y:[f32],x:[f32],a:NeuralActivation) {
     neural_activate(mut y[..l.outputs],a)
 }
 
+priv fn neural_prefix_dense(l:NeuralLinear,mut y:[f32],x:[f32],a:NeuralActivation,mut p:NeuralPrefix) {
+    neural_prefix_linear(l,mut y,x,mut p)
+    neural_activate(mut y[..l.outputs],a)
+}
+
 priv fn neural_gru(input:NeuralLinear,recurrent:NeuralLinear,mut state:[f32],x:[f32]) {
     let n=recurrent.inputs
     let zrh=[0.0f32;4096]
-    let recurrent_out=[0.0f32;4096]
     neural_linear(input,mut zrh[..3*n],x)
+    neural_gru_update(recurrent,mut state,mut zrh[..3*n])
+}
+
+priv fn neural_prefix_gru(input:NeuralLinear,recurrent:NeuralLinear,mut state:[f32],x:[f32],mut p:NeuralPrefix) {
+    let n=recurrent.inputs
+    let zrh=[0.0f32;4096]
+    neural_prefix_linear(input,mut zrh[..3*n],x,mut p)
+    neural_gru_update(recurrent,mut state,mut zrh[..3*n])
+}
+
+@inline(always)
+priv fn neural_gru_update(recurrent:NeuralLinear,mut state:[f32],mut zrh:[f32]) {
+    let n=recurrent.inputs
+    let recurrent_out=[0.0f32;4096]
     neural_linear(recurrent,mut recurrent_out[..3*n],state)
     for i in 0..2*n {zrh[i]+=recurrent_out[i]}
     neural_activate(mut zrh[..2*n],.Sigmoid)

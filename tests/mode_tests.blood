@@ -4350,3 +4350,39 @@ test "fixed deferred pitch preserves prefilter decisions" {
         }
     }
 }
+
+test "neural prefixes preserve independent input quantization" {
+    let seed=0x7319a65du32
+    let layers=Vec.new<NeuralLinear>()
+    for inputs in [12u64,36,64,68,96,160,544,576] {
+        let l=NeuralLinear {inputs,outputs:16,scale:Vec.filled(16,0.0003f32),bias:Vec.filled(16,0.03125f32)}
+        let sparse=inputs%8==4&&inputs>32
+        for g in 0..2u64 {
+            let blocks=if sparse {inputs/8} else {inputs/4}
+            if sparse {l.indices.push(blocks)}
+            for j in 0..blocks {
+                if sparse {l.indices.push(8*j+4*g)}
+                for _ in 0..32u64 {seed=celt_rand(seed);l.weights.push((seed>>24).to_i8())}
+            }
+        }
+        neural_weight_offsets(mut l)
+        layers.push(l)
+    }
+    let x=[0f32;576]
+    let a=[0f32;16]
+    let b=[0f32;16]
+    let prefix=NeuralPrefix {}
+    for trial in 0..64u64 {
+        prefix.used=0
+        for i in 0..x.len() {
+            seed=celt_rand(seed)
+            x[i]=if trial%4==0 {(i.to_i32()%255-127).to_f32()/127.0+0.5/127.0} else {seed.to_i16().to_f32()/32768.0}
+        }
+        for l in layers {
+            neural_linear(l,mut a,x[..l.inputs])
+            neural_prefix_linear(l,mut b,x[..l.inputs],mut prefix)
+            for i in 0..16u64 {assert a[i].to_bits()==b[i].to_bits()}
+            assert prefix.used==if l.pairs.is_empty() {l.inputs/4} else {0}
+        }
+    }
+}

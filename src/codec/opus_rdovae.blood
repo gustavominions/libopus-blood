@@ -131,20 +131,22 @@ pub fn DredNeuralDecoder.features(m:DredNeuralDecoder,p:DredLatentPacket,mut out
     for j in 0..5u64 {for i in 0..64u64 {gru[j][i]=initial[j*64+i]}}
     let buf=[0.0f32;576]
     let tmp=[0.0f32;32]
+    let prefix=NeuralPrefix {}
     for f in 0..p.count {
+        prefix.used=0
         neural_dense(m.dense,mut buf[..96],p.latents[f],.Tanh)
         let at:u64=96
         for j in 0..5u64 {
             let b=m.blocks[j]
-            neural_gru(b.input,b.recurrent,mut gru[j],buf[..at])
+            neural_prefix_gru(b.input,b.recurrent,mut gru[j],buf[..at],mut prefix)
             if b.glu is .Some(g) {neural_glu(g,mut buf[at..at+64],gru[j])}
             else {return .None}
             at+=64
-            neural_dense(b.dense,mut tmp,buf[..at],.Tanh)
+            neural_prefix_dense(b.dense,mut tmp,buf[..at],.Tanh,mut prefix)
             neural_conv1d(b.conv,mut buf[at..at+32],mut conv[j],tmp,1,.Tanh)
             at+=32
         }
-        neural_dense(m.output,mut output[f*80..(f+1)*80],buf,.Linear)
+        neural_prefix_dense(m.output,mut output[f*80..(f+1)*80],buf,.Linear,mut prefix)
     }
     .Some(4*p.count)
 }
@@ -155,21 +157,22 @@ pub fn DredNeuralEncoder.frame(m:DredNeuralEncoder,mut s:DredNeuralEncState,feat
     let tmp=[0.0f32;64]
     neural_dense(m.dense,mut buf[..64],features,.Tanh)
     let at:u64=64
+    let prefix=NeuralPrefix {}
     for j in 0..5u64 {
         let b=m.blocks[j]
-        neural_gru(b.input,b.recurrent,mut s.gru[j],buf[..at])
+        neural_prefix_gru(b.input,b.recurrent,mut s.gru[j],buf[..at],mut prefix)
         for i in 0..32u64 {buf[at+i]=s.gru[j][i]}
         at+=32
-        neural_dense(b.dense,mut tmp,buf[..at],.Tanh)
+        neural_prefix_dense(b.dense,mut tmp,buf[..at],.Tanh,mut prefix)
         neural_conv1d(b.conv,mut buf[at..at+64],mut s.conv[j],tmp,if j==0 {1} else {2},.Tanh)
         at+=64
     }
     let z=[0.0f32;32]
-    neural_dense(m.output,mut z,buf,.Linear)
+    neural_prefix_dense(m.output,mut z,buf,.Linear,mut prefix)
     for i in 0..25u64 {latent[i]=z[i]}
     let hidden=[0.0f32;128]
     let padded=[0.0f32;56]
-    neural_dense(m.state_hidden,mut hidden,buf,.Tanh)
+    neural_prefix_dense(m.state_hidden,mut hidden,buf,.Tanh,mut prefix)
     neural_dense(m.state_output,mut padded,hidden,.Linear)
     for i in 0..50u64 {initial[i]=padded[i]}
     true
