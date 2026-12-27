@@ -27,10 +27,10 @@ jobs:
         include:
           - runner: ubuntu-24.04
             arch: x86_64
-            sha256: e17a873659d8efbc8b772a50fdfda5d4caa34918f03d69b7bbc519028aceda94
+            sha256: 0c5e90877eda2a174500dbe02f37b35b0c5e771a7e60919b3eb42cb517fd7e84
           - runner: ubuntu-24.04-arm
             arch: arm64
-            sha256: 668b100fa33ad18a6ecd06977bf758c0c24eccdcdf2ea8f813d37d83c7f483d9
+            sha256: 68a0dd09f4386ee8a39c4120857e015fc94afa1830ca98341bb7a0fb294b2249
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 30
     steps:
@@ -49,7 +49,7 @@ jobs:
         run: |
           sudo apt-get update -qq
           sudo apt-get install -y clang-19 lld-19 libclang-rt-19-dev
-          curl -fLsS https://github.com/anomalyco/blood/releases/download/v0.0.24/blood-0.0.24-linux-$ARCH.tar.gz -o "$RUNNER_TEMP/blood.tar.gz"
+          curl -fLsS https://github.com/anomalyco/blood/releases/download/v0.0.25/blood-0.0.25-linux-$ARCH.tar.gz -o "$RUNNER_TEMP/blood.tar.gz"
           echo "$SHA256  $RUNNER_TEMP/blood.tar.gz" | sha256sum -c
           mkdir -p "$RUNNER_TEMP/blood"
           tar -xzf "$RUNNER_TEMP/blood.tar.gz" -C "$RUNNER_TEMP/blood"
@@ -94,9 +94,9 @@ jobs:
         run: |
           $archive = Join-Path $env:RUNNER_TEMP blood.zip
           $root = Join-Path $env:RUNNER_TEMP blood
-          curl.exe -fLsS --retry 3 https://github.com/anomalyco/blood/releases/download/v0.0.24/blood-0.0.24-windows-x86_64.zip -o $archive
+          curl.exe -fLsS --retry 3 https://github.com/anomalyco/blood/releases/download/v0.0.25/blood-0.0.25-windows-x86_64.zip -o $archive
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          if ((Get-FileHash $archive -Algorithm SHA256).Hash -ne "4ccd1918b849cb54553112a2b00e8241a4e9b2b5f195dd6adef20937a86e1ab2") { throw "blood checksum mismatch" }
+          if ((Get-FileHash $archive -Algorithm SHA256).Hash -ne "5a1b0c39c73243f5371d05e60f9f9880255f1d8e3b5069a86c4c77f4bf81b914") { throw "blood checksum mismatch" }
           Expand-Archive -Path $archive -DestinationPath $root
           Join-Path $root bin | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
           "C:\Program Files\LLVM\bin" | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
