@@ -340,11 +340,5 @@ priv fn silk_fixed_bwexpand(mut a:[i16],chirp0:i32) {
 
 @overflow(wrap)
 priv fn silk_fixed_lpc_filter(x:[i16],a:[i16],mut out:[i16]) {
-    let d=a.len()
-    for i in 0..d {out[i]=0}
-    for i in d..x.len() {
-        let sum:i32=0
-        for j in 0..d {sum+=a[j].to_i32()*x[i-j-1].to_i32()}
-        out[i]=fix_sat16(fix_round((x[i].to_i32()<<12)-sum,12))
-    }
+    silk_whiten(mut out,x,a,a.len())
 }

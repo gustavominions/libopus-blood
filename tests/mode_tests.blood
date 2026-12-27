@@ -3531,12 +3531,14 @@ priv fn silk_whiten_ref(mut out:[i16],x:[i16],lpc:[i16;16],order:u64) {
 test "silk whitening vector samples preserve scalar sums" {
     let rng=0xba9f3721u32
     let x=[0i16;320];let lpc=[0i16;16];let a=[0i16;320];let b=[0i16;320]
-    for order in [10u64,16] {for n in [16u64,17,24,40,60,80,160,320] {
+    for order in [6u64,8,10,12,14,16] {for n in [16u64,17,24,40,60,80,160,320] {
         for t in 0..32u64 {
             for i in 0..n {rng=celt_rand(rng);x[i]=rng.to_i16()}
             for i in 0..order {rng=celt_rand(rng);lpc[i]=rng.to_i16()}
             silk_whiten(mut a[..n],x[..n],lpc,order)
             silk_whiten_ref(mut b[..n],x[..n],lpc,order)
+            assert a[..n]==b[..n]
+            silk_fixed_lpc_filter(x[..n],lpc[..order],mut a[..n])
             assert a[..n]==b[..n]
         }
     }}

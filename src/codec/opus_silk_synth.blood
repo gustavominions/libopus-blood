@@ -143,7 +143,7 @@ priv fn silk_ltp8(h:[i32],at:u64,b:[i32;5])->simd<i32,8> {
 
 /// LPC residual: `out[i]` for `i >= order`, the first `order` are zeros.
 @overflow(wrap)
-priv fn silk_whiten(mut out: [i16], x: [i16], lpc: [i16; 16], order: u64) {
+priv fn silk_whiten(mut out: [i16], x: [i16], lpc: [i16], order: u64) {
     let n=out.len()
     for i in 0..order {out[i]=0}
     let i=order

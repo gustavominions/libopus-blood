@@ -44,6 +44,7 @@ priv fn silk_fixed_nsq_single(mut s:NsqState,c:SilkEncChannel,f:SilkFixedNsq,ix:
     let lag=s.lag
     let base:u64=0
     let hist=[0i32;96]
+    let shaping=[0i32;104]
     for n in 0..c.subframes {
         let at=n*len
         let a=if split&&n<2 {f.a0} else {f.a1}
@@ -78,6 +79,7 @@ priv fn silk_fixed_nsq_single(mut s:NsqState,c:SilkEncChannel,f:SilkFixedNsq,ix:
             for i in 0..24u64 {s.ar[i]=fix_mulww(adj,s.ar[i])}
             s.gain=gain
         }
+        for i in 0..shape {shaping[23-i]=s.ar[i]}
         for i in 0..16u64 {hist[i]=s.lpc[i]}
         for i in 0..len {
             let here=mem+at+i
@@ -91,14 +93,9 @@ priv fn silk_fixed_nsq_single(mut s:NsqState,c:SilkEncChannel,f:SilkFixedNsq,ix:
                 let ptr=cur-lag.to_u64()+2
                 for j in 0..5u64 {ltp=fix_mlawb(ltp,k.ltp15[ptr-j],f.ltp[n*5+j].to_i32())}
             }
+            shaping[24+i]=s.diff
             let ar=(shape>>1).to_i32()
-            let v=s.diff
-            for j in 0..shape {
-                let old=s.ar[j]
-                s.ar[j]=v
-                ar=fix_mlawb(ar,v,f.ar[n][j].to_i32())
-                v=old
-            }
+            for j in 0..shape {ar=fix_mlawb(ar,shaping[24+i-j],f.ar[n][j].to_i32())}
             ar=fix_mlawb(ar<<1,s.lf,f.tilt[n])
             let lf=fix_mlawb(fix_mulwb(s.shape[here-1],f.lf[n]),s.lf,f.lf[n]>>16)
             let pred=(lpc<<2)-ar-lf
@@ -123,6 +120,7 @@ priv fn silk_fixed_nsq_single(mut s:NsqState,c:SilkEncChannel,f:SilkFixedNsq,ix:
             seed+=pulse
         }
         for i in 0..16u64 {s.lpc[i]=hist[len+i]}
+        for i in 0..shape {s.ar[i]=shaping[23+len-i]}
     }
     s.lag=f.pitch[c.subframes-1]
     for i in 0..mem {
