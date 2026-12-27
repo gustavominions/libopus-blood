@@ -474,7 +474,7 @@ priv fn celt_fixed_decoder_synthesis_ext(mut s:CeltFixedDecoder,mode:CeltModeVie
         }
         for c in 0..s.chans {
             let off=c*size+at
-            for i in 0..n {s.mem[off+i]=celt_fixed_sig_sat(s.mem[off+i])}
+            celt_fixed_sig_sat_slice(mut s.mem[off..off+n])
         }
         return true
     }

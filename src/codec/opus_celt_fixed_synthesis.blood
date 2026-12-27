@@ -14,6 +14,17 @@ priv struct CeltFixedSynthesisScratch {
 @inline(always)
 priv fn celt_fixed_sig_sat(x:i32) -> i32 { fix_max(-CELT_FIX_SIG_SAT,fix_min(CELT_FIX_SIG_SAT,x)) }
 
+@inline(always)
+priv fn celt_fixed_sig_sat_slice(mut x:[i32]) {
+    let i=0u64
+    while i+8<=x.len() {
+        let v=std.simd.i32x8.clamp(std.simd.i32x8.load_slice(x,i),-CELT_FIX_SIG_SAT,CELT_FIX_SIG_SAT)
+        std.simd.i32x8.store_slice(v,mut x,i)
+        i+=8
+    }
+    while i<x.len() {x[i]=celt_fixed_sig_sat(x[i]);i+=1}
+}
+
 @overflow(wrap)
 priv fn celt_fixed_synthesis(mode:CeltModeView,m:CeltFixedMdct,mut k:CeltFixedSynthesisScratch,x:[i32],log:[i32],
     start:u64,end:u64,coded:u64,channels:u64,transient:bool,lm:u64,downsample:u64,silence:bool,
@@ -35,10 +46,8 @@ priv fn celt_fixed_synthesis_ext(mode:CeltModeView,m:CeltFixedMdct,mut k:CeltFix
     if channels==2 {
         if !celt_fixed_synthesis_channel(mode,m,mut k,1,coded,transient,lm,mut out1) {return false}
     }
-    for i in 0..n {
-        out0[i]=celt_fixed_sig_sat(out0[i])
-        if channels==2 {out1[i]=celt_fixed_sig_sat(out1[i])}
-    }
+    celt_fixed_sig_sat_slice(mut out0[..n])
+    if channels==2 {celt_fixed_sig_sat_slice(mut out1[..n])}
     true
 }
 
