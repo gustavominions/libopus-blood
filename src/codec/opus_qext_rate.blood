@@ -109,6 +109,45 @@ priv fn qext_mediani(x:[i32]) -> i32 {
     a[2]
 }
 
+@inline(always)
+priv fn qext_medianf_pass(mut out:[f32],x:[f32],start:u64,end:u64) {
+    let i=start
+    let zero=std.simd.f32x8.splat(0.0)
+    while i+8<=end {
+        let a=std.simd.f32x8.load_slice(x,i-2)
+        let b=std.simd.f32x8.load_slice(x,i-1)
+        let c=std.simd.f32x8.load_slice(x,i)
+        let d=std.simd.f32x8.load_slice(x,i+1)
+        let e=std.simd.f32x8.load_slice(x,i+2)
+        let lo=std.simd.f32x8.max(std.simd.f32x8.min(a,b),std.simd.f32x8.min(c,d))
+        let hi=std.simd.f32x8.min(std.simd.f32x8.max(a,b),std.simd.f32x8.max(c,d))
+        let m=std.simd.f32x8.min(std.simd.f32x8.max(lo,hi),std.simd.f32x8.max(std.simd.f32x8.min(lo,hi),e))
+        if !((a==a)&(b==b)&(c==c)&(d==d)&(e==e)).all()||(m==zero).any() {
+            for j in i..i+8 {out[j]=qext_medianf(x[j-2..j+3])}
+        } else {std.simd.f32x8.store_slice(m,mut out,i)}
+        i+=8
+    }
+    for j in i..end {out[j]=qext_medianf(x[j-2..j+3])}
+}
+
+@inline(always)
+priv fn qext_mediani_pass(mut out:[i32],x:[i32],start:u64,end:u64) {
+    let i=start
+    while i+8<=end {
+        let a=std.simd.i32x8.load_slice(x,i-2)
+        let b=std.simd.i32x8.load_slice(x,i-1)
+        let c=std.simd.i32x8.load_slice(x,i)
+        let d=std.simd.i32x8.load_slice(x,i+1)
+        let e=std.simd.i32x8.load_slice(x,i+2)
+        let lo=std.simd.i32x8.max(std.simd.i32x8.min(a,b),std.simd.i32x8.min(c,d))
+        let hi=std.simd.i32x8.min(std.simd.i32x8.max(a,b),std.simd.i32x8.max(c,d))
+        let m=std.simd.i32x8.min(std.simd.i32x8.max(lo,hi),std.simd.i32x8.max(std.simd.i32x8.min(lo,hi),e))
+        std.simd.i32x8.store_slice(m,mut out,i)
+        i+=8
+    }
+    for j in i..end {out[j]=qext_mediani(x[j-2..j+3])}
+}
+
 priv fn qext_encode_allocation(m:CeltModeView,s:QextRateSpec,log:[f32],highlog:[f32],tone:f32,toneish:f32,mut r:OpusRangeEnc) -> QextAllocation {
     let high=if m.short*48000==90*m.rate {QEXT_BANDS_180} else {QEXT_BANDS_240}
     let hl=if m.short*48000==90*m.rate {QEXT_LOGN_180} else {QEXT_LOGN_240}
@@ -147,7 +186,7 @@ priv fn qext_encode_allocation_view(bands:[i16],logn:[i16],high:[i16],hl:[i16],s
         for i in s.end..tot {minimum[i]=1.0}
     }
     if tot-s.start>=5 {
-        for i in s.start+2..tot-2 {follower[i]=qext_medianf(flat[i-2..i+3])}
+        qext_medianf_pass(mut follower,flat,s.start+2,tot-2)
         follower[s.start]=follower[s.start+2];follower[s.start+1]=follower[s.start+2]
         follower[tot-1]=follower[tot-3];follower[tot-2]=follower[tot-3]
     } else {for i in s.start..tot {follower[i]=flat[i]}}
@@ -175,10 +214,24 @@ priv fn qext_encode_allocation_view(bands:[i16],logn:[i16],high:[i16],hl:[i16],s
         sum=0.0
         for i in s.start..tot {flat[i]-=(1.0-toneish)*follower[i];sum+=ncoeff[i].to_f32()*flat[i]}
         let fill=(target+sum)/samples.to_f32()
+        let coeff=[0f32;40]
+        for i in s.start..tot {coeff[i]=ncoeff[i].to_f32()}
         for _ in 0..20u64 {
             sum=0.0
-            for i in s.start..tot {sum+=ncoeff[i].to_f32()*std.f32.min(cap[i],std.f32.max(minimum[i],flat[i]-fill))}
-            fill-=(target-sum)/samples.to_f32()
+            let i=s.start
+            let f=std.simd.f32x8.splat(fill)
+            while i+8<=tot {
+                let v=std.simd.f32x8.load_slice(flat,i)-f
+                let lo=std.simd.f32x8.load_slice(minimum,i)
+                let hi=std.simd.f32x8.load_slice(cap,i)
+                let q=std.simd.f32x8.load_slice(coeff,i)*std.simd.f32x8.min(hi,std.simd.f32x8.max(lo,v))
+                for x in std.simd.f32x8.to_array(q) {sum+=x}
+                i+=8
+            }
+            for i in i..tot {sum+=coeff[i]*std.f32.min(cap[i],std.f32.max(minimum[i],flat[i]-fill))}
+            let next=fill-(target-sum)/samples.to_f32()
+            if next.to_bits()==fill.to_bits() {break}
+            fill=next
         }
         for i in s.start..tot {depth[i]=(0.5+4.0*std.f32.min(cap[i],std.f32.max(minimum[i],flat[i]-fill))).floor().to_i32()}
     }
@@ -215,7 +268,7 @@ priv fn qext_encode_allocation_fixed(m:CeltModeView,s:QextRateSpec,log:[i32],hig
     }
     if s.total>=24*high_samples&&(toneish<526133504||tone>10895) {for i in s.end..tot {minimum[i]=1024}}
     if tot-s.start>=5 {
-        for i in s.start+2..tot-2 {follower[i]=qext_mediani(flat[i-2..i+3])}
+        qext_mediani_pass(mut follower,flat,s.start+2,tot-2)
         follower[s.start]=follower[s.start+2];follower[s.start+1]=follower[s.start+2]
         follower[tot-1]=follower[tot-3];follower[tot-2]=follower[tot-3]
     } else {for i in s.start..tot {follower[i]=flat[i]}}
@@ -246,7 +299,23 @@ priv fn qext_encode_allocation_fixed(m:CeltModeView,s:QextRateSpec,log:[i32],hig
             sum+=ncoeff[i]*flat[i]
         }
         let fill=(target+sum)/samples
-        for _ in 0..20u64 {sum=0;for i in s.start..tot {sum+=ncoeff[i]*fix_min(cap[i],fix_max(minimum[i],flat[i]-fill))};fill-=(target-sum)/samples}
+        for _ in 0..20u64 {
+            let v=std.simd.i32x8.splat(0)
+            let f=std.simd.i32x8.splat(fill)
+            let i=s.start
+            while i+8<=tot {
+                let d=std.simd.i32x8.load_slice(flat,i)-f
+                let lo=std.simd.i32x8.load_slice(minimum,i)
+                let hi=std.simd.i32x8.load_slice(cap,i)
+                v+=std.simd.i32x8.load_slice(ncoeff,i)*std.simd.i32x8.min(hi,std.simd.i32x8.max(lo,d))
+                i+=8
+            }
+            sum=std.simd.i32x8.reduce_add(v)
+            for i in i..tot {sum+=ncoeff[i]*fix_min(cap[i],fix_max(minimum[i],flat[i]-fill))}
+            let next=fill-(target-sum)/samples
+            if next==fill {break}
+            fill=next
+        }
         for i in s.start..tot {depth[i]=celt_fix_pshr(fix_min(cap[i],fix_max(minimum[i],flat[i]-fill)),8)}
     }
     qext_encode_depth(m,s,mut r,mut depth)

@@ -1173,3 +1173,28 @@ test "fixed parallel encoders preserve deferred pitch across loss changes" {
         }
     }
 }
+
+test "pitch history survives serial and parallel encoding changes" {
+    let ch=36u64
+    let mapping=Vec.filled(ch,0u8)
+    for i in 0..ch {mapping[i]=i.to_u8()}
+    let a=match OpusMultiEncoder.new(48000,ch,ch,0,mapping,.LowDelay) {.Some(v)=>v,_=>{assert false;return}}
+    let b=match OpusMultiEncoder.new(48000,ch,ch,0,mapping,.LowDelay) {.Some(v)=>v,_=>{assert false;return}}
+    let pcm=Vec.filled(ch*960,0.0f32)
+    let seed=0x69bc3af1u32
+    provide {std.tasks.PoolTasks} {
+        for frame in 0..16u64 {
+            let n=[120u64,240,480,960][frame%4]
+            let cfg=OpusConfig {bitrate:(ch*128000).to_i32(),complexity:9,signal:.Music,vbr:false,loss:if frame%3==0 {30} else {0}}
+            assert a.configure_checked(cfg)&&b.configure_checked(cfg)
+            if frame==8 {a.reset();b.reset()}
+            for i in 0..ch*n {
+                seed=celt_rand(seed)
+                pcm[i]=if frame%5==0 {0.0} else {seed.to_i16().to_f32()/262144.0}
+            }
+            let x=a.encode_float(pcm[..ch*n])
+            let y=if frame%3==1 {b.encode_float(pcm[..ch*n])} else {b.encode_float_parallel(pcm[..ch*n])}
+            assert x.is_some()&&x==y&&a.final_range()==b.final_range()
+        }
+    }
+}

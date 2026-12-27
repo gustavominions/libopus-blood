@@ -41,6 +41,34 @@ priv fn pitch_downsample_mode(left:[f32],right:[f32],mut out:[f32],factor:u64) {
             for i in 1..n {out[i]=0.25*left[factor*i-offset]+0.25*left[factor*i+offset]+0.5*left[factor*i]}
         }
     }
+    pitch_whiten(mut out,700)
+}
+
+@inline(always)
+@overflow(wrap)
+priv fn pitch_downsample_raw(left:[f32],right:[f32],mut out:[f32],factor:u64,start:u64) {
+    let offset=factor/2
+    let n=out.len()
+    let i=start
+    if i==0 {
+        out[0]=0.5*left[0]+0.25*left[offset]
+        if right.len()>0 {out[0]+=0.5*right[0]+0.25*right[offset]}
+        i=1
+    }
+    if right.len()>0 {
+        for j in i..n {
+            out[j]=(0.25*left[factor*j-offset]+0.25*left[factor*j+offset]+0.5*left[factor*j])
+                +(0.25*right[factor*j-offset]+0.25*right[factor*j+offset]+0.5*right[factor*j])
+        }
+    } else {
+        for j in i..n {out[j]=0.25*left[factor*j-offset]+0.25*left[factor*j+offset]+0.5*left[factor*j]}
+    }
+}
+
+@inline(always)
+@overflow(wrap)
+priv fn pitch_whiten(mut out:[f32],vector_min:u64) {
+    let n=out.len()
     let ac = [0.0f32; 5]
     plc_autocorr(out[..n],mut ac)
     ac[0] *= 1.0001
@@ -53,7 +81,7 @@ priv fn pitch_downsample_mode(left:[f32],right:[f32],mut out:[f32],factor:u64) {
         lpc[i] *= tmp
     }
     let k = [lpc[0] + 0.8, lpc[1] + 0.8 * lpc[0], lpc[2] + 0.8 * lpc[1], lpc[3] + 0.8 * lpc[2], 0.8 * lpc[3]]
-    let end=if n>=700 {pitch_filter_tail(mut out,k)} else {n}
+    let end=if n>=vector_min {pitch_filter_tail(mut out,k)} else {n}
     let m = [0.0f32; 5]
     for i in 0..end {
         let x = out[i]
