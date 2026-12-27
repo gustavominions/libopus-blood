@@ -126,9 +126,10 @@ priv fn celt_dynamic_encode_frame(
         let at=c*DYN_ENC_IN
         opus_copy(mut k.x[at..at+overlap],s.past[(c+1)*history-overlap..(c+1)*history])
     }
-    let tone=enc_tone_detect(k.x,n+overlap,DYN_ENC_IN,s.chans,mode.rate,mut k.t)
+    let tiny=silence&&enc_tiny_input(k.x,n+overlap,DYN_ENC_IN,s.chans)
+    let tone=if tiny {CeltTone {}} else {enc_tone_detect(k.x,n+overlap,DYN_ENC_IN,s.chans,mode.rate,mut k.t)}
     let attack=EncTransient {}
-    if s.complexity>=1 && !s.lfe {
+    if !tiny&&s.complexity>=1 && !s.lfe {
         attack=enc_transient_mode(k.x,n+overlap,DYN_ENC_IN,s.chans,hybrid && effective<15 && !s.s.silk_voiced,tone,mut k.t)
     }
     tone.strength=std.f32.min(tone.strength,1.0-attack.estimate)
@@ -161,10 +162,13 @@ priv fn celt_dynamic_encode_frame(
         enc_band_energies_mode(mode.bands,k.freq,mut k.shape.energy,mut log2,end,end,chans,lm,n)
         for i in 0..2*stride { log2[i] += 0.5 * lm.to_f32() }
     }
-    enc_dynamic_spectrum(s,mode,mut k, short, chans, lm, n)
+    if tiny&&old.gain==0.0&&comb.gain==0.0&&enc_zero_input(k.x,n+overlap,DYN_ENC_IN,s.chans) {
+        opus_zero(mut k.freq[..s.chans*n])
+    } else {enc_dynamic_spectrum(s,mode,mut k, short, chans, lm, n)}
     if s.chans == 2 && chans == 1 { attack.channel = 0 }
     let log = [0.0f32;50]
-    enc_band_energies_mode(mode.bands,k.freq,mut k.shape.energy,mut log,end,end,chans,lm,n)
+    if tiny {enc_tiny_band_energies(mode.bands,k.freq,mut k.shape.energy,mut log,end,end,chans,lm,n)}
+    else {enc_band_energies_mode(mode.bands,k.freq,mut k.shape.energy,mut log,end,end,chans,lm,n)}
 
     if s.lfe {
         for i in 2..end {

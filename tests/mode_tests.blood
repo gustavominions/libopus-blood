@@ -5356,3 +5356,171 @@ test "fixed silence transitions match native packets" {
         }
     }
 }
+
+test "float silent analysis matches zero signal" {
+    let x=[0.0f32;4320]
+    let t=[0.0f32;4320]
+    for len in [24u64,34,36,40,60,90,120,180,240,360,480,600,720,1080,1200,2160] {
+        for rate in [8000u64,48000,96000] {
+            for chans in [1u64,2] {
+                assert enc_zero_input(x,len,2160,chans)
+                let tone=enc_tone_detect(x,len,2160,chans,rate,mut t)
+                assert tone.frequency == -1.0&&tone.strength==0.0
+                for weak in [false,true] {
+                    let got=enc_transient_mode(x,len,2160,chans,weak,tone,mut t)
+                    assert !got.on&&!got.weak&&got.channel==0&&got.estimate==0.0
+                }
+                x[(chans-1)*2160+len-1]=1.0e-30
+                assert !enc_zero_input(x,len,2160,chans)
+                x[(chans-1)*2160+len-1]=0.0
+            }
+        }
+    }
+}
+
+test "float denormal analysis matches silence" {
+    let x=[0.0f32;4320]
+    let t=[0.0f32;4320]
+    let seed=0x8d392ab7u32
+    for len in [36u64,60,120,180,240,360,480,720,1080,2160] {
+        for chans in [1u64,2] {
+            for pattern in 0..4u64 {
+                for c in 0..chans {
+                    for i in 0..len {
+                        seed=celt_rand(seed)
+                        x[c*2160+i]=if pattern==0 {1.0e-21} else if pattern==1 {if i%2==0 {1.0e-21} else {-1.0e-21}} else if pattern==2 {seed.to_i32().to_f32()*4.0e-31} else {1.0e-27}
+                    }
+                }
+                assert enc_tiny_input(x,len,2160,chans)
+                let tone=enc_tone_detect(x,len,2160,chans,96000,mut t)
+                assert tone.frequency == -1.0&&tone.strength==0.0
+                for weak in [false,true] {
+                    let got=enc_transient_mode(x,len,2160,chans,weak,tone,mut t)
+                    assert !got.on&&!got.weak&&got.channel==0&&got.estimate==0.0
+                }
+            }
+        }
+    }
+}
+
+test "float steady dc removal preserves every sample" {
+    let x=[0.0f32;4096]
+    let y=[0.0f32;4096]
+    let z=[0.0f32;4096]
+    for rate in [8000u64,12000,16000,24000,48000,96000] {
+        let b=1.0-(6.3f32*3.0)/rate.to_f32()
+        let m=0.0f32
+        for _ in 0..262144u64 {
+            let next=1.0e-30+b*m
+            if next.to_bits()==m.to_bits() {break}
+            m=next
+        }
+        assert (1.0e-30+b*m).to_bits()==m.to_bits()
+        for chans in [1u64,2] {
+            for n in [1u64,7,8,120,240,960,1920] {
+                let mem=[m,0.0,m,0.0]
+                for i in 0..n*chans {x[i]=if i%2==0 {0.0} else {-0.0}}
+                assert enc_no_dc_steady(mut y[..n*chans],mem,chans,rate)
+                enc_no_dc(x[..n*chans],mut z[..n*chans],mut mem,chans,rate)
+                for i in 0..n*chans {assert y[i].to_bits()==z[i].to_bits()}
+                assert mem[0].to_bits()==m.to_bits()
+                if chans==2 {assert mem[2].to_bits()==m.to_bits()}
+            }
+        }
+    }
+}
+
+test "float constant spectrum cache preserves transform bits" {
+    let a=CeltEncScratch.new()
+    let b=CeltEncScratch.new()
+    for chans in [1u64,2] {
+        let s=CeltEncoder.new(chans)
+        for qext in [false,true] {
+            s.qext=qext
+            for coded in 1..chans+1 {
+                for lm in 0..4u64 {
+                    let n=120u64<<lm
+                    for c in 0..chans {
+                        for i in 0..n+120 {
+                            let v=if c==0 {1.0e-23} else {-2.0e-23}
+                            a.x[c*ENC_IN+i]=v
+                            b.x[c*ENC_IN+i]=v
+                        }
+                    }
+                    for pass in 0..4u64 {
+                        if pass==2 {a.x[0]=2.0e-23;b.x[0]=2.0e-23}
+                        if pass==3 {a.x[0]=1.0e-23;b.x[0]=1.0e-23}
+                        enc_constant_spectrum(s,mut a,coded,lm,n)
+                        enc_spectrum(s,mut b,false,coded,lm,n)
+                        for i in 0..n*chans {assert a.freq[i].to_bits()==b.freq[i].to_bits()}
+                    }
+                }
+            }
+        }
+    }
+}
+
+test "float tiny band energies preserve exact floor" {
+    let x=[0.0f32;3840]
+    let ea=[0.0f32;50];let eb=[0.0f32;50]
+    let la=[0.0f32;50];let lb=[0.0f32;50]
+    let seed=0x8832241fu32
+    for rate in [48000u64,96000] {
+        let m=match if rate==96000 {celt_mode_new_qext(rate,1920)} else {celt_mode_new(rate,960)} {.Some(v)=>v,_=>{assert false;return}}
+        let mode=celt_mode_view(m,CELT_STATIC_MODE_TABLES)
+        for lm in 0..mode.max_lm+1 {
+            let n=mode.short<<lm
+            for chans in [1u64,2] {
+                for effective in [1u64,mode.effective/2,mode.effective] {
+                    for pattern in 0..4u64 {
+                        for i in 0..n*chans {
+                            seed=celt_rand(seed)
+                            x[i]=if pattern==0 {0.0} else if pattern==1 {1.0e-21} else if pattern==2 {seed.to_i32().to_f32()*4.0e-31} else {seed.to_i32().to_f32()*1.0e-6}
+                        }
+                        ea.fill(123.0);eb.fill(123.0);la.fill(123.0);lb.fill(123.0)
+                        enc_band_energies_mode(mode.bands,x,mut ea,mut la,effective,mode.effective,chans,lm,n)
+                        enc_tiny_band_energies(mode.bands,x,mut eb,mut lb,effective,mode.effective,chans,lm,n)
+                        for i in 0..50u64 {assert ea[i].to_bits()==eb[i].to_bits()&&la[i].to_bits()==lb[i].to_bits()}
+                    }
+                }
+            }
+        }
+    }
+}
+
+@overflow(wrap)
+priv fn float_silence_digest(rate:u64,units:u64,bitrate:i32)->u64 {
+    let e=match OpusEncoder.new_qext(rate,2,.LowDelay) {.Some(v)=>v,_=>{assert false;return 0}}
+    e.set_qext(rate==96000)
+    if !e.configure_checked(OpusConfig {bitrate:bitrate,complexity:9,signal:.Music,vbr:false}) {assert false;return 0}
+    let k=OpusEncScratch.new()
+    let n=rate*units/400
+    let pcm=Vec.filled(n*2*16,0i16)
+    let zero=Vec.filled(n*2,0i16)
+    let seed=0x53bc8f11u32
+    for i in 0..pcm.len() {seed=celt_rand(seed);pcm[i]=((seed>>16).to_i32()-32768).to_i16()}
+    let packet=[0u8;7664]
+    let h=14695981039346656037u64
+    for i in 0..320u64 {
+        let at=i%16*n*2
+        let input=if i<256||(i>=264&&i<312) {zero[..]} else {pcm[at..at+n*2]}
+        let len=match e.encode(mut k,input,mut packet) {.Some(v)=>v,_=>{assert false;return 0}}
+        h=(h^len)*1099511628211
+        h=(h^e.final_range().to_u64())*1099511628211
+        for b in packet[..len] {h=(h^b.to_u64())*1099511628211}
+    }
+    h
+}
+
+test "float silence transitions match native packets" {
+    let expect=[2093527082244415018u64,17335460460048169779,7060146933832293393,1134019404082146592,17963664281771947150,7225109468858905084,12155696169880510895,14743816320915596745,16160745929494767033,17415326024382793351,6093949327911591535,3229109748493770234]
+    let i=0u64
+    for rate in [48000u64,96000] {
+        for units in [1u64,4,8] {
+            for bitrate in [256000i32,512000] {
+                assert float_silence_digest(rate,units,bitrate)==expect[i]
+                i+=1
+            }
+        }
+    }
+}

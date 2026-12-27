@@ -30,6 +30,21 @@ priv fn enc_band_energies_mode(bands: [i16], freq: [f32], mut e: [f32], mut log:
     }
 }
 
+@inline(never)
+priv fn enc_tiny_band_energies(bands:[i16],freq:[f32],mut e:[f32],mut log:[f32],effective:u64,end:u64,chans:u64,lm:u64,n:u64) {
+    if !enc_tiny_input(freq,bands[effective].to_u64()<<lm,n,chans) {
+        enc_band_energies_mode(bands,freq,mut e,mut log,effective,end,chans,lm,n)
+        return
+    }
+    let stride=bands.len()-1
+    let v=1.0e-27f32.sqrt()
+    let base=celt_log2(v)
+    for c in 0..chans {
+        for i in 0..effective {e[c*stride+i]=v;log[c*stride+i]=base-CELT_EMEANS[i]}
+        for i in effective..end {log[c*stride+i]=-14.0}
+    }
+}
+
 /// Frame-to-frame prediction state of the energies.
 priv struct EncEnergy {
     old: [f32; 50] = [0.0; 50]

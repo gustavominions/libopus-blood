@@ -68,6 +68,36 @@ priv fn enc_tone_lpc(x: [f32],delay: u64) -> Option<(f32,f32)> {
     .Some((a,b))
 }
 
+@inline(never)
+priv fn enc_zero_input(x:[f32],len:u64,stride:u64,chans:u64)->bool {
+    let zero=std.simd.f32x8.splat(0.0)
+    for c in 0..chans {
+        let at=c*stride
+        let i=0u64
+        while i+8<=len {
+            if !(std.simd.f32x8.load_slice(x,at+i)==zero).all() {return false}
+            i+=8
+        }
+        while i<len {if x[at+i]!=0.0 {return false};i+=1}
+    }
+    true
+}
+
+@inline(never)
+priv fn enc_tiny_input(x:[f32],len:u64,stride:u64,chans:u64)->bool {
+    let limit=std.simd.f32x8.splat(1.0e-21)
+    for c in 0..chans {
+        let at=c*stride
+        let i=0u64
+        while i+8<=len {
+            if !(std.simd.f32x8.abs(std.simd.f32x8.load_slice(x,at+i))<=limit).all() {return false}
+            i+=8
+        }
+        while i<len {if !(x[at+i].abs()<=1.0e-21) {return false};i+=1}
+    }
+    true
+}
+
 @overflow(wrap)
 priv fn enc_tone_detect(x: [f32],len: u64,stride: u64,chans: u64,rate: u64,mut t: [f32]) -> CeltTone {
     for i in 0..len { t[i]=if chans==2 { 0.5*x[i]+0.5*x[stride+i] } else { x[i] } }

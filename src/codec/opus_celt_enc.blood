@@ -75,6 +75,9 @@ pub struct CeltEncScratch {
     /// The same before the prefilter, with the past in front.
     pre: [f32; 3968] = [0.0; 3968]
     freq: [f32; 1920] = [0.0; 1920]
+    spectrum_n:u64=0
+    spectrum_layout:u64=0
+    spectrum_values:[u32;2]=[0;2]
     t: [f32; 1080] = [0.0; 1080]
     t1: [f32; 1080] = [0.0; 1080]
     fft: CeltFft = CeltFft {}
@@ -143,6 +146,7 @@ priv fn celt_mdct_mode(mut f:CeltFft,x:[f32],half:u64,mut out:[f32],first:u64,st
 /// Spectrum of the frame: one long block or `1 << lm` short ones interleaved.
 @overflow(wrap)
 priv fn enc_spectrum(s: CeltEncoder, mut k: CeltEncScratch, short: bool, coded: u64, lm: u64, n: u64) {
+    k.spectrum_n=0
     let blocks = if short { 1u64 << lm } else { 1 }
     let half = n / blocks
     for c in 0..s.chans {
@@ -155,6 +159,33 @@ priv fn enc_spectrum(s: CeltEncoder, mut k: CeltEncScratch, short: bool, coded: 
         celt_scale(mut k.freq[c * n..c * n + bound], s.upsample.to_f32())
         opus_zero(mut k.freq[c * n + bound..(c + 1) * n])
     }
+}
+
+@inline(never)
+priv fn enc_constant_spectrum(s:CeltEncoder,mut k:CeltEncScratch,coded:u64,lm:u64,n:u64) {
+    let values=[0u32;2]
+    for c in 0..s.chans {
+        let at=c*ENC_IN
+        let v=k.x[at]
+        if v==0.0 {enc_spectrum(s,mut k,false,coded,lm,n);return}
+        values[c]=v.to_bits()
+        let vec=std.simd.f32x8.splat(v)
+        let i=0u64
+        while i+8<=n+120 {
+            if !(std.simd.f32x8.load_slice(k.x,at+i)==vec).all() {enc_spectrum(s,mut k,false,coded,lm,n);return}
+            i+=8
+        }
+        while i<n+120 {
+            if k.x[at+i]!=v {enc_spectrum(s,mut k,false,coded,lm,n);return}
+            i+=1
+        }
+    }
+    let layout=s.chans|(coded<<2)|(s.upsample<<4)|if s.qext||s.qext_precision {4096} else {0}
+    if k.spectrum_n==n&&k.spectrum_layout==layout&&k.spectrum_values==values {return}
+    enc_spectrum(s,mut k,false,coded,lm,n)
+    k.spectrum_n=n
+    k.spectrum_layout=layout
+    k.spectrum_values=values
 }
 
 /// Subtracts the pitch-periodic part that the decoder's postfilter will add back. Returns the parameters and the coded gain.
@@ -636,9 +667,10 @@ pub fn CeltEncoder.frame(
     for c in 0..s.chans {
         opus_copy(mut k.x[c*ENC_IN..c*ENC_IN+120],s.past[(c+1)*ENC_PAST-120..(c+1)*ENC_PAST])
     }
-    let tone=enc_tone_detect(k.x,n+120,ENC_IN,s.chans,48000,mut k.t)
+    let tiny=silence&&enc_tiny_input(k.x,n+120,ENC_IN,s.chans)
+    let tone=if tiny {CeltTone {}} else {enc_tone_detect(k.x,n+120,ENC_IN,s.chans,48000,mut k.t)}
     let attack=EncTransient {}
-    if s.complexity>=1 && !s.lfe {
+    if !tiny&&s.complexity>=1 && !s.lfe {
         attack=enc_transient_mode(k.x,n+120,ENC_IN,s.chans,hybrid && effective<15 && !s.s.silk_voiced,tone,mut k.t)
     }
     tone.strength=std.f32.min(tone.strength,1.0-attack.estimate)
@@ -670,10 +702,17 @@ pub fn CeltEncoder.frame(
         enc_band_energies(k.freq, mut k.shape.energy, mut log2, end, chans, lm, n)
         for i in 0..42u64 { log2[i] += 0.5 * lm.to_f32() }
     }
-    enc_spectrum(s, mut k, short, chans, lm, n)
+    if tiny&&old.gain==0.0&&comb.gain==0.0 {
+        if enc_zero_input(k.x,n+120,ENC_IN,s.chans) {
+            k.spectrum_n=0
+            opus_zero(mut k.freq[..s.chans*n])
+        } else if !short {enc_constant_spectrum(s,mut k,chans,lm,n)}
+        else {enc_spectrum(s,mut k,short,chans,lm,n)}
+    } else {enc_spectrum(s, mut k, short, chans, lm, n)}
     if s.chans == 2 && chans == 1 { attack.channel = 0 }
     let log = [0.0f32; 42]
-    enc_band_energies(k.freq, mut k.shape.energy, mut log, end, chans, lm, n)
+    if tiny {enc_tiny_band_energies(CELT_EBAND5MS,k.freq,mut k.shape.energy,mut log,end,end,chans,lm,n)}
+    else {enc_band_energies(k.freq, mut k.shape.energy, mut log, end, chans, lm, n)}
 
     if s.lfe {
         for i in 2..end {

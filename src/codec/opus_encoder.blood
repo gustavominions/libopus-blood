@@ -696,6 +696,23 @@ priv fn enc_no_dc(x: [f32], mut y: [f32], mut mem: [f32; 4], chans: u64, rate: u
     }
 }
 
+@inline(never)
+priv fn enc_no_dc_steady(mut y:[f32],mem:[f32;4],chans:u64,rate:u64)->bool {
+    let b=1.0-(6.3f32*3.0)/rate.to_f32()
+    for c in 0..chans {
+        let m=mem[2*c]
+        if (1.0e-30+b*m).to_bits()!=m.to_bits() {return false}
+    }
+    if chans==1 {y.fill(-mem[0]);return true}
+    let a=-mem[0]
+    let b=-mem[2]
+    let v=std.simd.f32x8.from_array([a,b,a,b,a,b,a,b])
+    let i=0u64
+    while i+8<=y.len() {std.simd.f32x8.store_slice(v,mut y,i);i+=8}
+    while i<y.len() {y[i]=if i%2==0 {a} else {b};i+=1}
+    true
+}
+
 /// Weight of the new gain at sample `i` of a 2.5 ms crossfade.
 @inline(always)
 @overflow(wrap)
@@ -1492,7 +1509,9 @@ priv fn enc_frame(
     } else if e.qext {
         opus_copy(mut k.pcm[new..end],k.input[from..from+n*chans])
     } else {
-        enc_no_dc(k.input[from..from + n * chans], mut k.pcm[new..end], mut e.s.hp, chans, rate)
+        let input=k.input[from..from+n*chans]
+        let steady=j.silent&&enc_zero_input(input,input.len(),input.len(),1)&&enc_no_dc_steady(mut k.pcm[new..end],e.s.hp,chans,rate)
+        if !steady {enc_no_dc(input,mut k.pcm[new..end],mut e.s.hp,chans,rate)}
     }
 
     let energy:f32=0.0
