@@ -7,6 +7,7 @@ pub struct OpusMultiEncoder {
     streams: u64
     coupled: u64
     sources: Vec<u64>
+    frame_units: u64 = 0
     bitrate: i32 = 0
     family: u64 = 255
     lfe: i32 = -1
@@ -292,9 +293,13 @@ pub fn OpusMultiEncoder.set_prediction_disabled(mut e: OpusMultiEncoder, disable
 }
 
 pub fn OpusMultiEncoder.set_frame_duration(mut e: OpusMultiEncoder, units: u64) -> bool {
-    if !e.encoders[0].set_frame_duration(units) { return false }
-    for stream in 1..e.streams { e.encoders[stream].set_frame_duration(units) }
-    true
+    match units {
+        0 | 1 | 2 | 4 | 8 | 16 | 24 | 32 | 40 | 48 => {
+            e.frame_units = units
+            true
+        }
+        _ => false
+    }
 }
 
 pub fn OpusMultiEncoder.encode(mut e: OpusMultiEncoder, pcm: [i16]) -> Option<Vec<u8>> {
@@ -689,8 +694,7 @@ priv fn multi_encode_parallel_into(mut e:OpusMultiEncoder,pcm16:[i16],pcmf:[f32]
         return multi_encode_mixed_into(mut e,pcm16,pcmf,pcm24,length,projection,dimension,projection24,false,mut out)
     }
     if length==0||length%channels!=0 {return .None}
-    let coded=e.encoders[0].channels
-    let samples=enc_frame_size(e.encoders[0],length/channels*coded,OPUS_MAX_PACKET)?
+    let samples=opus_frame_size(e.rate,e.application,e.frame_units,length/channels)?
     let minimum=if surround {if samples>=e.rate/100||(width>=4&&e.streams>=4&&e.rate>=48000&&(samples>=e.rate/200||e.channels==8)) {3u64} else {8u64}} else if samples>=e.rate/50 {if independent {4u64} else {8u64}} else if samples>=e.rate/100 {16u64} else {32u64}
     if samples<64||e.streams<minimum {return multi_encode_mixed_into(mut e,pcm16,pcmf,pcm24,length,projection,dimension,projection24,false,mut out)}
     if !pcmf.is_empty() {for i in 0..samples*channels {if !pcmf[i].is_finite() {return .None}}}
@@ -961,8 +965,7 @@ priv fn multi_prepare_surround_parallel(mut e:OpusMultiEncoder,samples:u64,pcm16
 priv fn multi_encode_mixed_into(mut e:OpusMultiEncoder,pcm16:[i16],pcmf:[f32],pcm24:[i32],length:u64,projection:[i16],dimension:u64,projection24:[f64],ready:bool,mut out:Vec<u8>)->Option<u64> {
     out.clear()
     if length == 0 || length % e.channels != 0 { return .None }
-    let coded = e.encoders[0].channels
-    let samples = enc_frame_size(e.encoders[0], length / e.channels * coded, OPUS_MAX_PACKET)?
+    let samples=opus_frame_size(e.rate,e.application,e.frame_units,length/e.channels)?
     let floats = if pcmf.len() != 0 { samples * e.channels } else { 0 }
     for i in 0..floats {
         if !pcmf[i].is_finite() { return .None }
@@ -1635,7 +1638,7 @@ pub fn OpusMultiDecoder.with_stream<R>(mut d:OpusMultiDecoder,stream:u64,f:(mut 
 
 pub fn OpusMultiEncoder.application(e:OpusMultiEncoder) -> OpusApplication {e.encoders[0].application()}
 pub fn OpusMultiEncoder.lookahead(e:OpusMultiEncoder) -> u64 {e.encoders[0].lookahead()}
-pub fn OpusMultiEncoder.frame_duration(e:OpusMultiEncoder) -> u64 {e.encoders[0].frame_duration()}
+pub fn OpusMultiEncoder.frame_duration(e:OpusMultiEncoder) -> u64 {e.frame_units}
 pub fn OpusMultiEncoder.phase_inversion_disabled(e:OpusMultiEncoder) -> bool {e.encoders[0].phase_inversion_disabled()}
 
 pub fn OpusMultiEncoder.set_application(mut e:OpusMultiEncoder,application:OpusApplication) -> bool {
@@ -1650,7 +1653,7 @@ pub fn OpusMultiEncoder.set_application(mut e:OpusMultiEncoder,application:OpusA
 
 priv fn multi_encode_error(e:OpusMultiEncoder,length:u64,fp:[f32])->OpusError {
     if length==0||length%e.channels!=0 {return .BadArgument}
-    let samples=match enc_frame_size(e.encoders[0],length/e.channels*e.encoders[0].channels,OPUS_MAX_PACKET) {.Some(v)=>v,_=>return .BadArgument}
+    let samples=match opus_frame_size(e.rate,e.application,e.frame_units,length/e.channels) {.Some(v)=>v,_=>return .BadArgument}
     for i in 0..std.num.min(fp.len(),samples*e.channels) {if !fp[i].is_finite() {return .BadArgument}}
     .InternalError
 }

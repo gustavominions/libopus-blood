@@ -433,16 +433,7 @@ priv fn fixed_enc_input_prepare(mut k:OpusFixedEncScratch,n:u64) {
 
 priv fn fixed_enc_frame_size(e: OpusFixedEncoder, samples: u64, capacity: u64) -> Option<u64> {
     if samples % e.state.channels != 0 || capacity == 0 { return .None }
-    let available = samples / e.state.channels
-    let n = if e.state.frame_units == 0 { available } else { e.state.rate * e.state.frame_units / 400 }
-    if n > available || n > e.state.rate*120/1000 { return .None }
-    let units = n * 400 / e.state.rate
-    if units<4&&e.state.application==.SilkOnly {return .None}
-    if units * e.state.rate != n * 400 { return .None }
-    match units {
-        1 | 2 | 4 | 8 | 16 | 24 | 32 | 40 | 48 => .Some(n),
-        _ => .None,
-    }
+    opus_frame_size(e.state.rate,e.state.application,e.state.frame_units,samples/e.state.channels)
 }
 
 

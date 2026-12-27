@@ -1271,3 +1271,25 @@ test "fixed parallel surround analysis preserves serial masks and history" {
         }
     }
 }
+
+test "multistream frame duration belongs to the container" {
+    let e=match OpusMultiEncoder.new(48000,3,2,1,[0u8,1,2],.LowDelay) {.Some(v)=>v,_=>{assert false;return}}
+    let f=match OpusFixedMultiEncoder.new(48000,3,2,1,[0u8,1,2],.LowDelay) {.Some(v)=>v,_=>{assert false;return}}
+    let d=match OpusMultiDecoder.new(3,2,1,[0u8,1,2]) {.Some(v)=>v,_=>{assert false;return}}
+    let fd=match OpusFixedMultiDecoder.new(3,2,1,[0u8,1,2]) {.Some(v)=>v,_=>{assert false;return}}
+    assert e.set_frame_duration(4)&&f.set_frame_duration(4)
+    assert e.with_stream(0,|mut s|s.frame_duration())==.Some(0u64)
+    assert f.with_stream(0,|mut s|s.frame_duration())==.Some(0u64)
+    assert e.with_stream(0,|mut s|s.set_frame_duration(1))==.Some(true)
+    assert f.with_stream(0,|mut s|s.set_frame_duration(1))==.Some(true)
+    assert e.frame_duration()==4&&f.frame_duration()==4
+    let pcm=[0i16;2880]
+    let out=[0i16;2880]
+    let packet=match e.encode(pcm) {.Some(v)=>v,_=>{assert false;return}}
+    let fixed=match f.encode(pcm) {.Some(v)=>v,_=>{assert false;return}}
+    assert d.decode(packet,mut out)==.Some(480u64)
+    assert fd.decode(fixed,mut out)==.Some(480u64)
+    e.reset()
+    f.reset()
+    assert e.frame_duration()==4&&f.frame_duration()==4
+}

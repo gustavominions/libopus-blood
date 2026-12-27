@@ -445,6 +445,7 @@ pub struct OpusFixedMultiEncoder {
     streams: u64
     coupled: u64
     sources: Vec<u64>
+    frame_units: u64 = 0
     bitrate: i32 = 0
     family: u64 = 255
     lfe: i32 = -1
@@ -626,9 +627,13 @@ pub fn OpusFixedMultiEncoder.set_prediction_disabled(mut e: OpusFixedMultiEncode
 }
 
 pub fn OpusFixedMultiEncoder.set_frame_duration(mut e: OpusFixedMultiEncoder, units: u64) -> bool {
-    if !e.encoders[0].set_frame_duration(units) { return false }
-    for stream in 1..e.streams { e.encoders[stream].set_frame_duration(units) }
-    true
+    match units {
+        0 | 1 | 2 | 4 | 8 | 16 | 24 | 32 | 40 | 48 => {
+            e.frame_units = units
+            true
+        }
+        _ => false
+    }
 }
 
 pub fn OpusFixedMultiEncoder.encode(mut e: OpusFixedMultiEncoder, pcm: [i16]) -> Option<Vec<u8>> {
@@ -798,8 +803,7 @@ priv fn fixed_multi_encode_parallel_into(mut e:OpusFixedMultiEncoder,pcm:[i16],r
     if width<=1||e.streams<if surround {3u64} else if independent {4u64} else {8u64} {return fixed_multi_encode_mixed_into(mut e,pcm,res,fp,projection,dimension,false,mut out)}
     let length=if !fp.is_empty() {fp.len()} else if res.is_empty() {pcm.len()} else {res.len()}
     if length==0||length%channels!=0 {return .None}
-    let coded=e.encoders[0].state.channels
-    let samples=fixed_enc_frame_size(e.encoders[0],length/channels*coded,OPUS_MAX_PACKET)?
+    let samples=opus_frame_size(e.rate,e.application,e.frame_units,length/channels)?
     let minimum=if surround {if samples>=e.rate/100||(width>=4&&e.streams>=4&&e.rate>=48000&&(samples>=e.rate/200||e.channels==8)) {3u64} else {8u64}} else if samples>=e.rate/50 {if independent {4u64} else {8u64}} else if samples>=e.rate/100 {16u64} else {32u64}
     if samples<64||e.streams<minimum {return fixed_multi_encode_mixed_into(mut e,pcm,res,fp,projection,dimension,false,mut out)}
     for i in 0..std.num.min(fp.len(),samples*channels) {if !fp[i].is_finite() {return .None}}
@@ -1137,8 +1141,7 @@ priv fn fixed_multi_encode_mixed_into(mut e:OpusFixedMultiEncoder,pcm:[i16],res:
 
     let length=if !fp.is_empty() {fp.len()} else if res.is_empty() {pcm.len()} else {res.len()}
     if length == 0 || length % e.channels != 0 { return .None }
-    let coded = e.encoders[0].state.channels
-    let samples = fixed_enc_frame_size(e.encoders[0], length / e.channels * coded, OPUS_MAX_PACKET)?
+    let samples=opus_frame_size(e.rate,e.application,e.frame_units,length/e.channels)?
     for i in 0..std.num.min(fp.len(),samples*e.channels) {if !fp[i].is_finite() {return .None}}
     fixed_multi_prepare_surround(mut e,samples,pcm,res,fp)
     let total_rate = fixed_multi_alloc_rates(mut e, samples)
@@ -1255,7 +1258,7 @@ pub fn OpusFixedMultiDecoder.with_stream<R>(mut d:OpusFixedMultiDecoder,stream:u
 
 pub fn OpusFixedMultiEncoder.application(e:OpusFixedMultiEncoder) -> OpusApplication {e.encoders[0].application()}
 pub fn OpusFixedMultiEncoder.lookahead(e:OpusFixedMultiEncoder) -> u64 {e.encoders[0].lookahead()}
-pub fn OpusFixedMultiEncoder.frame_duration(e:OpusFixedMultiEncoder) -> u64 {e.encoders[0].frame_duration()}
+pub fn OpusFixedMultiEncoder.frame_duration(e:OpusFixedMultiEncoder) -> u64 {e.frame_units}
 pub fn OpusFixedMultiEncoder.phase_inversion_disabled(e:OpusFixedMultiEncoder) -> bool {e.encoders[0].phase_inversion_disabled()}
 
 pub fn OpusFixedMultiEncoder.set_application(mut e:OpusFixedMultiEncoder,application:OpusApplication) -> bool {
@@ -1270,7 +1273,7 @@ pub fn OpusFixedMultiEncoder.set_application(mut e:OpusFixedMultiEncoder,applica
 
 priv fn fixed_multi_encode_error(e:OpusFixedMultiEncoder,length:u64,fp:[f32])->OpusError {
     if length==0||length%e.channels!=0 {return .BadArgument}
-    let samples=match fixed_enc_frame_size(e.encoders[0],length/e.channels*e.encoders[0].state.channels,OPUS_MAX_PACKET) {.Some(v)=>v,_=>return .BadArgument}
+    let samples=match opus_frame_size(e.rate,e.application,e.frame_units,length/e.channels) {.Some(v)=>v,_=>return .BadArgument}
     for i in 0..std.num.min(fp.len(),samples*e.channels) {if !fp[i].is_finite() {return .BadArgument}}
     .InternalError
 }
