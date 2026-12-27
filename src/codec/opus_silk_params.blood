@@ -410,19 +410,26 @@ priv fn silk_lpc_inverse_gain(lpc: [i16; 16], order: u64) -> i32 {
 @overflow(wrap)
 priv fn silk_control(mut c: SilkChannel, conditional: bool) -> SilkControl {
     let k = SilkControl { gains_q16: silk_gains(mut c, conditional) }
-    let nlsf = silk_nlsf(c.order, c.ix.nlsf)
-    k.lpc1_q12 = silk_nlsf_to_lpc(nlsf, c.order)
-    if c.first_after_reset { c.ix.nlsf_interp = 4 }
-    k.lpc0_q12 = k.lpc1_q12
-    if c.ix.nlsf_interp < 4 {
-        let mix = [0i16; 16]
-        for i in 0..c.order {
-            let p = c.prev_nlsf[i].to_i32()
-            mix[i] = (p + ((c.ix.nlsf_interp * (nlsf[i].to_i32() - p)) >> 2)).to_i16()
+    let same_ix=!c.first_after_reset&&c.ix.nlsf==c.prev_nlsf_ix
+    let nlsf=if same_ix {c.prev_nlsf} else {silk_nlsf(c.order,c.ix.nlsf)}
+    let same=same_ix||(!c.first_after_reset&&nlsf==c.prev_nlsf)
+    k.lpc1_q12=if same {c.prev_lpc} else {silk_nlsf_to_lpc(nlsf,c.order)}
+    if c.first_after_reset {c.ix.nlsf_interp=4}
+    k.lpc0_q12=k.lpc1_q12
+    if !same&&c.ix.nlsf_interp<4 {
+        if c.ix.nlsf_interp==0 {k.lpc0_q12=c.prev_lpc}
+        else {
+            let mix=[0i16;16]
+            for i in 0..c.order {
+                let p=c.prev_nlsf[i].to_i32()
+                mix[i]=(p+((c.ix.nlsf_interp*(nlsf[i].to_i32()-p))>>2)).to_i16()
+            }
+            k.lpc0_q12=silk_nlsf_to_lpc(mix,c.order)
         }
-        k.lpc0_q12 = silk_nlsf_to_lpc(mix, c.order)
     }
-    c.prev_nlsf = nlsf
+    c.prev_nlsf=nlsf
+    c.prev_lpc=k.lpc1_q12
+    c.prev_nlsf_ix=c.ix.nlsf
     if c.lost != 0 {
         silk_widen16(mut k.lpc0_q12, c.order, 63570)
         silk_widen16(mut k.lpc1_q12, c.order, 63570)

@@ -53,5 +53,17 @@ pub fn main() -> u8 needs {std.sys.Stdio} fails {std.sys.IoError} {
             }
         }
     }
+    for order in [10u64,16] {
+        for trial in 0..4096u64 {
+            let lpc=[0i16;16]
+            let seed:u32=0x6a97612f+trial.to_u32()
+            for k in 0..order {
+                seed=celt_rand(seed)
+                lpc[k]=(((seed>>16).to_i32()-32768)>>(trial%12).to_i32()).to_i16()
+            }
+            let gain=silk_lpc_inverse_gain(lpc,order).to_u32().to_u64()
+            std.sys.Stdio.write_out(std.bytes.of_str("0 0 $order $trial $gain\n"))?
+        }
+    }
     0
 }

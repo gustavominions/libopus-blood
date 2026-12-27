@@ -59,6 +59,8 @@ struct SilkChannel {
     lag_prev: i32 = 0
     last_gain: i32 = 0
     prev_nlsf: [i16; 16] = [0; 16]
+    prev_lpc: [i16; 16] = [0; 16]
+    prev_nlsf_ix: [i32; 17] = [0; 17]
     ec_prev_signal: i32 = 0
     ec_prev_lag: i32 = 0
     prev_signal: i32 = 0
@@ -113,6 +115,8 @@ priv fn silk_channel_snapshot(mut dst:SilkChannel,src:SilkChannel) {
     dst.lag_prev=src.lag_prev
     dst.last_gain=src.last_gain
     dst.prev_nlsf=src.prev_nlsf.clone()
+    dst.prev_lpc=src.prev_lpc.clone()
+    dst.prev_nlsf_ix=src.prev_nlsf_ix.clone()
     dst.ec_prev_signal=src.ec_prev_signal
     dst.ec_prev_lag=src.ec_prev_lag
     dst.prev_signal=src.prev_signal

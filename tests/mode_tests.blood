@@ -4027,3 +4027,45 @@ test "fixed qext fades use the precise window coefficient" {
     }
     assert distinct
 }
+
+test "silk filter cache preserves interpolation and loss widening" {
+    let c=SilkChannel {}
+    for fs in [8i32,16,12,16] {
+        c.set_rate(fs,4,48)
+        for frame in 0..16u64 {
+            c.ix.nlsf=[0;17]
+            c.ix.nlsf[0]=(frame/3%4).to_i32()
+            for j in 1..c.order+1 {c.ix.nlsf[j]=((j+frame/3)%3).to_i32()-1}
+            c.ix.nlsf_interp=(frame%5).to_i32()
+            c.lost=if frame%4==0 {2} else {0}
+            let old=c.prev_nlsf
+            let nlsf=silk_nlsf(c.order,c.ix.nlsf)
+            let last=silk_nlsf_to_lpc(nlsf,c.order)
+            let first=last
+            if !c.first_after_reset&&c.ix.nlsf_interp<4 {
+                let mix=[0i16;16]
+                for j in 0..c.order {
+                    let p=old[j].to_i32()
+                    mix[j]=(p+((c.ix.nlsf_interp*(nlsf[j].to_i32()-p))>>2)).to_i16()
+                }
+                first=silk_nlsf_to_lpc(mix,c.order)
+            }
+            let expected=last
+            if c.lost!=0 {
+                silk_widen16(mut first,c.order,63570)
+                silk_widen16(mut expected,c.order,63570)
+            }
+            let actual=silk_control(mut c,false)
+            assert actual.lpc1_q12==expected&&actual.lpc0_q12==first
+            assert c.prev_nlsf==nlsf&&c.prev_lpc==last&&c.prev_nlsf_ix==c.ix.nlsf
+            if frame==5 {
+                c.osce.push(OsceDecodeState {})
+                let copy=SilkChannel {}
+                silk_channel_snapshot(mut copy,c)
+                assert copy.prev_nlsf==c.prev_nlsf&&copy.prev_lpc==c.prev_lpc&&copy.prev_nlsf_ix==c.prev_nlsf_ix
+                c.osce.clear()
+            }
+            c.first_after_reset=false
+        }
+    }
+}

@@ -12,9 +12,21 @@ static uint64_t digest(const int32_t *x,int n,uint64_t h)
 
 int main(void)
 {
-    int len,parts,p,trial,count=0;
+    int len,parts,p,trial,count=0,gains=0;
     uint64_t expected;
     while(scanf("%d %d %d %d %" SCNu64,&len,&parts,&p,&trial,&expected)==5) {
+        if (!len) {
+            int16_t lpc[16]={0};
+            uint32_t seed=0x6a97612fu+trial;
+            for(int k=0;k<p;k++) {
+                seed=1664525u*seed+1013904223u;
+                lpc[k]=((int32_t)(seed>>16)-32768)>>(trial%12);
+            }
+            uint64_t gain=(uint32_t)silk_LPC_inverse_pred_gain_c(lpc,p);
+            if(gain!=expected) {fprintf(stderr,"silk inverse gain %d %d %" PRIu64 "/%" PRIu64 "\n",p,trial,gain,expected);return 2;}
+            gains++;
+            continue;
+        }
         int16_t x[384],win[120],rc[24];
         int32_t ac[25],a[24],r[24],scale,scale2,e,e2,nrg,q;
         uint32_t seed=0x18ead11f+trial;
@@ -45,5 +57,6 @@ int main(void)
         count++;
     }
     printf("%d fixed SILK LPC configurations match native exactly\n",count);
-    return count==0;
+    printf("%d inverse gain configurations match native exactly\n",gains);
+    return count==0||gains!=8192;
 }
