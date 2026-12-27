@@ -6125,3 +6125,63 @@ test "neural convolution preserves dilated input history" {
         }
     }
 }
+
+@overflow(wrap)
+priv fn qext_round_float_reference(x:[f32],mut y:[i32],base:[i32],k:i32,up:i32,margin:i32,first:bool) -> bool {
+    let round=[0.0f32;208]
+    let sum:i32=0
+    for i in 0..x.len() {
+        let v=k.to_f32()*x[i]
+        let iy=(v.to_f64()+0.5).floor().to_i32()
+        y[i]=if first {iy} else {fix_limit(iy,up*base[i]-up+1,up*base[i]+up-1)}
+        round[i]=v-iy.to_f32()
+        sum+=y[i]
+    }
+    if fix_abs(sum-k)>32 {return false}
+    let dir:i32=if sum<k {1} else {-1}
+    while sum!=k {
+        let value=-1000000.0f32*dir.to_f32()
+        let at:u64=0
+        for i in 0..x.len() {
+            if (round[i]-value)*dir.to_f32()>0.0&&(first||fix_abs(y[i]-up*base[i])<margin-1)&&!(dir<0&&y[i]==0) {value=round[i];at=i}
+        }
+        y[at]+=dir
+        round[at]-=dir.to_f32()
+        sum+=dir
+    }
+    true
+}
+
+test "qext rounding preserves correction order" {
+    let seed=0x6c798138u32
+    for n in [2u64,7,8,15,16,17,23,24,31,32,63,64,95,96,127,128,207,208] {
+        let x=[0.0f32;208]
+        let a=[0i32;208]
+        let b=[0i32;208]
+        let c=[0i32;208]
+        let d=[0i32;208]
+        for trial in 0..128u64 {
+            let sum=0.0f32
+            for i in 0..n {
+                seed=celt_rand(seed)
+                x[i]=if trial%4==0 {1.0} else if trial%4==1 {if i%3==0 {1.0} else {0.0}} else {((seed>>16)+1).to_f32()/65536.0}
+                sum+=x[i]
+            }
+            for i in 0..n {x[i]/=sum}
+            let k=[1i32,3,7,9,15,17,23,31,33,47,63,97,127,159,191,207][trial%16]
+            let ok=qext_round_float_reference(x[..n],mut a[..n],[],k,1,k+1,true)
+            let got=qext_round_float(x[..n],mut b[..n],[],k,1,k+1,true)
+            assert ok==got
+            for i in 0..n {assert a[i]==b[i]}
+            if ok {
+                for up in [3i32,7,31,127,511] {
+                    let k1=up*k
+                    let ok2=qext_round_float_reference(x[..n],mut c[..n],a[..n],k1,up,up,false)
+                    let got2=qext_round_float(x[..n],mut d[..n],b[..n],k1,up,up,false)
+                    assert ok2==got2
+                    for i in 0..n {assert c[i]==d[i]}
+                }
+            }
+        }
+    }
+}
