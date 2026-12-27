@@ -1198,3 +1198,76 @@ test "pitch history survives serial and parallel encoding changes" {
         }
     }
 }
+
+test "parallel surround analysis preserves serial masks and history" {
+    provide {std.tasks.PoolTasks} {
+        let seed=0x72b01f1du32
+        for rate in [16000u64,48000,96000] {
+            let modes=Vec.new<CeltMode>()
+            if rate==96000 {
+                if celt_mode_new_qext(96000,1920) is .Some(m) {modes.push(m)} else {assert false;return}
+            }
+            for ch in [4u64,6,7,8] {for ms in [10u64,20,60,120] {
+                let n=rate*ms/1000
+                let a=SurroundState {}
+                let b=SurroundState {}
+                let pcm=Vec.filled(n*ch,0i16)
+                let res=Vec.filled(n*ch,0i32)
+                let fp=Vec.filled(n*ch,0f32)
+                for f in 0..3u64 {
+                    for i in 0..pcm.len() {
+                        seed=celt_rand(seed)
+                        pcm[i]=seed.to_i16()
+                        res[i]=((seed>>8).to_i32()-8388608)
+                        fp[i]=res[i].to_f32()/8388608.0
+                    }
+                    if f==0 {
+                        surround_analysis_mode(mut a,modes,ch,rate,n,pcm,[],[])
+                        surround_analysis_parallel(mut b,modes,ch,rate,n,pcm,[],[])
+                    } else if f==1 {
+                        surround_analysis_mode(mut a,modes,ch,rate,n,[],[],res)
+                        surround_analysis_parallel(mut b,modes,ch,rate,n,[],[],res)
+                    } else {
+                        surround_analysis_mode(mut a,modes,ch,rate,n,[],fp,[])
+                        surround_analysis_parallel(mut b,modes,ch,rate,n,[],fp,[])
+                    }
+                    for i in 0..a.overlap.len() {assert a.overlap[i].to_bits()==b.overlap[i].to_bits()}
+                    for i in 0..a.preemph.len() {assert a.preemph[i].to_bits()==b.preemph[i].to_bits()}
+                    for i in 0..a.mask.len() {assert a.mask[i].to_bits()==b.mask[i].to_bits()}
+                }
+            }}
+        }
+    }
+}
+
+test "fixed parallel surround analysis preserves serial masks and history" {
+    provide {std.tasks.PoolTasks} {
+        let seed=0x5c791be3u32
+        for rate in [16000u64,48000,96000] {
+            let e=match OpusFixedEncoder.new_qext(rate,1,.LowDelay,true) {.Some(v)=>v,_=>{assert false;return}}
+            let mode=celt_mode_view(e.mode,CELT_STATIC_MODE_TABLES)
+            for ch in [4u64,6,7,8] {for ms in [10u64,20,60,120] {
+                let n=rate*ms/1000
+                let a=FixedSurroundState {}
+                let b=FixedSurroundState {}
+                let pcm=Vec.filled(n*ch,0i16)
+                let res=Vec.filled(n*ch,0i32)
+                for f in 0..4u64 {
+                    for i in 0..pcm.len() {
+                        seed=celt_rand(seed)
+                        pcm[i]=seed.to_i16()
+                        res[i]=((seed>>8).to_i32()-8388608)
+                    }
+                    if f%2==0 {
+                        fixed_surround_input(mut a,mode,e.mdct,ch,rate,n,pcm,[])
+                        fixed_surround_parallel(mut b,mode,e.mdct,ch,rate,n,pcm,[])
+                    } else {
+                        fixed_surround_input(mut a,mode,e.mdct,ch,rate,n,[],res)
+                        fixed_surround_parallel(mut b,mode,e.mdct,ch,rate,n,[],res)
+                    }
+                    assert a.overlap==b.overlap&&a.preemph==b.preemph&&a.mask==b.mask
+                }
+            }}
+        }
+    }
+}

@@ -801,7 +801,7 @@ priv fn fixed_multi_encode_parallel_into(mut e:OpusFixedMultiEncoder,pcm:[i16],r
     let minimum=if surround {if samples>=e.rate/100||(width>=4&&e.streams>=4&&e.rate>=48000&&(samples>=e.rate/200||e.channels==8)) {3u64} else {8u64}} else if samples>=e.rate/50 {if independent {4u64} else {8u64}} else if samples>=e.rate/100 {16u64} else {32u64}
     if samples<64||e.streams<minimum {return fixed_multi_encode_mixed_into(mut e,pcm,res,fp,projection,dimension,false,mut out)}
     for i in 0..std.num.min(fp.len(),samples*channels) {if !fp[i].is_finite() {return .None}}
-    fixed_multi_prepare_surround(mut e,samples,pcm,res,fp)
+    fixed_multi_prepare_surround_parallel(mut e,samples,pcm,res,fp)
     if dimension==0 {return fixed_multi_encode_streams_parallel_into(mut e,pcm,res,fp,length,samples,false,mut out)}
     if e.mixed.len()<samples*channels {e.mixed=Vec.filled(samples*channels,0i32)}
     if channels<64 {
@@ -1040,38 +1040,59 @@ priv fn fixed_multi_encode_mixed(mut e:OpusFixedMultiEncoder,pcm:[i16],res:[i32]
     .Some(out)
 }
 
+priv fn fixed_multi_apply_surround(mut e:OpusFixedMultiEncoder) {
+    for stream in 0..e.streams {
+        let first=if stream<e.coupled {2*stream} else {stream+e.coupled}
+        let coded:u64=if stream<e.coupled {2} else {1}
+        e.encoders[stream].state.energy_masking=true
+        e.encoders[stream].state.celt.has_mask=true
+        for c in 0..coded {
+            let source=e.sources[first+c]
+            for i in 0..21u64 {e.encoders[stream].state.celt.mask[c*21+i]=e.surround.mask[source*21+i]}
+        }
+    }
+}
+
+priv fn fixed_surround_convert(mut e:OpusFixedMultiEncoder,samples:u64,res:[i32],fp:[f32])->u64 {
+    let n=samples*e.channels
+    if !fp.is_empty() {
+        if e.res24 {
+            if e.mixed.len()<n {e.mixed=Vec.filled(n,0i32)}
+            for i in 0..n {e.mixed[i]=opus_to_i24(fp[i])}
+            return 2
+        }
+        if e.surround16.len()<n {e.surround16=Vec.filled(n,0i16)}
+        for i in 0..n {e.surround16[i]=opus_to_i16(fp[i]).to_i16()}
+        return 3
+    }
+    if res.is_empty() {return 0}
+    if e.res24 {return 1}
+    if e.surround16.len()<n {e.surround16=Vec.filled(n,0i16)}
+    for i in 0..n {e.surround16[i]=opus_fixed_res16(fix_limit(res[i],-16777216,16777216),true)}
+    3
+}
+
 priv fn fixed_multi_prepare_surround(mut e:OpusFixedMultiEncoder,samples:u64,pcm:[i16],res:[i32],fp:[f32]) {
     if e.family==1&&e.channels>2&&e.application!=.SilkOnly {
-        if !fp.is_empty() {
-            if e.res24 {
-                let n=samples*e.channels
-                if e.mixed.len()<n {e.mixed=Vec.filled(n,0i32)}
-                for i in 0..n {e.mixed[i]=opus_to_i24(fp[i])}
-                fixed_surround_input(mut e.surround,celt_mode_view(e.encoders[0].mode,CELT_STATIC_MODE_TABLES),e.encoders[0].mdct,e.channels,e.rate,samples,[],e.mixed[..n])
-            } else {
-                let n=samples*e.channels
-                if e.surround16.len()<n {e.surround16=Vec.filled(n,0i16)}
-                for i in 0..n {e.surround16[i]=opus_to_i16(fp[i]).to_i16()}
-                fixed_surround_analysis(mut e.surround,celt_mode_view(e.encoders[0].mode,CELT_STATIC_MODE_TABLES),e.encoders[0].mdct,e.channels,e.rate,samples,e.surround16[..n])
-            }
-        } else if res.is_empty() {fixed_surround_analysis(mut e.surround,celt_mode_view(e.encoders[0].mode,CELT_STATIC_MODE_TABLES),e.encoders[0].mdct,e.channels,e.rate,samples,pcm)}
-        else if e.res24 {fixed_surround_input(mut e.surround,celt_mode_view(e.encoders[0].mode,CELT_STATIC_MODE_TABLES),e.encoders[0].mdct,e.channels,e.rate,samples,[],res)}
-        else {
-            let n=samples*e.channels
-            if e.surround16.len()<n {e.surround16=Vec.filled(n,0i16)}
-            for i in 0..n {e.surround16[i]=opus_fixed_res16(fix_limit(res[i],-16777216,16777216),true)}
-            fixed_surround_analysis(mut e.surround,celt_mode_view(e.encoders[0].mode,CELT_STATIC_MODE_TABLES),e.encoders[0].mdct,e.channels,e.rate,samples,e.surround16[..n])
-        }
-        for stream in 0..e.streams {
-            let first=if stream<e.coupled {2*stream} else {stream+e.coupled}
-            let coded:u64=if stream<e.coupled {2} else {1}
-            e.encoders[stream].state.energy_masking=true
-            e.encoders[stream].state.celt.has_mask=true
-            for c in 0..coded {
-                let source=e.sources[first+c]
-                for i in 0..21u64 {e.encoders[stream].state.celt.mask[c*21+i]=e.surround.mask[source*21+i]}
-            }
-        }
+        let kind=fixed_surround_convert(mut e,samples,res,fp)
+        let n=samples*e.channels
+        let a=if kind==0 {pcm} else if kind==3 {e.surround16[..n]} else {pcm[..0]}
+        let b=if kind==1 {res} else if kind==2 {e.mixed[..n]} else {res[..0]}
+        fixed_surround_input(mut e.surround,celt_mode_view(e.encoders[0].mode,CELT_STATIC_MODE_TABLES),e.encoders[0].mdct,e.channels,e.rate,samples,a,b)
+        fixed_multi_apply_surround(mut e)
+    }
+}
+
+priv fn fixed_multi_prepare_surround_parallel(mut e:OpusFixedMultiEncoder,samples:u64,pcm:[i16],res:[i32],fp:[f32]) needs {std.tasks.Tasks} {
+    if e.family==1&&e.channels>2&&e.application!=.SilkOnly {
+        let kind=fixed_surround_convert(mut e,samples,res,fp)
+        let n=samples*e.channels
+        let a=if kind==0 {pcm} else if kind==3 {e.surround16[..n]} else {pcm[..0]}
+        let b=if kind==1 {res} else if kind==2 {e.mixed[..n]} else {res[..0]}
+        if std.tasks.Tasks.width()>=3&&(samples>=e.rate*60/1000||e.rate==96000&&samples>=e.rate/50) {
+            fixed_surround_parallel(mut e.surround,celt_mode_view(e.encoders[0].mode,CELT_STATIC_MODE_TABLES),e.encoders[0].mdct,e.channels,e.rate,samples,a,b)
+        } else {fixed_surround_input(mut e.surround,celt_mode_view(e.encoders[0].mode,CELT_STATIC_MODE_TABLES),e.encoders[0].mdct,e.channels,e.rate,samples,a,b)}
+        fixed_multi_apply_surround(mut e)
     }
 }
 

@@ -6,6 +6,7 @@ priv struct FixedSurroundState {
     overlap:[i32;1920]=[0;1920]
     preemph:[i32;8]=[0;8]
     mask:[i32;168]=[0;168]
+    parallel:Vec<FixedSurroundGroup>=Vec.new<FixedSurroundGroup>()
 }
 
 @overflow(wrap)
@@ -24,63 +25,140 @@ priv fn fixed_surround_analysis(mut s:FixedSurroundState,mode:CeltModeView,m:Cel
     fixed_surround_input(mut s,mode,m,channels,rate,samples,pcm,[])
 }
 
-@overflow(wrap)
-priv fn fixed_surround_input(mut s:FixedSurroundState,mode:CeltModeView,m:CeltFixedMdct,channels:u64,rate:u64,samples:u64,pcm:[i16],res:[i32]) {
+@derive(Copy)
+priv struct FixedSurroundChannel {
+    overlap:[i32;240]=[0;240]
+    preemph:i32=0
+    log:[i32;21]=[0;21]
+}
 
-    let pos:[u64;8]=match channels {4=>[1,3,1,3,0,0,0,0],7=>[1,2,3,1,3,2,0,0],8=>[1,2,3,1,3,1,3,0],_=>[1,2,3,1,3,0,0,0]}
+priv struct FixedSurroundWork {
+    x:[i32;11760]=[0;11760]
+    freq:[i32;1920]=[0;1920]
+    mdct:CeltFixedMdctScratch=CeltFixedMdctScratch {}
+}
+
+priv struct FixedSurroundGroup {
+    start:u64=0
+    size:u64=0
+    work:FixedSurroundWork=FixedSurroundWork {}
+    items:[FixedSurroundChannel;3]=[FixedSurroundChannel {};3]
+}
+
+@inline(always)
+@overflow(wrap)
+priv fn fixed_surround_channel(mut k:FixedSurroundWork,mode:CeltModeView,m:CeltFixedMdct,channels:u64,rate:u64,samples:u64,c:u64,pos:u64,mut history:[i32],preemph:i32,mut log:[i32],pcm:[i16],res:[i32])->i32 {
     let scale=if rate==96000 {2u64} else {1u64}
     let up=48000*scale/rate
     let n=samples*up
     let overlap=120*scale
     let size=std.num.min(n,960*scale)
     let lm:u64=match size/scale {120=>0,240=>1,480=>2,_=>3}
-    let x=[0i32;11760]
-    let freq=[0i32;1920]
-    let k=CeltFixedMdctScratch {}
+    for i in 0..overlap {k.x[i]=history[i]}
+    let state=if res.is_empty() {celt_fixed_preemphasis_mode(mode.rate,m.qext,pcm[c..],mut k.x[overlap..n+overlap],channels,up,preemph)}
+        else {celt_fixed_preemphasis24_mode(mode.rate,m.qext,res[c..],mut k.x[overlap..n+overlap],channels,up,preemph)}
+    if pos==0 {
+        for i in 0..21u64 {log[i]=0}
+        for i in 0..overlap {history[i]=k.x[n+i]}
+        return state
+    }
+    let energy=[0i32;21]
+    for frame in 0..n/size {
+        let _=celt_fixed_mdct_forward(m,mut k.mdct,k.x[frame*size..frame*size+size+overlap],lm,mut k.freq[..size])
+        if up!=1 {
+            for i in 0..size/up {k.freq[i]*=up.to_i32()}
+            for i in size/up..size {k.freq[i]=0}
+        }
+        let temp=[0i32;21]
+        celt_fixed_band_energy(mode,k.freq,mut temp,21,1,lm)
+        for i in 0..21u64 {energy[i]=fix_max(energy[i],temp[i])}
+    }
+    celt_fixed_amp_log_mode(energy,mut log,21,21,21,1,m.qext)
+    for i in 1..21u64 {log[i]=fix_max(log[i],log[i-1]-CELT_FIX_UNIT)}
+    let i:u64=20
+    while i>0 {i-=1;log[i]=fix_max(log[i],log[i+1]-2*CELT_FIX_UNIT)}
+    for i in 0..overlap {history[i]=k.x[n+i]}
+    state
+}
+
+@overflow(wrap)
+priv fn fixed_surround_masks(mut values:[i32],channels:u64,pos:[u64;8]) {
     let mask=[-28*CELT_FIX_UNIT;63]
     for c in 0..channels {
-        for i in 0..overlap {x[i]=s.overlap[c*overlap+i]}
-        s.preemph[c]=if res.is_empty() {celt_fixed_preemphasis_mode(mode.rate,m.qext,pcm[c..],mut x[overlap..n+overlap],channels,up,s.preemph[c])}
-            else {celt_fixed_preemphasis24_mode(mode.rate,m.qext,res[c..],mut x[overlap..n+overlap],channels,up,s.preemph[c])}
-        if pos[c]==0 {
-            for i in 0..21u64 {s.mask[c*21+i]=0}
-            for i in 0..overlap {s.overlap[c*overlap+i]=x[n+i]}
-            continue
-        }
-        let energy=[0i32;21]
-        for frame in 0..n/size {
-            let _=celt_fixed_mdct_forward(m,mut k,x[frame*size..frame*size+size+overlap],lm,mut freq[..size])
-            if up!=1 {
-                for i in 0..size/up {freq[i]*=up.to_i32()}
-                for i in size/up..size {freq[i]=0}
-            }
-            let temp=[0i32;21]
-            celt_fixed_band_energy(mode,freq,mut temp,21,1,lm)
-            for i in 0..21u64 {energy[i]=fix_max(energy[i],temp[i])}
-        }
-        let log=[0i32;21]
-        celt_fixed_amp_log_mode(energy,mut log,21,21,21,1,m.qext)
-        for i in 1..21u64 {log[i]=fix_max(log[i],log[i-1]-CELT_FIX_UNIT)}
-        let i:u64=20
-        while i>0 {i-=1;log[i]=fix_max(log[i],log[i+1]-2*CELT_FIX_UNIT)}
         for i in 0..21u64 {
-            s.mask[c*21+i]=log[i]
-            if pos[c]==1 {mask[i]=fixed_surround_logsum(mask[i],log[i])}
-            if pos[c]==3 {mask[42+i]=fixed_surround_logsum(mask[42+i],log[i])}
+            let v=values[c*21+i]
+            if pos[c]==1 {mask[i]=fixed_surround_logsum(mask[i],v)}
+            if pos[c]==3 {mask[42+i]=fixed_surround_logsum(mask[42+i],v)}
             if pos[c]==2 {
-                mask[i]=fixed_surround_logsum(mask[i],log[i]-(CELT_FIX_UNIT>>1))
-                mask[42+i]=fixed_surround_logsum(mask[42+i],log[i]-(CELT_FIX_UNIT>>1))
+                mask[i]=fixed_surround_logsum(mask[i],v-(CELT_FIX_UNIT>>1))
+                mask[42+i]=fixed_surround_logsum(mask[42+i],v-(CELT_FIX_UNIT>>1))
             }
         }
-        for i in 0..overlap {s.overlap[c*overlap+i]=x[n+i]}
     }
     for i in 0..21u64 {mask[21+i]=fix_min(mask[i],mask[42+i])}
     let offset=celt_fix_log2(32768/(channels-1).to_i32())>>1
     for c in 0..channels {
-        for i in 0..21u64 {
-            s.mask[c*21+i]=if pos[c]==0 {0} else {s.mask[c*21+i]-mask[(pos[c]-1)*21+i]-offset}
+        for i in 0..21u64 {values[c*21+i]=if pos[c]==0 {0} else {values[c*21+i]-mask[(pos[c]-1)*21+i]-offset}}
+    }
+}
+
+@overflow(wrap)
+priv fn fixed_surround_input(mut s:FixedSurroundState,mode:CeltModeView,m:CeltFixedMdct,channels:u64,rate:u64,samples:u64,pcm:[i16],res:[i32]) {
+    let pos=surround_positions(channels)
+    let overlap=if rate==96000 {240u64} else {120u64}
+    let k=FixedSurroundWork {}
+    for c in 0..channels {
+        let pre=s.preemph[c]
+        s.preemph[c]=fixed_surround_channel(mut k,mode,m,channels,rate,samples,c,pos[c],mut s.overlap[c*overlap..(c+1)*overlap],pre,mut s.mask[c*21..(c+1)*21],pcm,res)
+    }
+    fixed_surround_masks(mut s.mask,channels,pos)
+}
+
+@overflow(wrap)
+priv fn fixed_surround_parallel(mut s:FixedSurroundState,mode:CeltModeView,m:CeltFixedMdct,channels:u64,rate:u64,samples:u64,pcm:[i16],res:[i32]) needs {std.tasks.Tasks} {
+    let pos=surround_positions(channels)
+    let overlap=if rate==96000 {240u64} else {120u64}
+    let width=std.tasks.Tasks.width()
+    if width<3 {fixed_surround_input(mut s,mode,m,channels,rate,samples,pcm,res);return}
+    let chunk=(channels+width-1)/width
+    let count=(channels+chunk-1)/chunk
+    let groups=std.mem.take(mut s.parallel)
+    if groups.cap()<count {groups=Vec.with_capacity<FixedSurroundGroup>(count)}
+    while groups.len()<count {groups.push(FixedSurroundGroup {})}
+    for g in 0..count {
+        let start=g*chunk
+        let size=std.num.min(chunk,channels-start)
+        groups[g].start=start
+        groups[g].size=size
+        for i in 0..size {
+            let c=start+i
+            for j in 0..overlap {groups[g].items[i].overlap[j]=s.overlap[c*overlap+j]}
+            groups[g].items[i].preemph=s.preemph[c]
         }
     }
+    std.tasks.par_for_chunks_mut(mut groups[..count],1,|_,mut items| {
+        for g in 0..items.len() {
+            let start=items[g].start
+            for i in 0..items[g].size {
+                let c=start+i
+                let item=items[g].items[i]
+                let pre=item.preemph
+                item.preemph=fixed_surround_channel(mut items[g].work,mode,m,channels,rate,samples,c,pos[c],mut item.overlap[..overlap],pre,mut item.log,pcm,res)
+                items[g].items[i]=item
+            }
+        }
+    })
+    for g in 0..count {
+        let start=groups[g].start
+        for i in 0..groups[g].size {
+            let c=start+i
+            for j in 0..overlap {s.overlap[c*overlap+j]=groups[g].items[i].overlap[j]}
+            s.preemph[c]=groups[g].items[i].preemph
+            for j in 0..21u64 {s.mask[c*21+j]=groups[g].items[i].log[j]}
+        }
+    }
+    s.parallel=groups
+    fixed_surround_masks(mut s.mask,channels,pos)
 }
 
 priv struct FixedSurroundRate {

@@ -349,6 +349,7 @@ priv struct SurroundState {
     overlap: [f32; 1920] = [0.0; 1920]
     preemph: [f32; 8] = [0.0; 8]
     mask: [f32; 168] = [0.0; 168]
+    parallel:Vec<SurroundGroup>=Vec.new<SurroundGroup>()
 }
 
 priv fn surround_logsum(a: f32, b: f32) -> f32 {
@@ -369,112 +370,210 @@ priv fn surround_analysis(mut s: SurroundState, channels: u64, rate: u64, sample
     surround_analysis_mode(mut s,modes,channels,rate,samples,pcm16,pcmf,pcm24)
 }
 
-@overflow(wrap)
-priv fn surround_analysis_mode(mut s:SurroundState,modes:Vec<CeltMode>,channels:u64,rate:u64,samples:u64,pcm16:[i16],pcmf:[f32],pcm24:[i32]) {
-    let pos: [u64; 8] = match channels {
-        4 => [1,3,1,3,0,0,0,0]
-        7 => [1,2,3,1,3,2,0,0]
-        8 => [1,2,3,1,3,1,3,0]
-        _ => [1,2,3,1,3,0,0,0]
+@derive(Copy)
+priv struct SurroundChannel {
+    overlap:[f32;240]=[0.0;240]
+    preemph:f32=0.0
+    log:[f32;21]=[0.0;21]
+}
+
+priv struct SurroundWork {
+    x:[f32;11760]=[0.0;11760]
+    freq:[f32;1920]=[0.0;1920]
+    fft:CeltFft=CeltFft {}
+    transform:CeltTransform=CeltTransform {}
+}
+
+priv struct SurroundGroup {
+    start:u64=0
+    size:u64=0
+    work:SurroundWork=SurroundWork {}
+    items:[SurroundChannel;3]=[SurroundChannel {};3]
+}
+
+priv fn surround_positions(channels:u64)->[u64;8] {
+    match channels {
+        4=>[1,3,1,3,0,0,0,0],
+        7=>[1,2,3,1,3,2,0,0],
+        8=>[1,2,3,1,3,1,3,0],
+        _=>[1,2,3,1,3,0,0,0]
     }
+}
+
+@inline(always)
+@overflow(wrap)
+priv fn surround_channel(mut k:SurroundWork,modes:[CeltMode],channels:u64,rate:u64,samples:u64,c:u64,pos:u64,mut history:[f32],preemph:f32,mut log:[f32],pcm16:[i16],pcmf:[f32],pcm24:[i32])->f32 {
     let scale=if rate==96000 {2u64} else {1u64}
     let up=48000*scale/rate
     let n=samples*up
     let overlap=120*scale
     let half=std.num.min(n,960*scale)
     let lm:u64=match half/scale {120=>0,240=>1,480=>2,_=>3}
-    let x=[0.0f32;11760]
-    let freq=[0.0f32;1920]
-    let fft=CeltFft {}
-    let transform=CeltTransform {}
-
-    let mask = [-28.0f32; 63]
-    for c in 0..channels {
-        opus_copy(mut x[..overlap],s.overlap[c*overlap..(c+1)*overlap])
-        let m = s.preemph[c]
+    opus_copy(mut k.x[..overlap],history)
+    let m = preemph
+    if scale==2 {
+        let pre=modes[0].preemph
+        let at=c
+        for i in 0..n {
+            let v=if pcm16.len()!=0 {pcm16[at].to_f32()} else if pcm24.len()!=0 {pcm24[at].to_f32()/256.0} else {pcmf[at]*32768.0}
+            let t=pre[2]*std.f32.max(-65536.0,std.f32.min(65536.0,v))
+            k.x[overlap+i]=t+m
+            m=pre[1]*k.x[overlap+i]-pre[0]*t
+            at+=channels
+        }
+    } else if up==1 {
+        let at=c
+        let i=0u64
+        while i+8<=n {
+            let v=if !pcm16.is_empty() {
+                std.simd.i32x8.to_f32(std.simd.i32x8.widen_i16(std.simd.i16x8.from_array([pcm16[at],pcm16[at+channels],pcm16[at+2*channels],pcm16[at+3*channels],pcm16[at+4*channels],pcm16[at+5*channels],pcm16[at+6*channels],pcm16[at+7*channels]])))
+            } else if !pcm24.is_empty() {
+                std.simd.i32x8.to_f32(std.simd.i32x8.from_array([pcm24[at],pcm24[at+channels],pcm24[at+2*channels],pcm24[at+3*channels],pcm24[at+4*channels],pcm24[at+5*channels],pcm24[at+6*channels],pcm24[at+7*channels]]))*std.simd.f32x8.splat(1.0/256.0)
+            } else {
+                std.simd.f32x8.from_array([pcmf[at],pcmf[at+channels],pcmf[at+2*channels],pcmf[at+3*channels],pcmf[at+4*channels],pcmf[at+5*channels],pcmf[at+6*channels],pcmf[at+7*channels]])*std.simd.f32x8.splat(32768.0)
+            }
+            let next=std.simd.f32x8.to_array(v*std.simd.f32x8.splat(0.85000610))
+            let prev=std.simd.f32x8.from_array([m,next[0],next[1],next[2],next[3],next[4],next[5],next[6]])
+            std.simd.f32x8.store_slice(v-prev,mut k.x,overlap+i)
+            m=next[7]
+            at+=8*channels
+            i+=8
+        }
+        while i<n {
+            let v=if pcm16.len()!=0 {pcm16[at].to_f32()} else if pcm24.len()!=0 {pcm24[at].to_f32()/256.0} else {pcmf[at]*32768.0}
+            k.x[overlap+i]=v-m
+            m=0.85000610*v
+            at+=channels
+            i+=1
+        }
+    } else {
+        let at=c
+        let i=overlap
+        for _ in 0..samples {
+            let v=if pcm16.len()!=0 {pcm16[at].to_f32()} else if pcm24.len()!=0 {pcm24[at].to_f32()/256.0} else {pcmf[at]*32768.0}
+            k.x[i]=v-m
+            m=0.85000610*v
+            k.x[i+1]=0.0-m
+            for j in 2..up {k.x[i+j]=0.0}
+            m=0.0
+            at+=channels
+            i+=up
+        }
+    }
+    if !(celt_energy(k.x[..n+overlap]) < 1.0e18) {
+        opus_zero(mut k.x[..n+overlap])
+        m = 0.0
+    }
+    if pos==0 {
+        opus_zero(mut log)
+        opus_copy(mut history,k.x[n..n+overlap])
+        return m
+    }
+    let energy = [0.0f32; 21]
+    for block in 0..n/half {
         if scale==2 {
-            let pre=modes[0].preemph
-            let at=c
-            for i in 0..n {
-                let v=if pcm16.len()!=0 {pcm16[at].to_f32()} else if pcm24.len()!=0 {pcm24[at].to_f32()/256.0} else {pcmf[at]*32768.0}
-                let t=pre[2]*std.f32.max(-65536.0,std.f32.min(65536.0,v))
-                x[overlap+i]=t+m
-                m=pre[1]*x[overlap+i]-pre[0]*t
-                at+=channels
-            }
-        } else if up==1 {
-            let at=c
-            for i in 0..n {
-                let v=if pcm16.len()!=0 {pcm16[at].to_f32()} else if pcm24.len()!=0 {pcm24[at].to_f32()/256.0} else {pcmf[at]*32768.0}
-                x[overlap+i]=v-m
-                m=0.85000610*v
-                at+=channels
-            }
-        } else {
-            let at=c
-            let i=overlap
-            for _ in 0..samples {
-                let v=if pcm16.len()!=0 {pcm16[at].to_f32()} else if pcm24.len()!=0 {pcm24[at].to_f32()/256.0} else {pcmf[at]*32768.0}
-                x[i]=v-m
-                m=0.85000610*v
-                x[i+1]=0.0-m
-                for j in 2..up {x[i+j]=0.0}
-                m=0.0
-                at+=channels
-                i+=up
-            }
-        }
-        if !(celt_energy(x[..n+overlap]) < 1.0e18) {
-            opus_zero(mut x[..n+overlap])
-            m = 0.0
-        }
-        s.preemph[c] = m
-        if pos[c]==0 {
-            opus_zero(mut s.mask[c*21..(c+1)*21])
-            opus_copy(mut s.overlap[c*overlap..(c+1)*overlap],x[n..n+overlap])
-            continue
-        }
-        let energy = [0.0f32; 21]
-        for block in 0..n/half {
-            if scale==2 {
-                let _=celt_transform_forward(celt_mode_view(modes[0],CELT_STATIC_MODE_TABLES),mut transform,x[block*half..block*half+half+overlap],lm,mut freq[..half])
-            } else {celt_mdct(mut fft,x[block*half..],half,mut freq,0,1)}
-            if up != 1 {
-                celt_scale(mut freq[..half/up],up.to_f32())
-                opus_zero(mut freq[half/up..half])
-            }
-            for i in 0..21u64 {
-                let a = CELT_EBAND5MS[i].to_u64()<<lm
-                let b = CELT_EBAND5MS[i+1].to_u64()<<lm
-                energy[i] = std.f32.max(energy[i],(1.0e-27+celt_energy(freq[a..b])).sqrt())
-            }
-        }
-        let log = [0.0f32; 21]
-        for i in 0..21u64 { log[i] = celt_log2(energy[i])-CELT_EMEANS[i] }
-        for i in 1..21u64 { log[i] = std.f32.max(log[i],log[i-1]-1.0) }
-        let i: u64 = 20
-        while i>0 {
-            i-=1
-            log[i] = std.f32.max(log[i],log[i+1]-2.0)
+            let _=celt_transform_forward(celt_mode_view(modes[0],CELT_STATIC_MODE_TABLES),mut k.transform,k.x[block*half..block*half+half+overlap],lm,mut k.freq[..half])
+        } else {celt_mdct(mut k.fft,k.x[block*half..],half,mut k.freq,0,1)}
+        if up != 1 {
+            celt_scale(mut k.freq[..half/up],up.to_f32())
+            opus_zero(mut k.freq[half/up..half])
         }
         for i in 0..21u64 {
-            s.mask[c*21+i] = log[i]
-            if pos[c]==1 { mask[i] = surround_logsum(mask[i],log[i]) }
-            if pos[c]==3 { mask[42+i] = surround_logsum(mask[42+i],log[i]) }
-            if pos[c]==2 {
-                mask[i] = surround_logsum(mask[i],log[i]-0.5)
-                mask[42+i] = surround_logsum(mask[42+i],log[i]-0.5)
-            }
+            let a = CELT_EBAND5MS[i].to_u64()<<lm
+            let b = CELT_EBAND5MS[i+1].to_u64()<<lm
+            energy[i] = std.f32.max(energy[i],(1.0e-27+celt_energy(k.freq[a..b])).sqrt())
         }
-        opus_copy(mut s.overlap[c*overlap..(c+1)*overlap],x[n..n+overlap])
     }
-    for i in 0..21u64 { mask[21+i] = std.f32.min(mask[i],mask[42+i]) }
-    let offset = 0.5*celt_log2(2.0/(channels-1).to_f32())
+    
+    for i in 0..21u64 { log[i] = celt_log2(energy[i])-CELT_EMEANS[i] }
+    for i in 1..21u64 { log[i] = std.f32.max(log[i],log[i-1]-1.0) }
+    let i: u64 = 20
+    while i>0 {
+        i-=1
+        log[i] = std.f32.max(log[i],log[i+1]-2.0)
+    }
+    opus_copy(mut history,k.x[n..n+overlap])
+    m
+}
+
+@overflow(wrap)
+priv fn surround_masks(mut values:[f32],channels:u64,pos:[u64;8]) {
+    let mask=[-28.0f32;63]
     for c in 0..channels {
         for i in 0..21u64 {
-            s.mask[c*21+i] = if pos[c]==0 { 0.0 } else { s.mask[c*21+i]-mask[(pos[c]-1)*21+i]-offset }
+            let v=values[c*21+i]
+            if pos[c]==1 {mask[i]=surround_logsum(mask[i],v)}
+            if pos[c]==3 {mask[42+i]=surround_logsum(mask[42+i],v)}
+            if pos[c]==2 {
+                mask[i]=surround_logsum(mask[i],v-0.5)
+                mask[42+i]=surround_logsum(mask[42+i],v-0.5)
+            }
         }
     }
+    for i in 0..21u64 {mask[21+i]=std.f32.min(mask[i],mask[42+i])}
+    let offset=0.5*celt_log2(2.0/(channels-1).to_f32())
+    for c in 0..channels {
+        for i in 0..21u64 {values[c*21+i]=if pos[c]==0 {0.0} else {values[c*21+i]-mask[(pos[c]-1)*21+i]-offset}}
+    }
+}
+
+@overflow(wrap)
+priv fn surround_analysis_mode(mut s:SurroundState,modes:[CeltMode],channels:u64,rate:u64,samples:u64,pcm16:[i16],pcmf:[f32],pcm24:[i32]) {
+    let pos=surround_positions(channels)
+    let overlap=if rate==96000 {240u64} else {120u64}
+    let k=SurroundWork {}
+    for c in 0..channels {
+        let pre=s.preemph[c]
+        s.preemph[c]=surround_channel(mut k,modes,channels,rate,samples,c,pos[c],mut s.overlap[c*overlap..(c+1)*overlap],pre,mut s.mask[c*21..(c+1)*21],pcm16,pcmf,pcm24)
+    }
+    surround_masks(mut s.mask,channels,pos)
+}
+
+@overflow(wrap)
+priv fn surround_analysis_parallel(mut s:SurroundState,modes:[CeltMode],channels:u64,rate:u64,samples:u64,pcm16:[i16],pcmf:[f32],pcm24:[i32]) needs {std.tasks.Tasks} {
+    let pos=surround_positions(channels)
+    let overlap=if rate==96000 {240u64} else {120u64}
+    let width=std.tasks.Tasks.width()
+    if width<3 {surround_analysis_mode(mut s,modes,channels,rate,samples,pcm16,pcmf,pcm24);return}
+    let chunk=(channels+width-1)/width
+    let count=(channels+chunk-1)/chunk
+    let groups=std.mem.take(mut s.parallel)
+    if groups.cap()<count {groups=Vec.with_capacity<SurroundGroup>(count)}
+    while groups.len()<count {groups.push(SurroundGroup {})}
+    for g in 0..count {
+        let start=g*chunk
+        let size=std.num.min(chunk,channels-start)
+        groups[g].start=start
+        groups[g].size=size
+        for i in 0..size {
+            let c=start+i
+            opus_copy(mut groups[g].items[i].overlap[..overlap],s.overlap[c*overlap..(c+1)*overlap])
+            groups[g].items[i].preemph=s.preemph[c]
+        }
+    }
+    std.tasks.par_for_chunks_mut(mut groups[..count],1,|_,mut items| {
+        for g in 0..items.len() {
+            let start=items[g].start
+            for i in 0..items[g].size {
+                let c=start+i
+                let item=items[g].items[i]
+                let pre=item.preemph
+                item.preemph=surround_channel(mut items[g].work,modes,channels,rate,samples,c,pos[c],mut item.overlap[..overlap],pre,mut item.log,pcm16,pcmf,pcm24)
+                items[g].items[i]=item
+            }
+        }
+    })
+    for g in 0..count {
+        let start=groups[g].start
+        for i in 0..groups[g].size {
+            let c=start+i
+            opus_copy(mut s.overlap[c*overlap..(c+1)*overlap],groups[g].items[i].overlap[..overlap])
+            s.preemph[c]=groups[g].items[i].preemph
+            opus_copy(mut s.mask[c*21..(c+1)*21],groups[g].items[i].log)
+        }
+    }
+    s.parallel=groups
+    surround_masks(mut s.mask,channels,pos)
 }
 
 @overflow(wrap)
@@ -595,7 +694,7 @@ priv fn multi_encode_parallel_into(mut e:OpusMultiEncoder,pcm16:[i16],pcmf:[f32]
     let minimum=if surround {if samples>=e.rate/100||(width>=4&&e.streams>=4&&e.rate>=48000&&(samples>=e.rate/200||e.channels==8)) {3u64} else {8u64}} else if samples>=e.rate/50 {if independent {4u64} else {8u64}} else if samples>=e.rate/100 {16u64} else {32u64}
     if samples<64||e.streams<minimum {return multi_encode_mixed_into(mut e,pcm16,pcmf,pcm24,length,projection,dimension,projection24,false,mut out)}
     if !pcmf.is_empty() {for i in 0..samples*channels {if !pcmf[i].is_finite() {return .None}}}
-    multi_prepare_surround(mut e,samples,pcm16,pcmf,pcm24)
+    multi_prepare_surround_parallel(mut e,samples,pcm16,pcmf,pcm24)
     if dimension==0 {return multi_encode_streams_parallel_into(mut e,pcm16,pcmf,pcm24,length,samples,false,mut out)}
     if e.mixed.len()<samples*channels {e.mixed=Vec.filled(samples*channels,0f32)}
     if channels<64 {
@@ -829,19 +928,32 @@ priv fn multi_encode_mixed(mut e: OpusMultiEncoder, pcm16: [i16], pcmf: [f32], p
     .Some(out)
 }
 
-priv fn multi_prepare_surround(mut e:OpusMultiEncoder,samples:u64,pcm16:[i16],pcmf:[f32],pcm24:[i32]) {
-    if e.family == 1 && e.channels > 2&&e.application!=.SilkOnly {
-        surround_analysis_mode(mut e.surround,e.encoders[0].celt96,e.channels,e.rate,samples,pcm16,pcmf,pcm24)
-        for stream in 0..e.streams {
-            let first = if stream < e.coupled { 2*stream } else { stream + e.coupled }
-            let coded: u64 = if stream < e.coupled { 2 } else { 1 }
-            e.encoders[stream].energy_masking = true
-            e.encoders[stream].celt.has_mask = true
-            for c in 0..coded {
-                let source = e.sources[first+c]
-                for i in 0..21u64 { e.encoders[stream].celt.mask[c*21+i] = e.surround.mask[source*21+i] }
-            }
+priv fn multi_apply_surround(mut e:OpusMultiEncoder) {
+    for stream in 0..e.streams {
+        let first = if stream < e.coupled { 2*stream } else { stream + e.coupled }
+        let coded: u64 = if stream < e.coupled { 2 } else { 1 }
+        e.encoders[stream].energy_masking = true
+        e.encoders[stream].celt.has_mask = true
+        for c in 0..coded {
+            let source = e.sources[first+c]
+            for i in 0..21u64 { e.encoders[stream].celt.mask[c*21+i] = e.surround.mask[source*21+i] }
         }
+    }
+}
+
+priv fn multi_prepare_surround(mut e:OpusMultiEncoder,samples:u64,pcm16:[i16],pcmf:[f32],pcm24:[i32]) {
+    if e.family==1&&e.channels>2&&e.application!=.SilkOnly {
+        surround_analysis_mode(mut e.surround,e.encoders[0].celt96,e.channels,e.rate,samples,pcm16,pcmf,pcm24)
+        multi_apply_surround(mut e)
+    }
+}
+
+priv fn multi_prepare_surround_parallel(mut e:OpusMultiEncoder,samples:u64,pcm16:[i16],pcmf:[f32],pcm24:[i32]) needs {std.tasks.Tasks} {
+    if e.family==1&&e.channels>2&&e.application!=.SilkOnly {
+        if std.tasks.Tasks.width()>=3&&(samples>=e.rate*60/1000||e.rate==96000&&samples>=e.rate/50) {
+            surround_analysis_parallel(mut e.surround,e.encoders[0].celt96,e.channels,e.rate,samples,pcm16,pcmf,pcm24)
+        } else {surround_analysis_mode(mut e.surround,e.encoders[0].celt96,e.channels,e.rate,samples,pcm16,pcmf,pcm24)}
+        multi_apply_surround(mut e)
     }
 }
 
