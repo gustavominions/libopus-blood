@@ -5287,3 +5287,72 @@ test "fixed pitch rank preserves clamped rolling energy" {
         }
     }
 }
+
+test "fixed silent analysis matches zero signal" {
+    let x=[0i32;4320]
+    let t=[0i16;2160]
+    let t2=[0i32;2160]
+    for len in [24u64,34,36,40,60,90,120,180,240,360,480,600,720,1080,1200,2160] {
+        for rate in [8000u64,48000,96000] {
+            for chans in [1u64,2] {
+                let tone=celt_fixed_tone_detect(x[..len*chans],len,chans,rate,mut t)
+                assert tone.frequency == -1&&tone.strength==0
+                for weak in [false,true] {
+                    let expected=celt_fixed_transient_zero(len,weak)
+                    let got=if chans==2 {celt_fixed_transient_pair(x[..len*chans],len,weak,tone.frequency,tone.strength,mut t,mut t2)} else {celt_fixed_transient(x[..len],len,1,weak,tone.frequency,tone.strength,mut t)}
+                    assert got.on==expected.on&&got.weak==expected.weak&&got.channel==expected.channel&&got.estimate==expected.estimate
+                }
+            }
+        }
+    }
+}
+
+test "fixed silence guard checks every sample" {
+    let x=[0i32;129]
+    for n in 0..130u64 {
+        assert celt_fixed_all_zero(x[..n])
+        for i in 0..n {
+            x[i]=-2147483647-1
+            assert !celt_fixed_all_zero(x[..n])
+            x[i]=0
+        }
+    }
+}
+
+@overflow(wrap)
+priv fn fixed_silence_digest(rate:u64,units:u64,bitrate:i32)->u64 {
+    let e=match OpusFixedEncoder.new_qext(rate,2,.LowDelay,true) {.Some(v)=>v,_=>return 0}
+    e.set_qext(rate==96000)
+    if !e.configure_checked(OpusConfig {bitrate,complexity:9,signal:.Music,vbr:false}) {return 0}
+    let k=OpusFixedEncScratch.new()
+    let n=rate*units/400
+    let pcm=Vec.filled(n*2*32,0i16)
+    let seed=0x62839b13u32
+    for i in 0..pcm.len() {
+        seed=celt_rand(seed)
+        if (i/(n*2))%8>=4 {pcm[i]=((seed>>16).to_i32()-32768).to_i16()}
+    }
+    let packet=[0u8;7664]
+    let h=14695981039346656037u64
+    for i in 0..64u64 {
+        let at=i%32*n*2
+        let len=match e.encode(mut k,pcm[at..at+n*2],mut packet) {.Some(v)=>v,_=>return 0}
+        h=(h^len)*1099511628211
+        h=(h^e.final_range().to_u64())*1099511628211
+        for b in packet[..len] {h=(h^b.to_u64())*1099511628211}
+    }
+    h
+}
+
+test "fixed silence transitions match native packets" {
+    let expected=[6463743519342780036u64,16064088911644100045u64,10311175847527562404u64,3777983541241842854u64,7194194115856694092u64,15052565962908761473u64,18224712957764341831u64,4940884755539694039u64,16160172950591863790u64,14013825189981627027u64,2828902843081327558u64,9705419932956109802u64]
+    let i=0u64
+    for rate in [48000u64,96000] {
+        for units in [1u64,4,8] {
+            for bitrate in [256000i32,512000] {
+                assert fixed_silence_digest(rate,units,bitrate)==expected[i]
+                i+=1
+            }
+        }
+    }
+}

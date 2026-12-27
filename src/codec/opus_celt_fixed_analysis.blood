@@ -263,6 +263,29 @@ priv fn celt_fixed_transient_finish(metric0:i32,channel:u64,allow_weak:bool,tone
     out
 }
 
+@inline(never)
+priv fn celt_fixed_all_zero(x:[i32])->bool {
+    let zero=std.simd.i32x8.splat(0)
+    let i=0u64
+    while i+8<=x.len() {
+        if !(std.simd.i32x8.load_slice(x,i)==zero).all() {return false}
+        i+=8
+    }
+    while i<x.len() {if x[i]!=0 {return false};i+=1}
+    true
+}
+
+@overflow(wrap)
+priv fn celt_fixed_transient_zero(len:u64,allow_weak:bool)->CeltFixedTransient {
+    let half=len/2
+    if half<=17 {return CeltFixedTransient {}}
+    let norm=half.to_i32()<<20
+    let q=fix_max(0,fix_min(127,celt_fix_mul16(1,norm)))
+    let count=(half-14)/4
+    let metric=256*count.to_i32()*ENC_INV_TABLE[q.to_u64()].to_i32()/(6*(half.to_i32()-17))
+    celt_fixed_transient_finish(metric,0,allow_weak,-1,0)
+}
+
 @overflow(wrap)
 priv fn celt_fixed_transient(x:[i32],len:u64,chans:u64,allow_weak:bool,tone_freq:i32,toneishness:i32,mut t:[i16]) -> CeltFixedTransient {
     let out=CeltFixedTransient {}

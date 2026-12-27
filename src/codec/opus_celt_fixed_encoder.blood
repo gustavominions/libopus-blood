@@ -216,7 +216,13 @@ priv fn celt_fixed_encode_input(mut e:CeltFixedEncoder,mode:CeltModeView,m:CeltF
     }
     celt_fixed_prefilter_prepare(mut e.pf,mode,cc)
     let raw=!e.clip&&!res.is_empty()&&fix_max(peak,e.s.overlap_max)>16777216
-    if cc==2&&e.upsample==1&&mode.rate==96000&&mode.qext&&!raw {
+    if silence&&e.s.preemph[0]==0&&(cc==1||e.s.preemph[1]==0) {
+        for c in 0..cc {
+            let at=c*span
+            for i in at+ov..at+span {k.input[i]=0}
+            fixed_multi_copy(mut k.input[at..at+ov],e.pf.mem[(c+1)*1024*scale-ov..(c+1)*1024*scale])
+        }
+    } else if cc==2&&e.upsample==1&&mode.rate==96000&&mode.qext&&!raw {
         e.s.preemph=celt_fixed_preemphasis96_stereo(pcm,res,mut k.input,n,span,ov,e.s.preemph)
         for c in 0..cc {
             let at=c*span
@@ -232,10 +238,12 @@ priv fn celt_fixed_encode_input(mut e:CeltFixedEncoder,mode:CeltModeView,m:CeltF
             fixed_multi_copy(mut k.input[at..at+ov],e.pf.mem[(c+1)*1024*scale-ov..(c+1)*1024*scale])
         }
     }
-    let tone=celt_fixed_tone_detect(k.input,span,cc,mode.rate,mut k.t)
+    let zero=silence&&celt_fixed_all_zero(k.input[..cc*span])
+    let tone=if zero {CeltFixedTone {}} else {celt_fixed_tone_detect(k.input,span,cc,mode.rate,mut k.t)}
     let tr=CeltFixedTransient {}
     if e.complexity>=1 && !e.lfe {
-        tr=if cc==2 {celt_fixed_transient_pair(k.input,span,hybrid && effective<15 && e.silk_type!=2,tone.frequency,tone.strength,mut k.t,mut k.freq)} else {celt_fixed_transient(k.input,span,cc,hybrid && effective<15 && e.silk_type!=2,tone.frequency,tone.strength,mut k.t)}
+        let weak=hybrid&&effective<15&&e.silk_type!=2
+        tr=if zero {celt_fixed_transient_zero(span,weak)} else if cc==2 {celt_fixed_transient_pair(k.input,span,weak,tone.frequency,tone.strength,mut k.t,mut k.freq)} else {celt_fixed_transient(k.input,span,cc,weak,tone.frequency,tone.strength,mut k.t)}
     }
     tone.strength=fix_min(tone.strength,536870912-(tr.estimate<<15))
     let enabled=((e.lfe && avail>3)||avail>12*ch)&&!hybrid&&!silence&&tell+16<=total&&e.prediction>1
@@ -266,7 +274,9 @@ priv fn celt_fixed_encode_input(mut e:CeltFixedEncoder,mode:CeltModeView,m:CeltF
         celt_fixed_amp_log_mode(amp,mut log2,effective_end,end,stride,chans,m.qext)
         for c in 0..chans {for i in 0..end {log2[c*stride+i]+=slm<<23}}
     }
-    if !celt_fixed_compute_mdcts(mode,m,mut k.mdct,k.input,mut k.freq,cc,chans,lm,tr.on,e.upsample) {return 0}
+    if zero&&old.gain==0&&now.gain==0&&celt_fixed_all_zero(k.input[..cc*span]) {
+        for i in 0..cc*n {k.freq[i]=0}
+    } else if !celt_fixed_compute_mdcts(mode,m,mut k.mdct,k.input,mut k.freq,cc,chans,lm,tr.on,e.upsample) {return 0}
     celt_fixed_band_energy(mode,k.freq,mut amp,effective_end,chans,lm)
     if e.lfe {
         for i in 2..end {amp[i]=fix_max(1,fix_min(amp[i],celt_fix_mul16(3,amp[0])))}
