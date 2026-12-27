@@ -4516,3 +4516,37 @@ test "dred laplace branches preserve range state" {
         }
     }
 }
+
+test "dred reconstructed vectors preserve scalar division" {
+    let seed=0x793c61adu32
+    let scale=[0u8;50]
+    let decay=[0u8;50]
+    let p0=[0u8;50]
+    let x=[0f32;50]
+    for trial in 0..128u64 {
+        let n=[7u64,8,9,25,50][trial%5]
+        let r=OpusRangeEnc.new(1000)
+        for i in 0..n {
+            seed=celt_rand(seed);scale[i]=seed.to_u8()
+            seed=celt_rand(seed);decay[i]=(seed%255+1).to_u8()
+            seed=celt_rand(seed);p0[i]=(seed%254+1).to_u8()
+            if i%11==0 {decay[i]=0}
+            else {
+                seed=celt_rand(seed)
+                let q=(seed%65).to_i32()-32
+                dred_laplace_encode(mut r,q,p0[i].to_i32()<<7,decay[i].to_i32()<<7)
+            }
+        }
+        r.finish()
+        assert !r.s.error
+        let a=OpusRange.new(r.buf[..1000])
+        let b=OpusRange.new(r.buf[..1000])
+        dred_decode_vector(mut a,mut x[..n],scale[..n],decay[..n],p0[..n])
+        for i in 0..n {
+            let q=if decay[i]==0||p0[i]==255 {0} else {dred_laplace_decode(mut b,p0[i].to_i32()<<7,decay[i].to_i32()<<7)}
+            let expected=fix_limit(q,-1024,1024).to_f32()*256.0/fix_max(1,scale[i].to_i32()).to_f32()
+            assert x[i].to_bits()==expected.to_bits()
+        }
+        assert a.rng==b.rng&&a.val==b.val&&a.offs==b.offs&&a.total_bits==b.total_bits
+    }
+}

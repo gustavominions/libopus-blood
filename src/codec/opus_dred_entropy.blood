@@ -380,9 +380,22 @@ priv fn dred_encode_quantized(mut r:OpusRangeEnc,values:[i16],decay:[u8],p0:[u8]
 
 @overflow(wrap)
 priv fn dred_decode_vector(mut r:OpusRange,mut x:[f32],scale:[u8],decay:[u8],p0:[u8]) {
-    for i in 0..x.len() {
+    let i=0u64
+    while i+8<=x.len() {
+        let q=[0i32;8]
+        for j in 0..8u64 {
+            let at=i+j
+            q[j]=if decay[at]==0||p0[at]==255 {0} else {fix_limit(dred_laplace_decode(mut r,p0[at].to_i32()<<7,decay[at].to_i32()<<7),-1024,1024)}
+        }
+        let d=std.simd.f32x8.from_array([fix_max(1,scale[i].to_i32()).to_f32(),fix_max(1,scale[i+1].to_i32()).to_f32(),fix_max(1,scale[i+2].to_i32()).to_f32(),fix_max(1,scale[i+3].to_i32()).to_f32(),fix_max(1,scale[i+4].to_i32()).to_f32(),fix_max(1,scale[i+5].to_i32()).to_f32(),fix_max(1,scale[i+6].to_i32()).to_f32(),fix_max(1,scale[i+7].to_i32()).to_f32()])
+        let v=std.simd.i32x8.to_f32(std.simd.i32x8.from_array(q))*std.simd.f32x8.splat(256.0)
+        std.simd.f32x8.store_slice(v/d,mut x,i)
+        i+=8
+    }
+    while i<x.len() {
         let q=if decay[i]==0||p0[i]==255 {0} else {dred_laplace_decode(mut r,p0[i].to_i32()<<7,decay[i].to_i32()<<7)}
         x[i]=fix_limit(q,-1024,1024).to_f32()*256.0/fix_max(1,scale[i].to_i32()).to_f32()
+        i+=1
     }
 }
 
