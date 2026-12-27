@@ -175,6 +175,26 @@ priv fn celt_fixed_residual(iy: [i32],mut x: [i32],yy: i32,gain: i32) {
 }
 
 @overflow(wrap)
+priv fn celt_fixed_residual_inplace(mut x: [i32],yy: i32,gain: i32) {
+    let k=celt_fix_logi(yy)>>1
+    let t=celt_fix_shift(yy,2*(k-7)-15)
+    let g=celt_fix_q31(celt_fix_rsqrt32(t),gain)
+    let shift=k+15-CELT_NORM_SHIFT
+    let amount=std.simd.i32x4.splat(shift.abs())
+    let half=std.simd.i32x4.splat(16)
+    let gain=std.simd.i32x4.splat(g)
+    let i=0u64
+    while i+4<=x.len() {
+        let pulse=(std.simd.i32x4.load_slice(x,i)<<half)>>half
+        let v=celt_ff_mulq15x4(pulse,gain)
+        let q=if shift>=0 {v>>amount} else {v<<amount}
+        std.simd.i32x4.store_slice(q,mut x,i)
+        i+=4
+    }
+    while i<x.len() {x[i]=celt_fix_shift(celt_fix_mul16(x[i],g),shift);i+=1}
+}
+
+@overflow(wrap)
 priv fn celt_fixed_renormalise(mut x: [i32],gain: i32) {
     let energy:i32=1
     let i=0u64
@@ -588,12 +608,11 @@ priv fn celt_fixed_quantise(mut r: OpusRangeEnc,mut x: [i32],pulses: u64,spread:
 
 @overflow(wrap)
 priv fn celt_fixed_unquantise(mut r: OpusRange,mut x: [i32],pulses: u64,spread: i32,blocks: u64,gain: i32) -> u32 {
-    let iy=[0i32;208]
-    let n=x.len()
-    let yy=celt_read_pulses_int(mut r,mut iy[..n],pulses)
-    celt_fixed_residual(iy[..n],mut x,yy,gain)
+    let yy=celt_read_pulses_int(mut r,mut x,pulses)
+    let mask=celt_fixed_collapse(x,blocks)
+    celt_fixed_residual_inplace(mut x,yy,gain)
     celt_fixed_rotate(mut x,blocks,pulses,spread,true)
-    celt_fixed_collapse(iy[..n],blocks)
+    mask
 }
 
 @overflow(wrap)

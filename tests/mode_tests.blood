@@ -5526,3 +5526,38 @@ test "float silence transitions match native packets" {
         }
     }
 }
+
+test "fixed pvq reconstruction can reuse its pulse buffer" {
+    let seed=0x86ad3195u32
+    for n in 2..209u64 {
+        for k in [1u64,2,5,8,16,32,64,128] {
+            if !celt_mode_fits(n,k) {continue}
+            let y=[0i32;208]
+            for i in 0..k {
+                seed=celt_rand(seed)
+                let j=seed.to_u64()%n
+                y[j]+=if j%2==0 {1} else {-1}
+            }
+            let yy=0i32
+            for v in y[..n] {yy+=v*v}
+            let enc=OpusRangeEnc.new(16)
+            shape_write_pulses(mut enc,y[..n],k)
+            enc.finish()
+            assert !enc.s.error
+            for blocks in [1u64,2,4,8] {
+                if n%blocks!=0 {continue}
+                let d=OpusRange.new(enc.output())
+                let x=[0x16161616i32;209]
+                let expected=[0i32;208]
+                let gain=if blocks==1 {2147483647} else {1073741824}
+                celt_fixed_residual(y[..n],mut expected[..n],yy,gain)
+                celt_fixed_rotate(mut expected[..n],blocks,k,2,true)
+                let mask=celt_fixed_unquantise(mut d,mut x[..n],k,2,blocks,gain)
+                assert mask==celt_fixed_collapse(y[..n],blocks)
+                assert d.rng==enc.s.rng
+                for i in 0..n {assert x[i]==expected[i]}
+                assert x[n]==0x16161616
+            }
+        }
+    }
+}
