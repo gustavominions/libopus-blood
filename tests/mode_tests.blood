@@ -1850,7 +1850,7 @@ test "fixed pvq register search matches scalar pulse order" {
     let expected=[0i32;24]
     let actual=[0i32;24]
     let work=[0i32;24]
-    for n in [8u64,16] {
+    for n in [2u64,4,8,16] {
         for trial in 0..1024u64 {
             let k=(trial%181+1).to_i32()
             let allocated=0i32
@@ -1880,7 +1880,7 @@ test "fixed pvq register search matches scalar pulse order" {
                 expected[best]+=1
                 y[best]+=2
             }
-            let got=fixed_pvq_greedy_registers(x[..n],mut work[..n],mut actual[..n],k,left,xy,energy,n==16)
+            let got=if n==2 {fixed_pvq_greedy2(x[..n],mut work[..n],mut actual[..n],k,left,xy,energy)} else if n==4 {fixed_pvq_greedy4(x[..n],mut work[..n],mut actual[..n],k,left,xy,energy)} else {fixed_pvq_greedy_registers(x[..n],mut work[..n],mut actual[..n],k,left,xy,energy,n==16)}
             assert got==yy
             for j in 0..n {assert expected[j]==actual[j];assert y[j]==work[j]}
         }
