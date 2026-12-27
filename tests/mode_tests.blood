@@ -3948,24 +3948,24 @@ test "silk fixed warped autocorrelation vector subframes preserve wide sums" {
     }}}
 }
 
-test "silk vector wide accumulator wraps identically" {
+test "silk vector wide accumulator preserves full windows" {
     let seed=0x137ade54u32
-    for t in 0..4096u64 {
-        let a=[0i32;4];let x=[0i32;4];let l=[0i32;4];let h=[0i32;4]
-        for k in 0..4u64 {
-            seed=celt_rand(seed);a[k]=seed.to_i32()
-            seed=celt_rand(seed);x[k]=seed.to_i16().to_i32()
-            seed=celt_rand(seed);l[k]=seed.to_i32()
-            seed=celt_rand(seed);h[k]=seed.to_i32()
-        }
-        let lo=std.simd.i32x4.from_array(l);let hi=std.simd.i32x4.from_array(h)
-        silk_warp_acc4(mut lo,mut hi,std.simd.i32x4.from_array(a),std.simd.i32x4.from_array(x))
-        let ll=std.simd.i32x4.to_array(lo);let hh=std.simd.i32x4.to_array(hi)
-        for k in 0..4u64 {
-            let before=(h[k].to_i64()<<32)|l[k].to_u32().to_i64()
-            let after=(hh[k].to_i64()<<32)|ll[k].to_u32().to_i64()
-            let expected=wide_acc_ref(before,a[k],x[k])
-            assert after.to_u64()==expected
+    let zero=std.simd.i32x4.splat(0)
+    for t in 0..128u64 {
+        let lo=zero;let hi=zero
+        let ref=[0u64;4]
+        for i in 0..256u64 {
+            let a=[0i32;4];let x=[0i32;4]
+            for k in 0..4u64 {
+                seed=celt_rand(seed)
+                a[k]=if t%4==0 {2147483647} else if t%4==1 {-2147483647-1} else {seed.to_i32()}
+                seed=celt_rand(seed)
+                x[k]=if t%8<2 {32767} else if t%8<4 {-32768} else {seed.to_i16().to_i32()}
+                ref[k]=wide_acc_ref(ref[k].to_i64(),a[k],x[k])
+            }
+            silk_warp_acc4(mut lo,mut hi,std.simd.i32x4.from_array(a),std.simd.i32x4.from_array(x))
+            let l=std.simd.i32x4.to_array(lo);let h=std.simd.i32x4.to_array(hi)
+            for k in 0..4u64 {assert ((h[k].to_i64()<<24)+l[k].to_u32().to_i64()).to_u64()==ref[k]}
         }
     }
 }
@@ -4549,4 +4549,40 @@ test "dred reconstructed vectors preserve scalar division" {
         }
         assert a.rng==b.rng&&a.val==b.val&&a.offs==b.offs&&a.total_bits==b.total_bits
     }
+}
+
+@overflow(wrap)
+priv fn silk_fixed_sine_window_ref(mut out:[i16],x:[i16],falling:bool) {
+    let n=x.len()
+    let f=SILK_FIX_SINE_FREQ[n/4-4].to_i32()
+    let c=fix_mulwb(f,-f)
+    let a:i32=if falling {65536} else {0}
+    let b=if falling {65536+(c>>1)+(n.to_i32()>>4)} else {f+(n.to_i32()>>3)}
+    for q in 0..n/4 {
+        let k=q*4
+        out[k]=fix_mulwb((a+b)>>1,x[k].to_i32()).to_i16()
+        out[k+1]=fix_mulwb(b,x[k+1].to_i32()).to_i16()
+        a=fix_min(65536,fix_mulwb(b,c)+2*b-a+1)
+        out[k+2]=fix_mulwb((a+b)>>1,x[k+2].to_i32()).to_i16()
+        out[k+3]=fix_mulwb(a,x[k+3].to_i32()).to_i16()
+        b=fix_min(65536,fix_mulwb(a,c)+2*a-b)
+    }
+}
+
+
+test "silk sine windows match the fixed recurrence" {
+    let seed=0xd54aa68du32
+    let x=[0i16;120];let a=[0i16;120];let b=[0i16;120]
+    for q in 4..31u64 {for t in 0..64u64 {
+        let n=q*4
+        for i in 0..n {
+            seed=celt_rand(seed)
+            x[i]=if t==0 {-32768} else if t==1 {32767} else if t==2 {0} else {seed.to_i16()}
+        }
+        for falling in [false,true] {
+            silk_fixed_sine_window(mut a[..n],x[..n],falling)
+            silk_fixed_sine_window_ref(mut b[..n],x[..n],falling)
+            for i in 0..n {assert a[i]==b[i]}
+        }
+    }}
 }
