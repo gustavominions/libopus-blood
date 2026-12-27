@@ -919,3 +919,46 @@ test "certified pulse search preserves scalar comparison at extremes" {
         }
     }
 }
+
+test "silk vector lpc block feedback preserves copied paths" {
+    let seed=0x419ad79fu32
+    let x=[[0i32;4];96]
+    let coeff=[std.simd.i32x8.splat(0);16]
+    let feedback=[std.simd.i32x8.splat(0);3]
+    let t=NsqFilters {}
+    for order in [10u64,16] {
+        t.order=order
+        for trial in 0..512u64 {
+            for j in 0..order {seed=celt_rand(seed);t.lpc[j]=seed.to_i16().to_i32()}
+            for j in 0..order {
+                let a=t.lpc[j]
+                let b=if j+1<order {t.lpc[j+1]} else {0}
+                let c=if j+2<order {t.lpc[j+2]} else {0}
+                let d=if j+3<order {t.lpc[j+3]} else {0}
+                coeff[j]=std.simd.i32x8.from_array([a,a,b,b,c,c,d,d])
+            }
+            for k in 0..3u64 {
+                let v=[0i32;8]
+                for h in k+1..4 {v[2*h]=t.lpc[h-k-1];v[2*h+1]=t.lpc[h-k-1]}
+                feedback[k]=std.simd.i32x8.from_array(v)
+            }
+            for j in 0..96u64 {for i in 0..4u64 {seed=celt_rand(seed);x[j][i]=seed.to_i32()}}
+            let at=15+trial%77
+            let quad=nsq_lpc_quad2(x,at,order,coeff)
+            for k in 0..4u64 {
+                let ref=nsq_lpc4(x,at+k,t)
+                assert (quad[k][0].to_u32()<<4).to_i32()==ref[0]&&(quad[k][1].to_u32()<<4).to_i32()==ref[1]
+                let from=trial%2
+                let to=(trial/2+k)%2
+                for j in at+k+1-order..at+k+1 {x[j][to]=x[j][from]}
+                for h in k+1..4 {quad[h][to]=quad[h][from]}
+                for i in 0..2u64 {seed=celt_rand(seed);x[at+k+1][i]=seed.to_i32()}
+                if k<3 {
+                    let old=std.simd.i32x8.from_array([quad[0][0],quad[0][1],quad[1][0],quad[1][1],quad[2][0],quad[2][1],quad[3][0],quad[3][1]])
+                    let q=std.simd.i32x8.to_array(std.simd.i32x8.wrapping_add(old,nsq_quad_product2(x[at+k+1],feedback[k])))
+                    quad=[[q[0],q[1]],[q[2],q[3]],[q[4],q[5]],[q[6],q[7]]]
+                }
+            }
+        }
+    }
+}

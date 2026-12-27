@@ -298,6 +298,23 @@ priv fn nsq_subframe_impl(
     let diffs=[0i32;4]
     let seeds=[0i32;4]
     let costs=[0i32;4]
+    let quad=[[0i32;2];4]
+    let quad_feedback=[std.simd.i32x8.splat(0);3]
+    let quad_coeff=[std.simd.i32x8.splat(0);16]
+    if paths==2 {
+        for j in 0..t.order {
+            let a=t.lpc[j].to_i16().to_i32()
+            let b=if j+1<t.order {t.lpc[j+1].to_i16().to_i32()} else {0}
+            let c=if j+2<t.order {t.lpc[j+2].to_i16().to_i32()} else {0}
+            let d=if j+3<t.order {t.lpc[j+3].to_i16().to_i32()} else {0}
+            quad_coeff[j]=std.simd.i32x8.from_array([a,a,b,b,c,c,d,d])
+        }
+        for k in 0..3u64 {
+            let coeff=[0i32;8]
+            for h in k+1..4 {let b=t.lpc[h-k-1].to_i16().to_i32();coeff[2*h]=b;coeff[2*h+1]=b}
+            quad_feedback[k]=std.simd.i32x8.from_array(coeff)
+        }
+    }
     if soa {
         for j in 0..16u64 {for n in 0..paths {lpcs[j][n]=k.paths[n].lpc[j]}}
         for j in 0..t.shape_order {for n in 0..paths {ars[j][n]=k.paths[n].ar[j]}}
@@ -325,7 +342,11 @@ priv fn nsq_subframe_impl(
         }
         let x = k.x10[i]
         if soa {
-            let ls=nsq_lpc4(lpcs,15+i,t)
+            let ls=[0i32;4]
+            if paths==2 {
+                if i%4==0 {quad=nsq_lpc_quad2(lpcs,15+i,t.order,quad_coeff)}
+                ls=[quad[i%4][0]<<4,quad[i%4][1]<<4,0,0]
+            } else {ls=nsq_lpc4(lpcs,15+i,t)}
             let feedback=nsq_ar4(mut ars,diffs,lfs,t)
             let prior=[k.paths[0].shape[slot],k.paths[1].shape[slot],k.paths[2].shape[slot],k.paths[3].shape[slot]]
             choice=nsq_choose4(t,x,long,ls,feedback,lfs,prior,seeds,costs)
@@ -361,6 +382,9 @@ priv fn nsq_subframe_impl(
                     k.paths[worst].first_seed=k.paths[best].first_seed
                     ring[worst]=ring[best]
                     for j in i..i+16 {lpcs[j][worst]=lpcs[j][best]}
+                    if paths==2 {
+                        for h in i%4+1..4 {quad[h][worst]=quad[h][best]}
+                    }
                     for j in 0..t.shape_order {ars[j][worst]=ars[j][best]}
                 } else {nsq_copy(mut k,worst,best,i,false)}
             }
@@ -385,6 +409,11 @@ priv fn nsq_subframe_impl(
             output=nsq_sample4(std.simd.i32x4.from_array(choice.q0),
                 std.simd.i32x4.from_array(choice.seed)<std.simd.i32x4.splat(0),ltp,
                 std.simd.i32x4.from_array(choice.lpc),x,std.simd.i32x4.from_array(choice.ar),std.simd.i32x4.from_array(choice.lf))
+            if paths==2&&i%4<3 {
+                let old=std.simd.i32x8.from_array([quad[0][0],quad[0][1],quad[1][0],quad[1][1],quad[2][0],quad[2][1],quad[3][0],quad[3][1]])
+                let q=std.simd.i32x8.to_array(old+nsq_quad_product2(output.xq,quad_feedback[i%4]))
+                quad=[[q[0],q[1]],[q[2],q[3]],[q[4],q[5]],[q[6],q[7]]]
+            }
         }
         for n in 0..paths {
             let o=if soa {NsqSample {q:choice.q0[n],xq:output.xq[n],diff:output.diff[n],lf:output.lf[n],shape:output.shape[n],exc:output.exc[n]}} else {first[n]}
@@ -476,6 +505,35 @@ priv fn nsq_mul4(a:simd<i32,4>,b:i32)->simd<i32,4> {
     let mask=std.simd.i32x4.splat(65535)
     let v=std.simd.i32x4.splat(b.to_i16().to_i32())
     ((a>>shift)*v)+(((a&mask)*v)>>shift)
+}
+
+@inline(always)
+@overflow(wrap)
+priv fn nsq_quad_product2(x:[i32;4],b:simd<i32,8>)->simd<i32,8> {
+    let a=std.simd.i32x8.from_array([x[0],x[1],x[0],x[1],x[0],x[1],x[0],x[1]])
+    let shift=std.simd.i32x8.splat(16)
+    let mask=std.simd.i32x8.splat(65535)
+    ((a>>shift)*b)+(((a&mask)*b)>>shift)
+}
+
+@inline(always)
+@overflow(wrap)
+priv fn nsq_lpc_quad2(x:[[i32;4];96],at:u64,order:u64,coeff:[simd<i32,8>;16])->[[i32;2];4] {
+    let s0=std.simd.i32x8.splat((order>>1).to_i32())
+    let s1=std.simd.i32x8.splat(0)
+    let s2=std.simd.i32x8.splat(0)
+    let s3=std.simd.i32x8.splat(0)
+    let j=0u64
+    while j+4<=order {
+        s0+=nsq_quad_product2(x[at-j],coeff[j])
+        s1+=nsq_quad_product2(x[at-j-1],coeff[j+1])
+        s2+=nsq_quad_product2(x[at-j-2],coeff[j+2])
+        s3+=nsq_quad_product2(x[at-j-3],coeff[j+3])
+        j+=4
+    }
+    while j<order {s0+=nsq_quad_product2(x[at-j],coeff[j]);j+=1}
+    let v=std.simd.i32x8.to_array(s0+s1+s2+s3)
+    [[v[0],v[1]],[v[2],v[3]],[v[4],v[5]],[v[6],v[7]]]
 }
 
 @inline(always)
