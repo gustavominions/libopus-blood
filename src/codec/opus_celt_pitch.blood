@@ -439,11 +439,13 @@ priv fn pitch_undouble_mode(x:[f32],at:u64,len:u64,lag0:u64,old_period:u64,old_g
     let t0 = lag0 / 2
     if t0 >= at { t0 = at - 1 }
     let old = (old_period / 2).to_i32()
+    let (t2,t2b)=pitch_subperiod(t0,2,at)
+    let last=if t2>=least {t2b} else {t0}
     let (xx,xy)=pitch_dot_pair(x[at..at+len],x[at..at+len],x[at-t0..at-t0+len])
     let yy = xx
     t[0] = xx
     let i=1u64
-    while i+7<=at {
+    while i+7<=last {
         let base=at-i-7
         let a=std.simd.f32x8.load_slice(x,base)
         let b=std.simd.f32x8.load_slice(x,base+len)
@@ -466,7 +468,7 @@ priv fn pitch_undouble_mode(x:[f32],at:u64,len:u64,lag0:u64,old_period:u64,old_g
         yy=e7
         i+=8
     }
-    for i in i..at+1 {
+    for i in i..last+1 {
         yy=yy+x[at-i]*x[at-i]-x[at+len-i]*x[at+len-i]
         t[i]=std.f32.max(0.0,yy)
     }

@@ -214,6 +214,23 @@ priv fn pitch_halve_cached(mut s:CeltEncoder,left:[f32],right:[f32],mut out:[f32
 }
 
 @overflow(wrap)
+priv fn enc_peak(pcm:[f32],seed:f32)->f32 {
+    let top=std.simd.f32x8.splat(0.0)
+    let i=0u64
+    if seed==seed {
+        while i+8<=pcm.len() {
+            let v=std.simd.f32x8.abs(std.simd.f32x8.load_slice(pcm,i))
+            if !(v==v).all() {break}
+            top=std.simd.f32x8.max(top,v)
+            i+=8
+        }
+    }
+    let peak=if i>0 {std.f32.max(seed,std.simd.f32x8.reduce_max(top))} else {seed}
+    for j in i..pcm.len() {peak=std.f32.max(peak,pcm[j].abs())}
+    peak
+}
+
+@overflow(wrap)
 priv fn enc_pitch_resolve(mut s:CeltEncoder,mut pre:[f32],mut t:[f32],mut scratch:[f32]) {
     let n=s.s.pending_n
     if n==0 {return}
@@ -631,9 +648,8 @@ pub fn CeltEncoder.frame(
     let count = n / s.upsample
     let peak = s.s.overlap_max
     let tail = s.chans * (n - 120) / s.upsample
-    for i in 0..tail { peak = std.f32.max(peak, pcm[i].abs()) }
-    s.s.overlap_max = 0.0
-    for i in tail..s.chans * count { s.s.overlap_max = std.f32.max(s.s.overlap_max, pcm[i].abs()) }
+    peak=enc_peak(pcm[..tail],peak)
+    s.s.overlap_max=enc_peak(pcm[tail..s.chans*count],0.0)
     peak = std.f32.max(peak, s.s.overlap_max)
     let silence = tell0 == 1 && peak <= 1.0 / (1i32 << s.lsb).to_f32()
     if tell0 == 1 { r.bit_logp(silence, 15) }
