@@ -30,6 +30,7 @@ pub fn PitchDnnModel.new(w:NeuralWeights) -> Option<PitchDnnModel> {
 
 pub struct PitchDnnState {
     gru:[f32;64]=[0.0;64]
+    oldest:u64=0
     mem1:[f32;452]=[0.0;452]
     mem2:[f32;1808]=[0.0;1808]
 }
@@ -37,31 +38,35 @@ pub struct PitchDnnState {
 pub fn PitchDnnState.new() -> PitchDnnState {PitchDnnState {}}
 pub fn PitchDnnState.reset(mut s:PitchDnnState) {s=PitchDnnState {}}
 
-priv fn pitch_conv(weights:[f32],bias:[f32],mut mem:[f32],x:[f32],mut y:[f32],ic:u64,oc:u64,stride:u64) {
+@inline(always)
+priv fn pitch_conv(weights:[f32],bias:[f32],mut mem:[f32],x:[f32],mut y:[f32],ic:u64,oc:u64,stride:u64,oldest:u64) {
     let n=226*ic
-    for c in 0..oc {
-        let j=0u64
-        while j<224 {
+    let at=oldest*n
+    let past=mem[at..at+n]
+    let prev=mem[n-at..2*n-at]
+    let j=0u64
+    while j<224 {
+        for c in 0..oc {
             let sum=std.simd.f32x8.splat(0.0)
             for m in 0..ic {
                 let w=9*(c*ic+m)
                 let a=m*226+j
-                let v=std.simd.f32x8.splat(weights[w])*std.simd.f32x8.load_slice(mem,a)
-                    +std.simd.f32x8.splat(weights[w+1])*std.simd.f32x8.load_slice(mem,a+1)
-                    +std.simd.f32x8.splat(weights[w+2])*std.simd.f32x8.load_slice(mem,a+2)
-                    +std.simd.f32x8.splat(weights[w+3])*std.simd.f32x8.load_slice(mem,n+a)
-                    +std.simd.f32x8.splat(weights[w+4])*std.simd.f32x8.load_slice(mem,n+a+1)
-                    +std.simd.f32x8.splat(weights[w+5])*std.simd.f32x8.load_slice(mem,n+a+2)
+                let v=std.simd.f32x8.splat(weights[w])*std.simd.f32x8.load_slice(past,a)
+                    +std.simd.f32x8.splat(weights[w+1])*std.simd.f32x8.load_slice(past,a+1)
+                    +std.simd.f32x8.splat(weights[w+2])*std.simd.f32x8.load_slice(past,a+2)
+                    +std.simd.f32x8.splat(weights[w+3])*std.simd.f32x8.load_slice(prev,a)
+                    +std.simd.f32x8.splat(weights[w+4])*std.simd.f32x8.load_slice(prev,a+1)
+                    +std.simd.f32x8.splat(weights[w+5])*std.simd.f32x8.load_slice(prev,a+2)
                     +std.simd.f32x8.splat(weights[w+6])*std.simd.f32x8.load_slice(x,a)
                     +std.simd.f32x8.splat(weights[w+7])*std.simd.f32x8.load_slice(x,a+1)
                     +std.simd.f32x8.splat(weights[w+8])*std.simd.f32x8.load_slice(x,a+2)
                 sum+=v
             }
             std.simd.f32x8.store_slice(neural_tanh8(sum+std.simd.f32x8.splat(bias[c])),mut y,c*stride+j)
-            j+=8
         }
+        j+=8
     }
-    for i in 0..n {mem[i]=mem[n+i];mem[n+i]=x[i]}
+    opus_copy(mut mem[at..at+n],x[..n])
 }
 
 pub fn PitchDnnState.pitch(mut s:PitchDnnState,m:PitchDnnModel,if_features:[f32],xcorr:[f32]) -> Option<f32> {
@@ -77,8 +82,9 @@ pub fn PitchDnnState.pitch(mut s:PitchDnnState,m:PitchDnnModel,if_features:[f32]
     neural_dense(m.dense_if_upsampler_1,mut hidden,if_features,.Tanh)
     neural_dense(m.dense_if_upsampler_2,mut input[224..],hidden,.Tanh)
     for i in 0..224u64 {x[i+1]=xcorr[i]}
-    pitch_conv(m.conv1,m.conv1_bias,mut s.mem1,x,mut conv[1..],1,4,226)
-    pitch_conv(m.conv2,m.conv2_bias,mut s.mem2,conv,mut input[..224],4,1,224)
+    pitch_conv(m.conv1,m.conv1_bias,mut s.mem1,x,mut conv[1..],1,4,226,s.oldest)
+    pitch_conv(m.conv2,m.conv2_bias,mut s.mem2,conv,mut input[..224],4,1,224,s.oldest)
+    s.oldest=1-s.oldest
     neural_dense(m.dense_downsampler,mut down,input,.Tanh)
     neural_gru(m.gru_1_input,m.gru_1_recurrent,mut s.gru,down)
     neural_dense(m.dense_final_upsampler,mut output,s.gru,.Linear)

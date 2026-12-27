@@ -692,19 +692,20 @@ test "pitch convolution memory" {
     let x=[0.0f32;226]
     let y=[0.0f32;224]
     x[100]=0.5
-    pitch_conv(w,[0.0f32],mut mem,x,mut y,1,1,224)
+    pitch_conv(w,[0.0f32],mut mem,x,mut y,1,1,224,0)
     assert y[99]==0.0
     x[100]=0.0
-    pitch_conv(w,[0.0f32],mut mem,x,mut y,1,1,224)
+    pitch_conv(w,[0.0f32],mut mem,x,mut y,1,1,224,1)
     assert y[99]==0.0
-    pitch_conv(w,[0.0f32],mut mem,x,mut y,1,1,224)
+    pitch_conv(w,[0.0f32],mut mem,x,mut y,1,1,224,0)
     assert y[99]==neural_tanh(0.5)
     let s=PitchDnnState.new()
+    s.oldest=1
     s.mem1[0]=1.0
     s.mem2[1807]=1.0
     s.gru[63]=1.0
     s.reset()
-    assert s.mem1[0]==0.0&&s.mem2[1807]==0.0&&s.gru[63]==0.0
+    assert s.oldest==0&&s.mem1[0]==0.0&&s.mem2[1807]==0.0&&s.gru[63]==0.0
 }
 
 test "lpcnet spectral impulse" {
