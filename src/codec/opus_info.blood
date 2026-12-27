@@ -160,12 +160,79 @@ priv fn info_step(mut s: InfoState, mut k: InfoScratch, pcm: [f32], chans: u64, 
     s.ring[slot] = info_measure(mut s, mut k, hp, rate,depth)
 }
 
+@inline(always)
+@overflow(wrap)
+priv fn info_atan8(y:simd<f32,8>,x:simd<f32,8>)->simd<f32,8> {
+    let zero=std.simd.f32x8.splat(0.0)
+    let half=std.simd.f32x8.splat(1.5707963)
+    let x2=x*x
+    let y2=y*y
+    let vertical=x2<y2
+    let a=std.simd.f32x8.select(vertical,y2,x2)
+    let b=std.simd.f32x8.select(vertical,x2,y2)
+    let xy=x*y
+    let p=std.simd.f32x8.select(vertical,-xy,xy)
+    let quarter=std.simd.f32x8.select(y<zero,-half,half)
+    let r=p*(a+std.simd.f32x8.splat(0.43157974)*b)/((a+std.simd.f32x8.splat(0.67848403)*b)*(a+std.simd.f32x8.splat(0.08595542)*b))+quarter
+    let v=std.simd.f32x8.select(vertical,r,r-std.simd.f32x8.select(xy<zero,-half,half))
+    std.simd.f32x8.select(x2+y2<std.simd.f32x8.splat(1.0e-18),zero,v)
+}
+
+@inline(always)
+@overflow(wrap)
+priv fn info_floor8(x:simd<f32,8>)->simd<f32,8> {
+    if !(std.simd.f32x8.abs(x)<=std.simd.f32x8.splat(8.0)).all() {
+        let a=std.simd.f32x8.to_array(x)
+        return std.simd.f32x8.from_array([a[0].floor(),a[1].floor(),a[2].floor(),a[3].floor(),a[4].floor(),a[5].floor(),a[6].floor(),a[7].floor()])
+    }
+    let v=std.simd.i32x8.to_f32(std.simd.f32x8.to_i32(x))
+    std.simd.f32x8.select(v>x,v-std.simd.f32x8.splat(1.0),v)
+}
+
+@inline(always)
+@overflow(wrap)
+priv fn info_phase8(mut s:InfoState,mut k:InfoScratch,i:u64,turn:f32,scale:f32) {
+    let ar=std.simd.f32x8.load_slice(k.fft.re2,i)
+    let ai=std.simd.f32x8.load_slice(k.fft.im2,i)
+    let at=480-i
+    let br=std.simd.f32x8.from_array([k.fft.re2[at],k.fft.re2[at-1],k.fft.re2[at-2],k.fft.re2[at-3],k.fft.re2[at-4],k.fft.re2[at-5],k.fft.re2[at-6],k.fft.re2[at-7]])
+    let bi=std.simd.f32x8.from_array([k.fft.im2[at],k.fft.im2[at-1],k.fft.im2[at-2],k.fft.im2[at-3],k.fft.im2[at-4],k.fft.im2[at-5],k.fft.im2[at-6],k.fft.im2[at-7]])
+    std.simd.f32x8.store_slice(ar*ar+br*br+ai*ai+bi*bi,mut k.power,i)
+    let units=std.simd.f32x8.splat(32768.0)
+    let turns=std.simd.f32x8.splat(turn)
+    let a1=turns*info_atan8((ai-bi)*units,(ar+br)*units)
+    let d1=a1-std.simd.f32x8.load_slice(s.angle,i)
+    let dd1=d1-std.simd.f32x8.load_slice(s.d_angle,i)
+    let a2=turns*info_atan8((br-ar)*units,(ai+bi)*units)
+    let d2=a2-a1
+    let dd2=d2-d1
+    let half=std.simd.f32x8.splat(0.5)
+    let m1=dd1-info_floor8(dd1+half)
+    let m2=dd2-info_floor8(dd2+half)
+    std.simd.f32x8.store_slice(std.simd.f32x8.abs(m1)+std.simd.f32x8.abs(m2),mut k.noisiness,i)
+    m1=m1*m1
+    m1=m1*m1
+    m2=m2*m2
+    m2=m2*m2
+    let mean=std.simd.f32x8.splat(0.25)*(std.simd.f32x8.load_slice(s.d2_angle,i)+m1+std.simd.f32x8.splat(2.0)*m2)
+    let one=std.simd.f32x8.splat(1.0)
+    let sc=std.simd.f32x8.splat(scale)
+    let off=std.simd.f32x8.splat(0.015)
+    std.simd.f32x8.store_slice(one/(one+sc*mean)-off,mut k.tonality,i)
+    std.simd.f32x8.store_slice(one/(one+sc*m2)-off,mut k.tonality2,i)
+    std.simd.f32x8.store_slice(a2,mut s.angle,i)
+    std.simd.f32x8.store_slice(d2,mut s.d_angle,i)
+    std.simd.f32x8.store_slice(m2,mut s.d2_angle,i)
+}
+
 /// Phase tracking: how predictable the angle of each bin is.
 @overflow(wrap)
 priv fn info_phases(mut s: InfoState, mut k: InfoScratch) {
     let turn: f32 = 0.5 / 3.14159265
     let scale: f32 = 640.0 * 97.40909
-    for i in 1..240u64 {
+    let i=1u64
+    while i+8<=240 {info_phase8(mut s,mut k,i,turn,scale);i+=8}
+    for i in i..240u64 {
         let ar = k.fft.re2[i]
         let ai = k.fft.im2[i]
         let br = k.fft.re2[480 - i]
@@ -191,7 +258,14 @@ priv fn info_phases(mut s: InfoState, mut k: InfoScratch) {
         s.d_angle[i] = d2
         s.d2_angle[i] = m2
     }
-    for i in 2..239u64 {
+    i=2
+    while i+8<=239 {
+        let t=std.simd.f32x8.min(std.simd.f32x8.load_slice(k.tonality2,i),std.simd.f32x8.max(std.simd.f32x8.load_slice(k.tonality2,i-1),std.simd.f32x8.load_slice(k.tonality2,i+1)))
+        let v=std.simd.f32x8.splat(0.9)*std.simd.f32x8.max(std.simd.f32x8.load_slice(k.tonality,i),t-std.simd.f32x8.splat(0.1))
+        std.simd.f32x8.store_slice(v,mut k.tonality,i)
+        i+=8
+    }
+    for i in i..239u64 {
         let t = std.f32.min(k.tonality2[i], std.f32.max(k.tonality2[i - 1], k.tonality2[i + 1]))
         k.tonality[i] = 0.9 * std.f32.max(k.tonality[i], t - 0.1)
     }

@@ -835,3 +835,87 @@ test "voice ratio survives encoder reset and exposes first stream" {
     m.reset();fm.reset()
     assert m.voice_ratio()==31&&fm.voice_ratio()==31
 }
+
+@overflow(wrap)
+priv fn info_phases_reference(mut s: InfoState, mut k: InfoScratch) {
+    let turn: f32 = 0.5 / 3.14159265
+    let scale: f32 = 640.0 * 97.40909
+    for i in 1..240u64 {
+        let ar = k.fft.re2[i]
+        let ai = k.fft.im2[i]
+        let br = k.fft.re2[480 - i]
+        let bi = k.fft.im2[480 - i]
+        k.power[i] = ar * ar + br * br + ai * ai + bi * bi
+        let a1 = turn * shape_atan2((ai-bi)*32768.0,(ar+br)*32768.0)
+        let d1 = a1 - s.angle[i]
+        let dd1 = d1 - s.d_angle[i]
+        let a2 = turn * shape_atan2((br-ar)*32768.0,(ai+bi)*32768.0)
+        let d2 = a2 - a1
+        let dd2 = d2 - d1
+        let m1 = dd1 - (dd1 + 0.5).floor()
+        let m2 = dd2 - (dd2 + 0.5).floor()
+        k.noisiness[i] = m1.abs() + m2.abs()
+        m1 = m1 * m1
+        m1 = m1 * m1
+        m2 = m2 * m2
+        m2 = m2 * m2
+        let mean = 0.25 * (s.d2_angle[i] + m1 + 2.0 * m2)
+        k.tonality[i] = 1.0 / (1.0 + scale * mean) - 0.015
+        k.tonality2[i] = 1.0 / (1.0 + scale * m2) - 0.015
+        s.angle[i] = a2
+        s.d_angle[i] = d2
+        s.d2_angle[i] = m2
+    }
+    for i in 2..239u64 {
+        let t = std.f32.min(k.tonality2[i], std.f32.max(k.tonality2[i - 1], k.tonality2[i + 1]))
+        k.tonality[i] = 0.9 * std.f32.max(k.tonality[i], t - 0.1)
+    }
+}
+
+test "vector phase analysis preserves scalar state and rounding" {
+    let seed:u32=0x8b61f291
+    let a=InfoState {}
+    let b=InfoState {}
+    let x=InfoScratch {}
+    let y=InfoScratch {}
+    for frame in 0..128u64 {
+        for i in 0..480u64 {
+            seed=celt_rand(seed)
+            x.fft.re2[i]=if frame%11==0 {0.0} else {(seed.to_i32()>>8).to_f32()/8388608.0}
+            seed=celt_rand(seed)
+            x.fft.im2[i]=if frame%7==0 {0.0} else {(seed.to_i32()>>8).to_f32()/8388608.0}
+            y.fft.re2[i]=x.fft.re2[i]
+            y.fft.im2[i]=x.fft.im2[i]
+        }
+        info_phases(mut a,mut x)
+        info_phases_reference(mut b,mut y)
+        for i in 1..240u64 {
+            assert a.angle[i].to_bits()==b.angle[i].to_bits()
+            assert a.d_angle[i].to_bits()==b.d_angle[i].to_bits()
+            assert a.d2_angle[i].to_bits()==b.d2_angle[i].to_bits()
+            assert x.power[i].to_bits()==y.power[i].to_bits()
+            assert x.tonality[i].to_bits()==y.tonality[i].to_bits()
+            assert x.tonality2[i].to_bits()==y.tonality2[i].to_bits()
+            assert x.noisiness[i].to_bits()==y.noisiness[i].to_bits()
+        }
+    }
+}
+
+test "certified pulse search preserves scalar comparison at extremes" {
+    let seed:u32=0x314fb827
+    let x=[0.0f32;208]
+    let y=[0.0f32;208]
+    for n in 9..209u64 {
+        for trial in 0..48u64 {
+            let xy=if trial%3==0 {0.0f32} else if trial%3==1 {100000.0} else {1.0e30}
+            let yy=if trial%4==0 {1.0f32} else if trial%4==1 {100000.0} else if trial%4==2 {1.0e30} else {0.0}
+            for i in 0..n {
+                seed=celt_rand(seed)
+                x[i]=if trial%2==0 {(seed>>16).to_f32()/65536.0} else {std.f32.from_bits(seed&0x7fffffff)}
+                seed=celt_rand(seed)
+                y[i]=if trial%3==0 {2.0*(seed%17).to_f32()} else if trial%3==1 {std.f32.from_bits(seed&0x7fffffff)} else {0.0}
+            }
+            assert shape_best_div(x[..n],y[..n],xy,yy)==shape_best(x[..n],y[..n],xy,yy)
+        }
+    }
+}

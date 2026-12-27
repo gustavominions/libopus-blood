@@ -131,31 +131,49 @@ priv fn shape_best_div(x:[f32],y:[f32],xy:f32,yy:f32) -> u64 {
     let xx=std.simd.f32x8.splat(xy)
     let ee=std.simd.f32x8.splat(yy)
     let j=0u64
-    let best=0u64
-    let num:f32=-1.0
-    let den:f32=1.0
+    let lanes=std.simd.i32x8.from_array([0,1,2,3,4,5,6,7])
+    let indices=lanes
+    let scores=std.simd.f32x8.splat(-1.0)
+    let runners=scores
+    let bound=1152921504606846976.0f32
+    let limit=std.simd.f32x8.splat(bound)
+    let one=std.simd.f32x8.splat(1.0)
+    let safe=true
     while j+8<=x.len() {
         let r=xx+std.simd.f32x8.load_slice(x,j)
         let e=ee+std.simd.f32x8.load_slice(y,j)
         let q=r*r
+        safe=safe&&(q<=limit).all()&&(e>=one).all()&&(e<=limit).all()
         let ratio=q/e
-        let top=std.simd.f32x8.reduce_max(ratio)
-        let mask=(ratio==std.simd.f32x8.splat(top)).bitmask()
-        if mask==0 {return shape_best(x,y,xy,yy)}
-        let i=mask.trailing_zeros().to_u64()+j
-        let r0=xy+x[i]
-        let n0=r0*r0
-        let d0=yy+y[i]
-        if den*n0>d0*num {num=n0;den=d0;best=i}
+        let better=ratio>scores
+        runners=std.simd.f32x8.select(better,scores,std.simd.f32x8.max(runners,ratio))
+        scores=std.simd.f32x8.select(better,ratio,scores)
+        indices=std.simd.i32x8.select(better,lanes+std.simd.i32x8.splat(j.to_i32()),indices)
         j+=8
     }
+    let top=std.simd.f32x8.reduce_max(scores)
+    let mask=(scores==std.simd.f32x8.splat(top)).bitmask()
+    if mask==0||top<0.0 {return shape_best(x,y,xy,yy)}
+    let lane=mask.trailing_zeros()
+    let best=std.simd.i32x8.lane(indices,lane.to_u64()).to_u64()
+    let second=std.simd.f32x8.reduce_max(std.simd.f32x8.select(lanes==std.simd.i32x8.splat(lane.to_i32()),runners,scores))
     while j<x.len() {
         let r=xy+x[j]
-        let n0=r*r
-        let d0=yy+y[j]
-        if den*n0>d0*num {num=n0;den=d0;best=j}
+        let q=r*r
+        let e=yy+y[j]
+        safe=safe&&q<=bound&&e>=1.0&&e<=bound
+        let ratio=q/e
+        if ratio>top {second=std.f32.max(second,top);top=ratio;best=j}
+        else {second=std.f32.max(second,ratio)}
         j+=1
     }
+    if !safe {return shape_best(x,y,xy,yy)}
+    // finite cross products; the 16u gap covers rounding.
+    let gap=1.0f32-1.0/1048576.0
+    if top>1.0e-30&&second<=top*gap {return best}
+    let r0=xy+x[best]
+    let num=r0*r0
+    let den=yy+y[best]
 
     let nn=std.simd.f32x8.splat(num)
     let dd=std.simd.f32x8.splat(den)
