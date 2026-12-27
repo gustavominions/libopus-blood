@@ -320,10 +320,31 @@ priv fn celt_output(mut s: CeltDecoder, mut out0: [f32], mut out1: [f32], n: u64
         s.preemph[1]=m1
         return
     }
-    s.preemph[0] = celt_output_channel(s.mem[CELT_HISTORY - n..CELT_HISTORY], mut out0, s.preemph[0], s.downsample)
-    if s.chans == 2 {
-        s.preemph[1] = celt_output_channel(s.mem[CELT_MEM + CELT_HISTORY - n..CELT_MEM + CELT_HISTORY], mut out1, s.preemph[1], s.downsample)
+    if s.chans==2 {
+        let x0=s.mem[CELT_HISTORY-n..CELT_HISTORY]
+        let x1=s.mem[CELT_MEM+CELT_HISTORY-n..CELT_MEM+CELT_HISTORY]
+        let m0=s.preemph[0]
+        let m1=s.preemph[1]
+        let step=s.downsample
+        let at=0u64
+        for i in 0..n/step {
+            let a=x0[at]+1.0e-30+m0
+            let b=x1[at]+1.0e-30+m1
+            m0=0.85000610*a
+            m1=0.85000610*b
+            out0[i]=a*(1.0/32768.0)
+            out1[i]=b*(1.0/32768.0)
+            for j in 1..step {
+                m0=0.85000610*(x0[at+j]+1.0e-30+m0)
+                m1=0.85000610*(x1[at+j]+1.0e-30+m1)
+            }
+            at+=step
+        }
+        s.preemph[0]=m0
+        s.preemph[1]=m1
+        return
     }
+    s.preemph[0] = celt_output_channel(s.mem[CELT_HISTORY - n..CELT_HISTORY], mut out0, s.preemph[0], s.downsample)
 }
 
 @overflow(wrap)

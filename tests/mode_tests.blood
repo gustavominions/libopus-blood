@@ -5716,3 +5716,35 @@ test "float bounded imdct preserves signed zero and tails" {
         }
     }
 }
+
+test "stereo decimation preserves each channel history" {
+    let s=CeltDecoder.new(2)
+    let seed=0x29e5c8b7u32
+    let a=[0.0f32;961]
+    let b=[0.0f32;961]
+    let x=[0.0f32;961]
+    let y=[0.0f32;961]
+    for step in [1u64,2,3,4,6] {
+        s.downsample=step
+        for n in [120u64,240,480,960] {
+            for trial in 0..8u64 {
+                for i in 0..s.mem.len() {
+                    seed=celt_rand(seed)
+                    s.mem[i]=if trial==0 {std.f32.from_bits(seed&0x80000000)} else if trial==1 {std.f32.from_bits(seed&0x807fffff)} else {seed.to_i32().to_f32()/32768.0}
+                }
+                s.preemph=[s.mem[0],s.mem[CELT_MEM]]
+                let len=n/step
+                for i in 0..len+1 {a[i]=-123.0;b[i]=-123.0;x[i]=-123.0;y[i]=-123.0}
+                let m0=celt_output_channel(s.mem[CELT_HISTORY-n..CELT_HISTORY],mut x[..len],s.preemph[0],step)
+                let m1=celt_output_channel(s.mem[CELT_MEM+CELT_HISTORY-n..CELT_MEM+CELT_HISTORY],mut y[..len],s.preemph[1],step)
+                celt_output(mut s,mut a[..len],mut b[..len],n)
+                assert s.preemph[0].to_bits()==m0.to_bits()
+                assert s.preemph[1].to_bits()==m1.to_bits()
+                for i in 0..len+1 {
+                    assert a[i].to_bits()==x[i].to_bits()
+                    assert b[i].to_bits()==y[i].to_bits()
+                }
+            }
+        }
+    }
+}
