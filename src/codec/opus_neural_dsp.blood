@@ -45,6 +45,13 @@ priv fn neural_dot(x:[f32],y:[f32]) -> f32 {
     sum
 }
 
+@inline(always)
+priv fn neural_dot8(x:[f32],y:[f32],at:u64)->simd<f32,8> {
+    let sum=std.simd.f32x8.splat(0.0)
+    for i in 0..x.len() {sum+=std.simd.f32x8.splat(x[i])*std.simd.f32x8.load_slice(y,at+i)}
+    sum
+}
+
 @derive(Copy)
 priv struct AdaConvConfig {
     input:u64
@@ -74,14 +81,42 @@ priv fn neural_adaconv(mut s:AdaConvState,mut out:[f32],x:[f32],features:[f32],k
         for i in 0..c.input {
             let at=(o*c.input+i)*c.size
             let p=i*span+1
-            for j in 0..n {
-                let now=neural_dot(kernel[at..at+c.size],input[p+j..p+j+c.size])
+            let end=std.num.min(n,window.len())
+            let cur_kernel=kernel[at..at+c.size]
+            let old_kernel=s.kernel[at..at+c.size]
+            let one=std.simd.f32x8.splat(1.0)
+            let j=0u64
+            while j+8<=end {
+                let now=std.simd.f32x8.splat(0.0)
+                let old=now
+                for t in 0..c.size {
+                    let v=std.simd.f32x8.load_slice(input,p+j+t)
+                    now+=std.simd.f32x8.splat(cur_kernel[t])*v
+                    old+=std.simd.f32x8.splat(old_kernel[t])*v
+                }
+                let w=std.simd.f32x8.load_slice(window,j)
                 let k=o*n+j
-                if j<window.len() {
-                    let old=neural_dot(s.kernel[at..at+c.size],input[p+j..p+j+c.size])
-                    out[k]+=window[j]*old
-                    out[k]+=(1.0-window[j])*now
-                } else {out[k]+=now}
+                let acc=std.simd.f32x8.load_slice(out,k)+w*old
+                std.simd.f32x8.store_slice(acc+(one-w)*now,mut out,k)
+                j+=8
+            }
+            while j<end {
+                let now=neural_dot(cur_kernel,input[p+j..p+j+c.size])
+                let old=neural_dot(old_kernel,input[p+j..p+j+c.size])
+                let k=o*n+j
+                out[k]+=window[j]*old
+                out[k]+=(1.0-window[j])*now
+                j+=1
+            }
+            while j+8<=n {
+                let k=o*n+j
+                let now=neural_dot8(cur_kernel,input,p+j)
+                std.simd.f32x8.store_slice(std.simd.f32x8.load_slice(out,k)+now,mut out,k)
+                j+=8
+            }
+            while j<n {
+                out[o*n+j]+=neural_dot(cur_kernel,input[p+j..p+j+c.size])
+                j+=1
             }
         }
     }
@@ -115,13 +150,36 @@ priv fn neural_adacomb(mut s:AdaCombState,mut out:[f32],x:[f32],features:[f32],k
     neural_scale_kernel(mut kernel,gain,c.size)
     let p=hist-c.padding-lag
     let old=hist-c.padding-s.lag
-    for i in 0..n {
+    let end=std.num.min(n,window.len())
+    let one=std.simd.f32x8.splat(1.0)
+    let ng=std.simd.f32x8.splat(g)
+    let og=std.simd.f32x8.splat(s.gain)
+    let i=0u64
+    while i+8<=end {
+        let y=neural_dot8(kernel[..c.size],input,p+i)
+        let prev=neural_dot8(s.kernel[..c.size],input,old+i)
+        let w=std.simd.f32x8.load_slice(window,i)
+        let v=og*w*prev+ng*(one-w)*y
+        let mix=w*og+(one-w)*ng
+        std.simd.f32x8.store_slice(v+mix*std.simd.f32x8.load_slice(x,i),mut out,i)
+        i+=8
+    }
+    while i<end {
         let y=neural_dot(kernel[..c.size],input[p+i..p+i+c.size])
-        if i<window.len() {
-            let prev=neural_dot(s.kernel[..c.size],input[old+i..old+i+c.size])
-            out[i]=s.gain*window[i]*prev+g*(1.0-window[i])*y
-            out[i]+=(window[i]*s.gain+(1.0-window[i])*g)*x[i]
-        } else {out[i]=g*(y+x[i])}
+        let prev=neural_dot(s.kernel[..c.size],input[old+i..old+i+c.size])
+        out[i]=s.gain*window[i]*prev+g*(1.0-window[i])*y
+        out[i]+=(window[i]*s.gain+(1.0-window[i])*g)*x[i]
+        i+=1
+    }
+    while i+8<=n {
+        let y=neural_dot8(kernel[..c.size],input,p+i)
+        std.simd.f32x8.store_slice(ng*(y+std.simd.f32x8.load_slice(x,i)),mut out,i)
+        i+=8
+    }
+    while i<n {
+        let y=neural_dot(kernel[..c.size],input[p+i..p+i+c.size])
+        out[i]=g*(y+x[i])
+        i+=1
     }
     opus_copy(mut s.kernel[..c.size],kernel)
     opus_copy(mut s.history[..hist],input[n..n+hist])

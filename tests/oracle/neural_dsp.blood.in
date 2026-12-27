@@ -18,10 +18,10 @@ priv fn dsp_layer(seed0:u32,inputs:u64,outputs:u64) -> (u32,NeuralLinear) {
 @overflow(wrap)
 pub fn main() -> u8 needs {std.sys.Stdio} fails {std.sys.IoError} {
     let seed:u32=0x13762bac
-    for n in [80u64,160,240] {
+    for n in [80u64,160,240,79,161,239] {
         for inputs in [1u64,2,3] {
             for outputs in [1u64,2,3] {
-                let k=if n==160 {32u64} else {16u64}
+                let k=if n==160||n==161 {32u64} else {16u64}
                 let features=Vec.filled(32,0.0f32)
                 let x=Vec.filled(n*inputs,0.0f32)
                 let y=Vec.filled(n*outputs,0.0f32)
@@ -40,23 +40,25 @@ pub fn main() -> u8 needs {std.sys.Stdio} fails {std.sys.IoError} {
             }
         }
     }
-    for k in [8u64,16] {
-        let w=[0.0f32;40]
-        neural_overlap(mut w)
-        let x=[0.0f32;80]
-        let y=[0.0f32;80]
-        let features=[0.0f32;32]
-        let s=AdaCombState {}
-        let (a,kl)=dsp_layer(seed,32,k);seed=a
-        let (b,gl)=dsp_layer(seed,32,1);seed=b
-        let (c,gg)=dsp_layer(seed,32,1);seed=c
-        for t in 0..32u64 {
-            for i in 0..features.len() {let (a,v)=dsp_noise(seed);seed=a;features[i]=v}
-            for i in 0..x.len() {let (a,v)=dsp_noise(seed);seed=a;x[i]=v}
-            let lag=7+(97*t)%294
-            neural_adacomb(mut s,mut y,x,features,kl,gl,gg,lag,w,AdaCombConfig {size:k,padding:k/2,gain_a:0.690776,gain_b:0.0,limit:-0.3})
-            for v in y {std.sys.Stdio.write_out(std.bytes.of_str("${v.to_bits()} "))?}
-            std.sys.Stdio.write_out(std.bytes.of_str("\n"))?
+    for n in [80u64,79] {
+        for k in [8u64,16] {
+            let w=Vec.filled(n/2,0.0f32)
+            neural_overlap(mut w)
+            let x=Vec.filled(n,0.0f32)
+            let y=Vec.filled(n,0.0f32)
+            let features=[0.0f32;32]
+            let s=AdaCombState {}
+            let (a,kl)=dsp_layer(seed,32,k);seed=a
+            let (b,gl)=dsp_layer(seed,32,1);seed=b
+            let (c,gg)=dsp_layer(seed,32,1);seed=c
+            for t in 0..32u64 {
+                for i in 0..features.len() {let (a,v)=dsp_noise(seed);seed=a;features[i]=v}
+                for i in 0..x.len() {let (a,v)=dsp_noise(seed);seed=a;x[i]=v}
+                let lag=7+(97*t)%294
+                neural_adacomb(mut s,mut y,x,features,kl,gl,gg,lag,w,AdaCombConfig {size:k,padding:k/2,gain_a:0.690776,gain_b:0.0,limit:-0.3})
+                for v in y {std.sys.Stdio.write_out(std.bytes.of_str("${v.to_bits()} "))?}
+                std.sys.Stdio.write_out(std.bytes.of_str("\n"))?
+            }
         }
     }
     for n in [80u64,160,240] {
