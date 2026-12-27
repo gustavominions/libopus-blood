@@ -1828,7 +1828,7 @@ test "direct fixed preemphasis matches scalar rounding" {
 test "fixed mdct vector headroom matches scalar" {
     let x=[0i32;1920]
     let seed:u32=0x71b23cc8
-    for n in [0u64,1,7,8,9,31,120,240,480,960,1920] {
+    for n in [0u64,1,7,8,9,31,63,64,65,119,120,121,128,240,480,960,1920] {
         for trial in 0..64u64 {
             for i in 0..n {
                 seed=celt_rand(seed)
