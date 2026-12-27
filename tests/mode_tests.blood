@@ -4386,3 +4386,79 @@ test "neural prefixes preserve independent input quantization" {
         }
     }
 }
+
+priv fn dred_stream_uncached(mut s:DredStreamState,q:DredQuantizer,chunks:u64,capacity:u64,mut out:[u8]) -> Option<u64> {
+    let at=s.latent_offset
+    let extra:u64=0
+    let delayed=false
+    if s.activity[0]!=0&&s.last_extra>0 {at=s.last_extra;delayed=true;s.last_extra=0}
+    while at+1<s.fill&&!dred_voice_active(s,at) {at+=1;extra+=1}
+    if !delayed {s.last_extra=extra}
+    if at>=s.fill||chunks==0 {return .None}
+    let available=(s.fill-at+1)/2
+    let max=if chunks<26 {chunks} else {26}
+    let count=if available<max {available} else {max}
+    let p=DredLatentPacket {offset:s.offset-8*extra.to_i32(),count}
+    let active=[false;26]
+    p.state=s.states[(s.head+at)%52]
+    for i in 0..count {
+        let row=(s.head+2*i+at)%52
+        for j in 0..25u64 {p.latents[i][j]=s.latents[row][j]}
+        active[i]=dred_voice_active(s,2*i+at)
+    }
+    dred_encode_active_into(p,q,capacity,active,extra>0,mut out)
+}
+
+test "dred history quantization preserves payload bytes" {
+    let s=DredStreamState {rate:48000,channels:1}
+    let r=DredStreamState {rate:48000,channels:1}
+    let seed=0x1759bce3u32
+    let a=[0u8;1000]
+    let b=[0u8;1000]
+    for frame in 0..256u64 {
+        s.head=if s.head==0 {51} else {s.head-1}
+        r.head=s.head
+        dred_invalidate_row(mut s,s.head)
+        if s.fill<52 {s.fill+=1}
+        r.fill=s.fill
+        s.offset=6+(frame%4).to_i32()
+        r.offset=s.offset
+        s.latent_offset=if frame%29==0 {1} else {0}
+        r.latent_offset=s.latent_offset
+        for i in 0..25u64 {
+            seed=celt_rand(seed)
+            s.latents[s.head][i]=((seed>>16).to_i32()-32768).to_f32()/64.0
+        }
+        if frame%31==0 {s.latents[s.head][24]=std.f32.from_bits(0x7fc00000)}
+        r.latents[r.head]=s.latents[s.head]
+        for i in 0..50u64 {
+            seed=celt_rand(seed)
+            s.states[s.head][i]=((seed>>16).to_i32()-32768).to_f32()/4096.0
+        }
+        r.states[r.head]=s.states[s.head]
+        let i=416u64
+        while i>8 {i-=1;s.activity[i]=s.activity[i-8]}
+        for i in 0..8u64 {s.activity[i]=if frame%29<22 {1} else {0}}
+        r.activity=s.activity
+        for trial in 0..4u64 {
+            let q=DredQuantizer {initial:[6i32,6,10,-1][trial],increase:if trial%2==0 {3} else {5},maximum:15}
+            let chunks=[14u64,26,4,0][trial]
+            let capacity=[180u64,256,3,1001][trial]
+            let x=dred_stream_payload_into(mut s,q,chunks,capacity,mut a)
+            let y=dred_stream_uncached(mut r,q,chunks,capacity,mut b)
+            assert x==y&&s.last_extra==r.last_extra
+            if x is .Some(n) {assert a[..n]==b[..n]}
+        }
+        if frame%47==0 {s.clear_history();r.clear_history()}
+    }
+}
+
+test "dred laplace q8 table matches recurrence" {
+    for k in 0..256u64 {
+        let decay=(k.to_i32()<<7)
+        let ref=[0u16;8]
+        ref[0]=fix_max(7,decay).to_u16()
+        for i in 1..7u64 {ref[i]=fix_max(7-i.to_i32(),(ref[i-1].to_i32()*decay)>>15).to_u16()}
+        assert dred_laplace_table(decay)==ref
+    }
+}

@@ -20,6 +20,11 @@ pub struct DredStreamState {
     last_extra:u64=0
     latents:[[f32;25];52]=[[0.0;25];52]
     states:[[f32;50];52]=[[0.0;50];52]
+    quantized:[[i16;25];52]=[[0;25];52]
+    quant_level:[i32;52]=[-1;52]
+    quant_state:[i16;50]=[0;50]
+    quant_state_row:u64=52
+    quant_state_level:i32=-1
     fill:u64=0
     head:u64=0
     resample:[f32;9]=[0.0;9]
@@ -113,8 +118,14 @@ priv fn dred_resample(mut s:DredStreamState,pcm:[f32],n:u64,n16:u64) {
     s.input_fill+=n16
 }
 
+priv fn dred_invalidate_row(mut s:DredStreamState,row:u64) {
+    s.quant_level[row]=-1
+    if s.quant_state_row==row {s.quant_state_row=52}
+}
+
 priv fn dred_process_frame(mut s:DredStreamState,m:DredStreamModel) -> bool {
     s.head=if s.head==0 {51} else {s.head-1}
+    dred_invalidate_row(mut s,s.head)
     let f=[0.0f32;36]
     let input=[0.0f32;40]
     for j in 0..2u64 {
@@ -187,15 +198,43 @@ priv fn dred_stream_payload_into(mut s:DredStreamState,q:DredQuantizer,chunks:u6
     let available=(s.fill-at+1)/2
     let max=if chunks<26 {chunks} else {26}
     let count=if available<max {available} else {max}
-    let p=DredLatentPacket {offset:s.offset-8*extra.to_i32(),count}
-    let active=[false;26]
-    p.state=s.states[(s.head+at)%52]
+    let offset=s.offset-8*extra.to_i32()
+    if !dred_payload_args(q,count,capacity,offset) {return .None}
+    let row0=(s.head+at)%52
+    if !dred_payload_valid(s.states[row0]) {return .None}
     for i in 0..count {
-        let row=(s.head+2*i+at)%52
-        for j in 0..25u64 {p.latents[i][j]=s.latents[row][j]}
-        active[i]=dred_voice_active(s,2*i+at)
+        if !dred_payload_valid(s.latents[(row0+2*i)%52]) {return .None}
     }
-    dred_encode_active_into(p,q,capacity,active,extra>0,mut out)
+    let r=OpusRangeEnc.new(capacity)
+    dred_write_header(mut r,q,16-offset)
+    let start=q.initial.to_u64()*DRED_STATE
+    let end=start+DRED_STATE
+    if s.quant_state_row!=row0||s.quant_state_level!=q.initial {
+        dred_quantize_vector(mut s.quant_state,s.states[row0],DRED_STATE_QUANT_SCALES_Q8[start..end],DRED_STATE_DEAD_ZONE_Q8[start..end],DRED_STATE_R_Q8[start..end],DRED_STATE_P0_Q8[start..end])
+        s.quant_state_row=row0
+        s.quant_state_level=q.initial
+    }
+    dred_encode_quantized(mut r,s.quant_state,DRED_STATE_R_Q8[start..end],DRED_STATE_P0_Q8[start..end])
+    if r.tell()>(capacity*8).to_i32() {return .None}
+    let saved=r.s
+    let encoded:u64=0
+    let prev=false
+    for i in 0..count {
+        let row=(row0+2*i)%52
+        let level=dred_quantizer(q.initial,q.increase,q.maximum,i)
+        let start=level.to_u64()*DRED_DIM
+        let end=start+DRED_DIM
+        if s.quant_level[row]!=level {
+            dred_quantize_vector(mut s.quantized[row],s.latents[row],DRED_LATENT_QUANT_SCALES_Q8[start..end],DRED_LATENT_DEAD_ZONE_Q8[start..end],DRED_LATENT_R_Q8[start..end],DRED_LATENT_P0_Q8[start..end])
+            s.quant_level[row]=level
+        }
+        dred_encode_quantized(mut r,s.quantized[row],DRED_LATENT_R_Q8[start..end],DRED_LATENT_P0_Q8[start..end])
+        if r.tell()>(capacity*8).to_i32() {break}
+        let active=dred_voice_active(s,2*i+at)
+        if active||prev {saved=r.s;encoded=i+1}
+        prev=active
+    }
+    dred_finish_payload(mut r,saved,encoded,extra>0,mut out)
 }
 
 priv const DRED_BITS:[f32;16]=[73.2,68.1,62.5,57.0,51.5,45.7,39.9,32.4,26.4,20.4,16.3,13.0,9.3,8.2,7.2,6.4]
