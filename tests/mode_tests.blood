@@ -6081,3 +6081,47 @@ test "bandwidth nonlinear lanes match scalar" {
         }
     }
 }
+
+test "neural convolution preserves dilated input history" {
+    let seed=0x381fed29u32
+    for size in [16u64,114,171,342,512,1024] {
+        for taps in [1u64,2,3] {
+            let inputs=size*taps
+            if inputs>2048 {continue}
+            let outputs=8u64
+            let l=NeuralLinear {inputs,outputs,floats:Vec.filled(inputs*outputs,0.0f32),bias:Vec.filled(outputs,0.03125f32)}
+            for j in 0..inputs*outputs {
+                seed=celt_rand(seed)
+                l.floats[j]=seed.to_i16().to_f32()/1048576.0
+            }
+            for dilation in [1u64,2,3] {
+                let n=size*dilation*(taps-1)
+                let mem=Vec.filled(n,0.0f32)
+                let ref=Vec.filled(n,0.0f32)
+                let tmp=Vec.filled(inputs,0.0f32)
+                let x=Vec.filled(size,0.0f32)
+                let a=[0.0f32;8]
+                let b=[0.0f32;8]
+                for trial in 0..12u64 {
+                    for j in 0..size {
+                        seed=celt_rand(seed)
+                        x[j]=seed.to_i16().to_f32()/32768.0
+                    }
+                    for t in 0..taps-1 {
+                        for j in 0..size {tmp[t*size+j]=ref[t*size*dilation+j]}
+                    }
+                    for j in 0..size {tmp[(taps-1)*size+j]=x[j]}
+                    let activation:NeuralActivation=if trial%2==0 {.Tanh} else {.Linear}
+                    neural_dense(l,mut b,tmp,activation)
+                    if taps>1 {
+                        for j in 0..n-size {ref[j]=ref[j+size]}
+                        for j in 0..size {ref[n-size+j]=x[j]}
+                    }
+                    neural_conv1d(l,mut a,mut mem,x,dilation,activation)
+                    for j in 0..outputs {assert a[j].to_bits()==b[j].to_bits()}
+                    for j in 0..n {assert mem[j].to_bits()==ref[j].to_bits()}
+                }
+            }
+        }
+    }
+}

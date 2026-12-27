@@ -788,16 +788,37 @@ priv fn neural_glu(l:NeuralLinear,mut out:[f32],x:[f32]) {
     for i in 0..l.outputs {out[i]=gate[i]*x[i]}
 }
 
-priv fn neural_conv1d(l:NeuralLinear,mut out:[f32],mut mem:[f32],x:[f32],dilation:u64,a:NeuralActivation) {
+@inline(always)
+priv fn neural_conv_buffer(l:NeuralLinear,mut out:[f32],mut mem:[f32],x:[f32],dilation:u64,a:NeuralActivation,mut tmp:[f32]) {
     let size=x.len()
     let taps=l.inputs/size
-    let tmp=[0.0f32;2048]
-    for j in 0..taps-1 {for i in 0..size {tmp[j*size+i]=mem[j*size*dilation+i]}}
-    for i in 0..size {tmp[(taps-1)*size+i]=x[i]}
+    for j in 0..taps-1 {
+        let at=j*size*dilation
+        opus_copy(mut tmp[j*size..(j+1)*size],mem[at..at+size])
+    }
+    let at=(taps-1)*size
+    opus_copy(mut tmp[at..at+size],x)
     neural_dense(l,mut out,tmp[..l.inputs],a)
     if taps>1 {
         let n=size*dilation*(taps-1)
         for i in 0..n-size {mem[i]=mem[i+size]}
-        for i in 0..size {mem[n-size+i]=x[i]}
+        opus_copy(mut mem[n-size..n],x)
+    }
+}
+
+priv fn neural_conv1d(l:NeuralLinear,mut out:[f32],mut mem:[f32],x:[f32],dilation:u64,a:NeuralActivation) {
+    if l.inputs==x.len() {neural_dense(l,mut out,x,a)}
+    else if l.inputs<=256 {
+        let tmp=[0.0f32;256]
+        neural_conv_buffer(l,mut out,mut mem,x,dilation,a,mut tmp)
+    } else if l.inputs<=512 {
+        let tmp=[0.0f32;512]
+        neural_conv_buffer(l,mut out,mut mem,x,dilation,a,mut tmp)
+    } else if l.inputs<=1024 {
+        let tmp=[0.0f32;1024]
+        neural_conv_buffer(l,mut out,mut mem,x,dilation,a,mut tmp)
+    } else {
+        let tmp=[0.0f32;2048]
+        neural_conv_buffer(l,mut out,mut mem,x,dilation,a,mut tmp)
     }
 }
