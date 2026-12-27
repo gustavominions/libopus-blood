@@ -5989,3 +5989,95 @@ test "neural exponential lanes match scalar" {
         for j in 0..8u64 {assert y[j].to_bits()==neural_exp(x[j]).to_bits()}
     }
 }
+
+test "tiled float weights preserve scalar order" {
+    let seed=0x73f43b1du32
+    for inputs in [3u64,17,42,173,342] {
+        for outputs in [32u64,33,39,40,63,64,65,80,120,128] {
+            let size=4*inputs*outputs
+            let data=Vec.filled(64+size,0u8)
+            data[0]=68;data[1]=78;data[2]=78;data[3]=119
+            data[20]=120
+            for i in 0..4u64 {
+                data[12+i]=(size>>(8*i)).to_u8()
+                data[16+i]=data[12+i]
+            }
+            for i in 0..inputs*outputs {
+                seed=celt_rand(seed)
+                let v=(((seed>>16).to_i32()-32768).to_f32()/65536.0).to_bits()
+                for j in 0..4u64 {data[64+4*i+j]=(v>>(8*j).to_u32()).to_u8()}
+            }
+            let w=match NeuralWeights.new(data) {.Some(v)=>v,_=>{assert false;return}}
+            let a=match neural_load_tiled(w,NeuralLinearSpec {floats:"x",inputs,outputs}) {.Some(v)=>v,_=>{assert false;return}}
+            let b=match neural_load_linear(w,NeuralLinearSpec {floats:"x",inputs,outputs}) {.Some(v)=>v,_=>{assert false;return}}
+            assert a.float_tiled&&!b.float_tiled
+            let x=Vec.filled(inputs,0.0f32)
+            let y=Vec.filled(outputs,0.0f32)
+            let z=Vec.filled(outputs,0.0f32)
+            for i in 0..inputs {
+                seed=celt_rand(seed)
+                x[i]=((seed>>16).to_i32()-32768).to_f32()/32768.0
+            }
+            neural_linear(a,mut y,x)
+            neural_linear(b,mut z,x)
+            for i in 0..outputs {assert y[i].to_bits()==z[i].to_bits()}
+            data[64+size-4]=0;data[64+size-3]=0;data[64+size-2]=128;data[64+size-1]=127
+            if NeuralWeights.new(data) is .Some(invalid) {
+                assert neural_load_tiled(invalid,NeuralLinearSpec {floats:"x",inputs,outputs}).is_none()
+            } else {assert false}
+        }
+    }
+}
+
+test "bandwidth interpolation preserves scalar history" {
+    let seed=0x6ea14782u32
+    let s=BweResampler {}
+    let x=[0.0f32;640]
+    let y=[0.0f32;960]
+    let a=[0.0f32;648]
+    for _ in 0..4u64 {
+        for n in [2u64,16,18,80,160,320,640] {
+            for i in 0..n {
+                seed=celt_rand(seed)
+                x[i]=((seed>>16).to_i32()-32768).to_f32()/32768.0
+            }
+            opus_copy(mut a[..8],s.interp)
+            opus_copy(mut a[8..8+n],x[..n])
+            bwe_interpolate(mut s,mut y[..3*n/2],x[..n])
+            for i in 0..n/2 {
+                for p in 0..3u64 {
+                    let at=2*i+if p==2 {1} else {0}
+                    assert y[3*i+p].to_bits()==neural_dot(a[at..at+8],BWE_FRAC[p]).to_bits()
+                }
+            }
+            for i in 0..8u64 {assert s.interp[i].to_bits()==a[n+i].to_bits()}
+        }
+    }
+}
+
+test "bandwidth nonlinear lanes match scalar" {
+    let seed=0xfa469082u32
+    let x=[0.0f32;240]
+    let y=[0.0f32;240]
+    for trial in 0..8u64 {
+        for n in [1u64,7,8,9,17,80,160,239,240] {
+            for i in 0..n {
+                seed=celt_rand(seed)
+                x[i]=if i==0 {0.0} else if i==1 {std.f32.from_bits(0x80000000)} else {((seed>>16).to_i32()-32768).to_f32()/32768.0}
+                if trial%2==1 {x[i]*=1.0e15}
+                y[i]=x[i]
+            }
+            bwe_valin(mut y[..n])
+            for i in 0..n {
+                let log=celt_log2(x[i].abs()+1.0e-6)*0.6931471805599453
+                let a=(2.0/3.1415926535897931*log.to_f64()-1.0).to_f32()
+                a=(a.to_f64()-4.0*(0.25*(a+1.0).to_f64()).floor()).to_f32()
+                let sign:f32=if a>1.0 {-1.0} else {1.0}
+                if a>1.0 {a-=2.0}
+                let q=a*a
+                let v=x[i]*(sign*(0.9999999403953552+q*(-1.2336982488632202+q*(0.2536507546901703+q*(-0.020810628309845924+q*0.0008581906440667808)))))
+                assert y[i].to_bits()==v.to_bits()
+            }
+        }
+    }
+}

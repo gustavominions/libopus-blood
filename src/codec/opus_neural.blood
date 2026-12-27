@@ -151,6 +151,7 @@ priv struct NeuralLinear {
     offsets:Vec<i32>=Vec.new<i32>()
     pairs:Vec<i16>=Vec.new<i16>()
     pair_dot:bool=false
+    float_tiled:bool=false
 }
 
 priv struct NeuralLinearSpec {
@@ -165,7 +166,7 @@ priv struct NeuralLinearSpec {
     outputs:u64
 }
 
-priv fn neural_load_linear(w:NeuralWeights,s:NeuralLinearSpec) -> Option<NeuralLinear> {
+priv fn neural_load_linear(w:NeuralWeights,s:NeuralLinearSpec,tiled:bool=false) -> Option<NeuralLinear> {
     if s.inputs==0||s.inputs>2048||s.outputs==0||s.outputs>4096 {return .None}
     let l=NeuralLinear {inputs:s.inputs,outputs:s.outputs}
     l.bias=neural_floats(w,s.bias,s.outputs,false)?
@@ -196,7 +197,10 @@ priv fn neural_load_linear(w:NeuralWeights,s:NeuralLinearSpec) -> Option<NeuralL
         if pos!=r.size/4 {return .None}
         n=32*blocks
     }
-    l.floats=neural_floats(w,s.floats,n,true)?
+    if tiled&&l.indices.is_empty()&&s.outputs>=32 {
+        l.floats=neural_tiled_floats(w,s.floats,s.inputs,s.outputs)?
+        l.float_tiled=!l.floats.is_empty()
+    } else {l.floats=neural_floats(w,s.floats,n,true)?}
     if !s.weights.is_empty() {
         let r=neural_find(w,s.weights)?
         if r.size!=n||s.outputs%8!=0||s.inputs%4!=0 {return .None}
@@ -209,6 +213,34 @@ priv fn neural_load_linear(w:NeuralWeights,s:NeuralLinearSpec) -> Option<NeuralL
     if !s.floats.is_empty()&&n>0&&l.floats.len()==0&&l.weights.len()==0 {return .None}
     neural_weight_offsets(mut l)
     .Some(l)
+}
+
+priv fn neural_load_tiled(w:NeuralWeights,s:NeuralLinearSpec)->Option<NeuralLinear> {
+    neural_load_linear(w,s,true)
+}
+
+priv fn neural_tiled_floats(w:NeuralWeights,name:str,inputs:u64,outputs:u64)->Option<Vec<f32>> {
+    if name.is_empty() {return .Some(Vec.new<f32>())}
+    let r=match neural_find(w,name) {.Some(v)=>v,_=>return .Some(Vec.new<f32>())}
+    if r.size!=4*inputs*outputs {return .None}
+    let packed=Vec.filled(inputs*outputs,0.0f32)
+    let i=0u64
+    while i<outputs {
+        let rem=outputs-i
+        let width=if rem>=32 {32u64} else if rem>=8 {8u64} else {1u64}
+        let base=i*inputs
+        for j in 0..inputs {
+            let a=j*outputs+i
+            let b=base+j*width
+            for k in 0..width {
+                let v=std.f32.from_bits(neural_u32(w.blob,r.offset+4*(a+k)))
+                if !v.is_finite() {return .None}
+                packed[b+k]=v
+            }
+        }
+        i+=width
+    }
+    .Some(packed)
 }
 
 @overflow(wrap)
@@ -459,9 +491,11 @@ priv fn neural_linear(l:NeuralLinear,mut y:[f32],x:[f32]) {
                 let b=std.simd.f32x8.splat(0.0)
                 let c=std.simd.f32x8.splat(0.0)
                 let d=std.simd.f32x8.splat(0.0)
+                let base=if l.float_tiled {i*l.inputs} else {i}
+                let stride=if l.float_tiled {32u64} else {l.outputs}
                 for j in 0..l.inputs {
                     let v=std.simd.f32x8.splat(x[j])
-                    let at=j*l.outputs+i
+                    let at=base+j*stride
                     a+=std.simd.f32x8.load_slice(l.floats,at)*v
                     b+=std.simd.f32x8.load_slice(l.floats,at+8)*v
                     c+=std.simd.f32x8.load_slice(l.floats,at+16)*v
@@ -475,13 +509,17 @@ priv fn neural_linear(l:NeuralLinear,mut y:[f32],x:[f32]) {
             }
             while i+8<=l.outputs {
                 let acc=std.simd.f32x8.splat(0.0)
-                for j in 0..l.inputs {acc+=std.simd.f32x8.load_slice(l.floats,j*l.outputs+i)*std.simd.f32x8.splat(x[j])}
+                let base=if l.float_tiled {i*l.inputs} else {i}
+                let stride=if l.float_tiled {8u64} else {l.outputs}
+                for j in 0..l.inputs {acc+=std.simd.f32x8.load_slice(l.floats,base+j*stride)*std.simd.f32x8.splat(x[j])}
                 neural_store8(l,mut y,i,acc)
                 i+=8
             }
             while i<l.outputs {
                 let acc:f32=0.0
-                for j in 0..l.inputs {acc+=l.floats[j*l.outputs+i]*x[j]}
+                let base=if l.float_tiled {i*l.inputs} else {i}
+                let stride=if l.float_tiled {1u64} else {l.outputs}
+                for j in 0..l.inputs {acc+=l.floats[base+j*stride]*x[j]}
                 y[i]=if l.bias.is_empty() {acc} else {acc+l.bias[i]}
                 i+=1
             }
