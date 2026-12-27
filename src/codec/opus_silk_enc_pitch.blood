@@ -111,6 +111,38 @@ priv fn senc_pitch_energy(y:[f32],at:u64,len:u64,mut out:[f64]) {
     }
 }
 
+@inline(always)
+@overflow(wrap)
+priv fn silk_round_pcm(mut out:[i16],x:[f32],scale:f32,clip:bool) {
+    let bias=std.simd.f32x8.splat(12582912.0)
+    let limit=std.simd.f32x8.splat(4194304.0)
+    let i=0u64
+    while i+8<=out.len() {
+        let v=std.simd.f32x8.load_slice(x,i)*std.simd.f32x8.splat(scale)
+        if (std.simd.f32x8.abs(v)<=limit).bitmask()==255 {
+            let q=std.simd.f32x8.to_i32((v+bias)-bias)
+            if clip {q=std.simd.i32x8.min(std.simd.i32x8.max(q,std.simd.i32x8.splat(-32768)),std.simd.i32x8.splat(32767))}
+            let a=std.simd.i32x8.to_array(q)
+            std.simd.i16x8.store_slice(std.simd.i16x8.from_array([a[0].to_i16(),a[1].to_i16(),a[2].to_i16(),a[3].to_i16(),a[4].to_i16(),a[5].to_i16(),a[6].to_i16(),a[7].to_i16()]),mut out,i)
+        } else {
+            for j in 0..8u64 {let q=fix_nearest(x[i+j]*scale);out[i+j]=if clip {fix_sat16(q)} else {q.to_i16()}}
+        }
+        i+=8
+    }
+    while i<out.len() {let q=fix_nearest(x[i]*scale);out[i]=if clip {fix_sat16(q)} else {q.to_i16()};i+=1}
+}
+
+@overflow(wrap)
+priv fn silk_widen_pcm(mut out:[f32],x:[i16]) {
+    let i=0u64
+    while i+8<=out.len() {
+        let v=std.simd.i32x8.widen_i16(std.simd.i16x8.load_slice(x,i))
+        std.simd.f32x8.store_slice(std.simd.i32x8.to_f32(v),mut out,i)
+        i+=8
+    }
+    while i<out.len() {out[i]=x[i].to_f32();i+=1}
+}
+
 /// `frame` is 20 ms of history and the frame itself, whitened. `prev` is the last lag or 0.
 @overflow(wrap)
 priv fn senc_pitch_search(
@@ -124,16 +156,23 @@ priv fn senc_pitch_search(
     let s8 = [0i16; 320]
     let s4 = [0i16; 160]
     if fs == 8 {
-        for i in 0..n8 { s8[i] = fix_sat16(fix_nearest(frame[i])) }
+        silk_round_pcm(mut s8[..n8],frame[..n8],1.0,true)
     } else {
         let own = [0i16; 640]
-        for i in 0..ms * fs { own[i] = fix_sat16(fix_nearest(frame[i])) }
+        silk_round_pcm(mut own[..ms*fs],frame[..ms*fs],1.0,true)
         if fs == 16 { senc_down2(mut s8[..n8], own[..2 * n8]) } else { senc_down2_3(mut s8[..n8], own[..ms * 12]) }
     }
     senc_down2(mut s4[..n4], s8[..n8])
-    for i in 0..n8 { k.f8[i] = if fs==8 {frame[i]} else {s8[i].to_f32()} }
-    k.f4[0] = s4[0].to_f32()
-    for i in 1..n4 { k.f4[i] = fix_sat16(s4[i].to_i32() + s4[i - 1].to_i32()).to_f32() }
+    if fs==8 {opus_copy(mut k.f8[..n8],frame[..n8])}
+    else {silk_widen_pcm(mut k.f8[..n8],s8[..n8])}
+    k.f4[0]=s4[0].to_f32()
+    let i=1u64
+    while i+8<=n4 {
+        let v=std.simd.i16x8.sat_add(std.simd.i16x8.load_slice(s4,i),std.simd.i16x8.load_slice(s4,i-1))
+        std.simd.f32x8.store_slice(std.simd.i32x8.to_f32(std.simd.i32x8.widen_i16(v)),mut k.f4,i)
+        i+=8
+    }
+    while i<n4 {k.f4[i]=fix_sat16(s4[i].to_i32()+s4[i-1].to_i32()).to_f32();i+=1}
 
     // Stage 1: normalized correlation at 4 kHz, lags 8 to 72.
     let c = [0.0f32; 65]

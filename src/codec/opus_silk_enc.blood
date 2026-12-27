@@ -390,7 +390,7 @@ priv fn senc_frame(
         for i in 0..mem+ahead {c.x_fixed[i]=c.x_fixed[n+i]}
         return
     }
-    for i in 0..n { c.x[mem + ahead + i] = c.input[1 + i].to_f32() }
+    silk_widen_pcm(mut c.x[mem+ahead..mem+ahead+n],c.input[1..1+n])
     for i in 0..8u64 { c.x[mem + ahead + i * (n >> 3)] += if (i & 2) == 0 { 1.0e-6 } else { -1.0e-6 } }
     if !c.prefill {
         let f = SilkEncFrame {}
@@ -398,7 +398,7 @@ priv fn senc_frame(
         senc_shape_noise(mut c, mut f, mut k)
         senc_find_prediction(mut c, mut f, mut k, coding)
         senc_process_gains(mut c, mut f, coding)
-        for i in 0..n { k.x16[i] = fix_nearest(c.x[mem + i]).to_i16() }
+        silk_round_pcm(mut k.x16[..n],c.x[mem..mem+n],1.0,false)
         senc_make_copy(mut c, f, mut k, at, coding is .Conditional)
         senc_fit(mut c, mut f, mut k, mut r, coding, max_bits, cbr)
         c.prev_lag = f.pitch[c.subframes - 1]

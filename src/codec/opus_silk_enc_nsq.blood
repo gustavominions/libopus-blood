@@ -111,13 +111,11 @@ priv fn nsq_run(mut s: NsqState, c: SilkEncChannel, f: SilkEncFrame, mut ix: Sil
     q.gains=f.gains_q16
     q.lambda=fix_nearest(f.lambda*1024.0)
     q.scale=if ix.signal_type==SILK_VOICED {SILK_LTPSCALES_TABLE_Q14[ix.ltp_scale.to_u64()].to_i32()} else {0}
-    for i in 0..c.order {
-        q.a0[i]=fix_nearest(f.lpc0[i]*4096.0).to_i16()
-        q.a1[i]=fix_nearest(f.lpc1[i]*4096.0).to_i16()
-    }
+    silk_round_pcm(mut q.a0[..c.order],f.lpc0[..c.order],4096.0,false)
+    silk_round_pcm(mut q.a1[..c.order],f.lpc1[..c.order],4096.0,false)
     for n in 0..c.subframes {
         for i in 0..5u64 {q.ltp[n*5+i]=fix_nearest(f.ltp[n*5+i]*16384.0).to_i16()}
-        for i in 0..c.shape_order {q.ar[n][i]=fix_nearest(f.ar[n][i]*8192.0).to_i16()}
+        silk_round_pcm(mut q.ar[n][..c.shape_order],f.ar[n][..c.shape_order],8192.0,false)
         q.harm[n]=fix_nearest(f.harm[n]*16384.0)
         q.tilt[n]=fix_nearest(f.tilt[n]*16384.0)
         q.lf[n]=(fix_nearest(f.lf_ar[n]*16384.0)<<16)|fix_nearest(f.lf_ma[n]*16384.0).to_u16().to_i32()
