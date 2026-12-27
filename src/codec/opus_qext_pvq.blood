@@ -156,16 +156,36 @@ priv fn qext_search_float(x:[f32],mut iy:[i32],mut high:[i32],mut refine:[i32],k
     let failed=sum<1.0e-15
     if !failed {
         let r=1.0/sum
-        for i in 0..n {tmp[i]=x[i].abs()*r}
+        let i=0u64
+        let gain=std.simd.f32x8.splat(r)
+        while i+8<=n {
+            std.simd.f32x8.store_slice(std.simd.f32x8.abs(std.simd.f32x8.load_slice(x,i))*gain,mut tmp,i)
+            i+=8
+        }
+        for j in i..n {tmp[j]=x[j].abs()*r}
         failed=!qext_round_float(tmp[..n],mut iy,[],k,1,k+1,true)
         if !failed {failed=!qext_round_float(tmp[..n],mut high,iy,up*k,up,up,false)}
     }
     if failed {
         for i in 0..n {iy[i]=if i==0 {k} else {0};high[i]=if i==0 {up*k} else {0}}
     }
-    for i in 0..n {
-        if x[i]<0.0 {iy[i]=-iy[i];high[i]=-high[i]}
-        refine[i]=high[i]-up*iy[i]
+    let i=0u64
+    let zero=std.simd.i32x8.splat(0)
+    let u=std.simd.i32x8.splat(up)
+    while i+8<=n {
+        let neg=std.simd.f32x8.load_slice(x,i)<std.simd.f32x8.splat(0.0)
+        let a=std.simd.i32x8.load_slice(iy,i)
+        let b=std.simd.i32x8.load_slice(high,i)
+        a=std.simd.i32x8.select(neg,zero-a,a)
+        b=std.simd.i32x8.select(neg,zero-b,b)
+        std.simd.i32x8.store_slice(a,mut iy,i)
+        std.simd.i32x8.store_slice(b,mut high,i)
+        std.simd.i32x8.store_slice(b-u*a,mut refine,i)
+        i+=8
+    }
+    for j in i..n {
+        if x[j]<0.0 {iy[j]=-iy[j];high[j]=-high[j]}
+        refine[j]=high[j]-up*iy[j]
     }
 }
 

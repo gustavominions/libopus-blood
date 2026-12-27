@@ -6185,3 +6185,66 @@ test "qext rounding preserves correction order" {
         }
     }
 }
+
+@overflow(wrap)
+priv fn qext_search_float_reference(x:[f32],mut iy:[i32],mut high:[i32],mut refine:[i32],k:i32,up:i32) {
+    let n=x.len()
+    let sum:f32=0.0
+    for v in x {sum+=v.abs()}
+    if n==2 {
+        if sum<1.0e-15 {iy[0]=k;iy[1]=0;high[0]=up*k;high[1]=0;refine[0]=0;return}
+        let r=1.0/sum
+        iy[0]=(0.5+k.to_f32()*x[0]*r).floor().to_i32()
+        high[0]=(0.5+(up*k).to_f32()*x[0]*r).floor().to_i32()
+        high[0]=fix_limit(high[0],up*iy[0]-(up-1)/2,up*iy[0]+(up-1)/2)
+        refine[0]=high[0]-up*iy[0]
+        iy[1]=k-fix_abs(iy[0])
+        high[1]=up*k-fix_abs(high[0])
+        if x[1]<0.0 {iy[1]=-iy[1];high[1]=-high[1];refine[0]=-refine[0]}
+        return
+    }
+    let tmp=[0.0f32;208]
+    let failed=sum<1.0e-15
+    if !failed {
+        let r=1.0/sum
+        for i in 0..n {tmp[i]=x[i].abs()*r}
+        failed=!qext_round_float(tmp[..n],mut iy,[],k,1,k+1,true)
+        if !failed {failed=!qext_round_float(tmp[..n],mut high,iy,up*k,up,up,false)}
+    }
+    if failed {
+        for i in 0..n {iy[i]=if i==0 {k} else {0};high[i]=if i==0 {up*k} else {0}}
+    }
+    for i in 0..n {
+        if x[i]<0.0 {iy[i]=-iy[i];high[i]=-high[i]}
+        refine[i]=high[i]-up*iy[i]
+    }
+}
+
+test "qext search preserves signed pulse refinement" {
+    let seed=0x143fe82au32
+    let x=[0.0f32;208]
+    let a=[0i32;208]
+    let b=[0i32;208]
+    let c=[0i32;208]
+    let d=[0i32;208]
+    let e=[0i32;208]
+    let f=[0i32;208]
+    for n in [2u64,7,8,9,15,16,17,24,31,32,63,64,95,96,127,128,207,208] {
+        for trial in 0..96u64 {
+            for i in 0..n {
+                seed=celt_rand(seed)
+                x[i]=if trial%8==0 {0.0}
+                    else if trial%8==1 {std.f32.from_bits(0x80000000)}
+                    else if trial%8==2 {if i%2==0 {0.25} else {-0.25}}
+                    else if trial%8==3 {seed.to_i16().to_f32()*1.0e-22}
+                    else {seed.to_i16().to_f32()/32768.0}
+            }
+            let k=[1i32,3,7,9,15,17,23,31,63,97,127,191][trial%12]
+            let up=[3i32,7,31,127,511,16383][trial%6]
+            a.fill(0);b.fill(0);c.fill(0);d.fill(0);e.fill(0);f.fill(0)
+            qext_search_float_reference(x[..n],mut a[..n],mut b[..n],mut c[..n],k,up)
+            qext_search_float(x[..n],mut d[..n],mut e[..n],mut f[..n],k,up)
+            for i in 0..n {assert a[i]==d[i]&&b[i]==e[i]&&c[i]==f[i]}
+        }
+    }
+}
