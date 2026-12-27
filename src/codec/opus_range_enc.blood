@@ -134,6 +134,17 @@ pub fn OpusRangeEnc.icdf(mut r: OpusRangeEnc, v: i32, t: [u8], at: u64, bits: u3
     renc_normalize(mut r)
 }
 
+@inline(always)
+@overflow(wrap)
+priv fn renc_icdf_bit8(mut r:OpusRangeEnc,one:bool,prob:u32) {
+    let split=(r.s.rng>>8)*prob
+    if one {
+        r.s.val+=r.s.rng-split
+        r.s.rng=split
+    } else {r.s.rng-=split}
+    renc_normalize(mut r)
+}
+
 @inline
 @overflow(wrap)
 pub fn OpusRangeEnc.icdf16(mut r: OpusRangeEnc, v: i32, t: [u16], at: u64, bits: u32) {

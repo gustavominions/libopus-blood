@@ -142,7 +142,7 @@ priv fn silk_read_pulses(mut r: OpusRange, mut q: [i16; 320], signal: i32, offse
         if shifts[i] == 0 { continue }
         for k in 16 * i..16 * i + 16 {
             let v = q[k].to_i32()
-            for _ in 0..shifts[i] { v = (v << 1) + r.icdf(SILK_LSB_ICDF, 0, 8) }
+            for _ in 0..shifts[i] { v = (v << 1) + range_icdf_bit8(mut r,SILK_LSB_ICDF[0].to_u32()) }
             q[k] = v.to_i16()
         }
         sums[i] |= shifts[i] << 5
@@ -150,9 +150,13 @@ priv fn silk_read_pulses(mut r: OpusRange, mut q: [i16; 320], signal: i32, offse
     let row = 7 * (offset + (signal << 1)).to_u64()
     for i in 0..(frame_len + 8) / 16 {
         if sums[i] == 0 { continue }
-        let cdf = [SILK_SIGN_ICDF[row + fix_min(sums[i] & 31, 6).to_u64()], 0u8]
-        for k in 16 * i..16 * i + 16 {
-            if q[k] > 0 && r.icdf(cdf, 0, 8) == 0 { q[k] = -q[k] }
+        let prob=SILK_SIGN_ICDF[row+fix_min(sums[i]&31,6).to_u64()].to_u32()
+        let at=16*i
+        let mask=(std.simd.i16x16.load_slice(q,at)>std.simd.i16x16.splat(0)).bitmask()
+        while mask!=0 {
+            let k=at+mask.trailing_zeros().to_u64()
+            if range_icdf_bit8(mut r,prob)==0 {q[k]=-q[k]}
+            mask&=mask-1
         }
     }
 }

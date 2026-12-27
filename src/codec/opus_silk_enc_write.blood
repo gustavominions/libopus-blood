@@ -74,81 +74,100 @@ priv fn senc_split(mut r: OpusRangeEnc, t: [u8], first: i32, total: i32) {
 
 /// Mirror of `silk_read_shell`.
 @overflow(wrap)
-priv fn senc_write_shell(mut r: OpusRangeEnc, q: [i32]) {
-    let p1 = [0i32; 8]
-    let p2 = [0i32; 4]
-    for i in 0..8u64 { p1[i] = q[2 * i] + q[2 * i + 1] }
-    for i in 0..4u64 { p2[i] = p1[2 * i] + p1[2 * i + 1] }
-    let p3 = [p2[0] + p2[1], p2[2] + p2[3]]
-    senc_split(mut r, SILK_SHELL_CODE_TABLE3, p3[0], p3[0] + p3[1])
+priv fn senc_write_shell(mut r:OpusRangeEnc,q:[i16],tree:[i32;14],sum:i32) {
+    let p1=tree[..8];let p2=tree[8..12];let p3=tree[12..14]
+    senc_split(mut r,SILK_SHELL_CODE_TABLE3,p3[0],sum)
     for i in 0..2u64 {
-        senc_split(mut r, SILK_SHELL_CODE_TABLE2, p2[2 * i], p3[i])
-        for j in 2 * i..2 * i + 2 {
-            senc_split(mut r, SILK_SHELL_CODE_TABLE1, p1[2 * j], p2[j])
-            for k in 2 * j..2 * j + 2 { senc_split(mut r, SILK_SHELL_CODE_TABLE0, q[2 * k], p1[k]) }
+        senc_split(mut r,SILK_SHELL_CODE_TABLE2,p2[2*i],p3[i])
+        for j in 2*i..2*i+2 {
+            senc_split(mut r,SILK_SHELL_CODE_TABLE1,p1[2*j],p2[j])
+            for k in 2*j..2*j+2 {senc_split(mut r,SILK_SHELL_CODE_TABLE0,q[2*k].to_i32(),p1[k])}
         }
     }
 }
 
 /// Halves the pulses of a block until every level of the tree fits its table; returns `(sum, halvings)`.
 @overflow(wrap)
-priv fn senc_shrink_block(mut q: [i32]) -> (i32, i32) {
-    let shift: i32 = 0
+priv fn senc_shrink_block(mut q:[i16],mut tree:[i32;14])->(i32,i32) {
+    let shift=0i32
     loop {
-        let over = false
-        let sum: i32 = 0
-        for i in 0..2u64 {
-            let a: i32 = 0
-            for j in 0..2u64 {
-                let b: i32 = 0
-                for k in 0..2u64 {
-                    let at = 8 * i + 4 * j + 2 * k
-                    let c = q[at] + q[at + 1]
-                    if c > SILK_MAX_PULSES_TABLE[0].to_i32() { over = true }
-                    b += c
-                }
-                if b > SILK_MAX_PULSES_TABLE[1].to_i32() { over = true }
-                a += b
-            }
-            if a > SILK_MAX_PULSES_TABLE[2].to_i32() { over = true }
-            sum += a
+        let p=std.simd.i16x16.madd(std.simd.i16x16.load_slice(q,0),std.simd.i16x16.splat(1))
+        std.simd.i32x8.store_slice(p,mut tree,0)
+        let over=(p>std.simd.i32x8.splat(SILK_MAX_PULSES_TABLE[0].to_i32())).bitmask()!=0
+        for i in 0..4u64 {
+            let v=tree[2*i]+tree[2*i+1]
+            tree[8+i]=v
+            over=over||v>SILK_MAX_PULSES_TABLE[1].to_i32()
         }
-        if sum > SILK_MAX_PULSES_TABLE[3].to_i32() { over = true }
-        if !over { return (sum, shift) }
-        shift += 1
-        for i in 0..16u64 { q[i] = q[i] >> 1 }
+        for i in 0..2u64 {
+            let v=tree[8+2*i]+tree[9+2*i]
+            tree[12+i]=v
+            over=over||v>SILK_MAX_PULSES_TABLE[2].to_i32()
+        }
+        let sum=tree[12]+tree[13]
+        if !over&&sum<=SILK_MAX_PULSES_TABLE[3].to_i32() {return (sum,shift)}
+        shift+=1
+        std.simd.i16x16.store_slice(std.simd.i16x16.load_slice(q,0)>>std.simd.i16x16.splat(1),mut q,0)
     }
 }
+
+priv const SILK_PULSE_RATE16:[i16;288]=[
+    31,69,82,125,173,166,224,255,255,0,0,0,0,0,0,0,
+    57,47,74,74,115,134,182,224,224,0,0,0,0,0,0,0,
+    107,67,79,59,85,113,134,192,224,0,0,0,0,0,0,0,
+    160,111,95,69,73,102,101,150,182,0,0,0,0,0,0,0,
+    205,166,109,97,76,101,83,120,155,0,0,0,0,0,0,0,
+    205,205,128,141,92,102,79,101,134,0,0,0,0,0,0,0,
+    255,255,145,182,115,107,85,92,118,0,0,0,0,0,0,0,
+    255,255,160,255,145,118,97,89,109,0,0,0,0,0,0,0,
+    255,255,173,255,173,125,120,93,104,0,0,0,0,0,0,0,
+    255,255,205,255,205,138,145,102,102,0,0,0,0,0,0,0,
+    255,255,205,255,224,145,173,118,106,0,0,0,0,0,0,0,
+    255,255,205,255,224,155,205,134,111,0,0,0,0,0,0,0,
+    255,255,224,255,255,166,224,160,118,0,0,0,0,0,0,0,
+    255,255,255,255,255,182,255,182,131,0,0,0,0,0,0,0,
+    255,255,255,255,255,192,255,192,145,0,0,0,0,0,0,0,
+    255,255,224,255,255,192,255,224,160,0,0,0,0,0,0,0,
+    255,255,255,255,255,205,255,224,173,0,0,0,0,0,0,0,
+    255,255,224,255,255,150,255,224,131,0,0,0,0,0,0,0,
+]
+
+priv const SILK_PULSE_START16:[i16;32]=[
+    131,74,141,79,80,138,95,104,134,0,0,0,0,0,0,0,
+    95,99,91,125,93,76,123,115,123,0,0,0,0,0,0,0,
+]
 
 /// Mirror of `silk_read_pulses`.
 @overflow(wrap)
 priv fn senc_write_pulses(mut r: OpusRangeEnc, pulses: [i8], signal: i32, offset: i32, frame_len: u64) {
     let blocks = (frame_len + 15) / 16
-    let q = [0i32; 320]
+    let q=[0i16;320]
     let sums = [0i32; 20]
     let shifts = [0i32; 20]
+    let trees=[[0i32;14];20]
     // The last block of a 10 ms frame at 12 kHz is half empty.
-    let own = [0i32; 320]
-    for i in 0..frame_len {
-        own[i] = pulses[i].to_i32()
-        q[i] = fix_abs(own[i])
+    let j=0u64
+    while j+16<=frame_len {
+        let v=std.simd.i16x16.widen_i8(std.simd.i8x16.load_slice(pulses,j))
+        let sign=v>>std.simd.i16x16.splat(15)
+        std.simd.i16x16.store_slice((v^sign)-sign,mut q,j)
+        j+=16
     }
+    while j<frame_len {q[j]=fix_abs(pulses[j].to_i32()).to_i16();j+=1}
     for i in 0..blocks {
-        let (sum, shift) = senc_shrink_block(mut q[16 * i..16 * i + 16])
+        let (sum, shift) = senc_shrink_block(mut q[16 * i..16 * i + 16],mut trees[i])
         sums[i] = sum
         shifts[i] = shift
     }
-    let least: i32 = 0x7fff_ffff
-    let level: u64 = 0
-    let kind = (signal >> 1).to_u64()
-    for k in 0..9u64 {
-        let bits = SILK_RATE_LEVELS_BITS_Q5[kind * 9 + k].to_i32()
-        for i in 0..blocks { bits += SILK_PULSES_PER_BLOCK_BITS_Q5[k * 18 + (if shifts[i] > 0 { 17 } else { sums[i].to_u64() })].to_i32() }
-        if bits < least {
-            least = bits
-            level = k
-        }
+    let kind=(signal>>1).to_u64()
+    let v=std.simd.i16x16.load_slice(SILK_PULSE_START16,kind*16)
+    for i in 0..blocks {
+        let symbol=if shifts[i]>0 {17} else {sums[i].to_u64()}
+        v+=std.simd.i16x16.load_slice(SILK_PULSE_RATE16,16*symbol)
     }
+    let bits=std.simd.i16x16.to_array(v)
+    let least=bits[0];let level=0u64
+    for k in 1..9u64 {if bits[k]<least {least=bits[k];level=k}}
     r.icdf(level.to_i32(), SILK_RATE_LEVELS_ICDF, kind * 9, 8)
     for i in 0..blocks {
         if shifts[i] == 0 {
@@ -159,23 +178,36 @@ priv fn senc_write_pulses(mut r: OpusRangeEnc, pulses: [i8], signal: i32, offset
         for _ in 1..shifts[i] { r.icdf(17, SILK_PULSES_PER_BLOCK_ICDF, 162, 8) }
         r.icdf(sums[i], SILK_PULSES_PER_BLOCK_ICDF, 162, 8)
     }
-    for i in 0..blocks { if sums[i] > 0 { senc_write_shell(mut r, q[16 * i..16 * i + 16]) } }
+    for i in 0..blocks { if sums[i] > 0 { senc_write_shell(mut r,q[16*i..16*i+16],trees[i],sums[i]) } }
     for i in 0..blocks {
         if shifts[i] == 0 { continue }
         for k in 16 * i..16 * i + 16 {
-            let v = fix_abs(own[k])
+            let v=if k<frame_len {fix_abs(pulses[k].to_i32())} else {0}
             let j = shifts[i]
             while j > 0 {
                 j -= 1
-                r.icdf((v >> j) & 1, SILK_LSB_ICDF, 0, 8)
+                renc_icdf_bit8(mut r,((v>>j)&1)!=0,SILK_LSB_ICDF[0].to_u32())
             }
         }
     }
     let row = 7 * (offset + (signal << 1)).to_u64()
     for i in 0..blocks {
         if sums[i] == 0 { continue }
-        let cdf = [SILK_SIGN_ICDF[row + fix_min(sums[i] & 31, 6).to_u64()], 0u8]
-        for k in 16 * i..16 * i + 16 { if own[k] != 0 { r.icdf(if own[k] > 0 { 1 } else { 0 }, cdf, 0, 8) } }
+        let prob=SILK_SIGN_ICDF[row+fix_min(sums[i]&31,6).to_u64()].to_u32()
+        let at=16*i
+        if at+16<=frame_len {
+            let v=std.simd.i8x16.load_slice(pulses,at)
+            let zero=std.simd.i8x16.splat(0)
+            let mask=(v!=zero).bitmask()
+            let signs=(v>zero).bitmask()
+            while mask!=0 {
+                let j=mask.trailing_zeros()
+                renc_icdf_bit8(mut r,((signs>>j)&1)!=0,prob)
+                mask&=mask-1
+            }
+        } else {
+            for k in at..frame_len {if pulses[k]!=0 {renc_icdf_bit8(mut r,pulses[k]>0,prob)}}
+        }
     }
 }
 

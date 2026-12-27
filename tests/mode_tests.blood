@@ -4772,3 +4772,134 @@ test "silk float pitch correlation batches preserve accumulation order" {
         }
     }}
 }
+
+@overflow(wrap)
+priv fn silk_fixed_nsq_level_ref(r:i32,offset:i32,lambda:i32) -> i32 {
+    let d=r-offset
+    let q=d>>10
+    if lambda>2048 {
+        let z=lambda/2-512
+        q=if d>z {(d-z)>>10} else if d< -z {(d+z)>>10} else if d<0 {-1} else {0}
+    }
+    let a=if q>0 {(q<<10)-80+offset} else if q==0 {offset} else if q== -1 {offset-944} else {(q<<10)+80+offset}
+    let b=if q==0||q== -1 {a+944} else {a+1024}
+    let ca=fix_mulbb(fix_abs(a),lambda)+fix_mulbb(r-a,r-a)
+    let cb=fix_mulbb(fix_abs(b),lambda)+fix_mulbb(r-b,r-b)
+    if cb<ca {b} else {a}
+}
+
+
+test "silk single quantizer threshold preserves rate distortion ties" {
+    for offset in [32i32,100,240] {
+        for lambda in [0i32,1,511,512,1000,1024,1536,2047,2048,2049,2500,3072,4095,4096,4097,32767] {
+            for r in -31744i32..30721i32 {
+                assert silk_fixed_nsq_level(r,offset,lambda,((944+lambda)*(2*offset-944)-1887)/1888)==silk_fixed_nsq_level_ref(r,offset,lambda)
+            }
+        }
+    }
+    let seed=0x5a4c2b13u32
+    for t in 0..262144u64 {
+        seed=celt_rand(seed);let r=(seed%62465).to_i32()-31744
+        seed=celt_rand(seed);let lambda=(seed%4097).to_i32()
+        let offset=SILK_QUANTIZATION_OFFSETS_Q10[t%4].to_i32()
+        assert silk_fixed_nsq_level(r,offset,lambda,((944+lambda)*(2*offset-944)-1887)/1888)==silk_fixed_nsq_level_ref(r,offset,lambda)
+    }
+}
+
+test "silk binary range symbols preserve every state" {
+    let seed=0x2def4021u32
+    for t in 0..256u64 {
+        let a=OpusRangeEnc.new(1000);let b=OpusRangeEnc.new(1000)
+        let probs=[0u8;256];let bits=[false;256]
+        for i in 0..256u64 {
+            seed=celt_rand(seed);probs[i]=(1+seed%255).to_u8()
+            seed=celt_rand(seed);bits[i]=(seed>>31)!=0
+            a.icdf(if bits[i] {1} else {0},[probs[i],0u8],0,8)
+            renc_icdf_bit8(mut b,bits[i],probs[i].to_u32())
+            assert a.s.rng==b.s.rng&&a.s.val==b.s.val&&a.s.offs==b.s.offs&&a.s.rem==b.s.rem&&a.s.ext==b.s.ext&&a.s.total_bits==b.s.total_bits
+        }
+        a.finish();b.finish()
+        for i in 0..1000u64 {assert a.buf[i]==b.buf[i]}
+        let d=OpusRange.new(a.buf[..1000]);let e=OpusRange.new(b.buf[..1000])
+        for i in 0..256u64 {
+            let v=d.icdf([probs[i],0u8],0,8)
+            assert v==range_icdf_bit8(mut e,probs[i].to_u32())
+            assert v==if bits[i] {1} else {0}
+            assert d.rng==e.rng&&d.val==e.val&&d.offs==e.offs&&d.rem==e.rem&&d.total_bits==e.total_bits
+        }
+    }
+}
+
+test "silk pulse rate table preserves each symbol cost" {
+    for i in 0..18u64 {for k in 0..9u64 {
+        assert SILK_PULSE_RATE16[16*i+k]==SILK_PULSES_PER_BLOCK_BITS_Q5[18*k+i].to_i16()
+    }}
+    for i in 0..2u64 {for k in 0..9u64 {assert SILK_PULSE_START16[16*i+k]==SILK_RATE_LEVELS_BITS_Q5[9*i+k].to_i16()}}
+}
+
+@overflow(wrap)
+priv fn senc_shrink_block_ref(mut q: [i32]) -> (i32, i32) {
+    let shift: i32 = 0
+    loop {
+        let over = false
+        let sum: i32 = 0
+        for i in 0..2u64 {
+            let a: i32 = 0
+            for j in 0..2u64 {
+                let b: i32 = 0
+                for k in 0..2u64 {
+                    let at = 8 * i + 4 * j + 2 * k
+                    let c = q[at] + q[at + 1]
+                    if c > SILK_MAX_PULSES_TABLE[0].to_i32() { over = true }
+                    b += c
+                }
+                if b > SILK_MAX_PULSES_TABLE[1].to_i32() { over = true }
+                a += b
+            }
+            if a > SILK_MAX_PULSES_TABLE[2].to_i32() { over = true }
+            sum += a
+        }
+        if sum > SILK_MAX_PULSES_TABLE[3].to_i32() { over = true }
+        if !over { return (sum, shift) }
+        shift += 1
+        for i in 0..16u64 { q[i] = q[i] >> 1 }
+    }
+}
+
+
+test "silk shell tree reuses every accepted sum" {
+    let seed=0x934a17e8u32
+    for t in 0..8192u64 {
+        let a=[0i16;16];let b=[0i32;16]
+        for i in 0..16u64 {seed=celt_rand(seed);a[i]=((seed%129)>>(t%8).to_u32()).to_i16();b[i]=a[i].to_i32()}
+        let tree=[0i32;14]
+        let (sa,qa)=senc_shrink_block(mut a,mut tree)
+        let (sb,qb)=senc_shrink_block_ref(mut b)
+        assert sa==sb&&qa==qb
+        for i in 0..16u64 {assert a[i].to_i32()==b[i]}
+        for i in 0..8u64 {assert tree[i]==a[2*i].to_i32()+a[2*i+1].to_i32()}
+        for i in 0..4u64 {assert tree[8+i]==tree[2*i]+tree[2*i+1]}
+        for i in 0..2u64 {assert tree[12+i]==tree[8+2*i]+tree[9+2*i]}
+        assert sa==tree[12]+tree[13]
+    }
+}
+
+test "silk pulse signs and padding round trip" {
+    let seed=0x8a77d5b1u32
+    for n in [80u64,120,160,240,320] {for t in 0..256u64 {
+        let q=[0i8;320]
+        for i in 0..320u64 {
+            seed=celt_rand(seed)
+            q[i]=if i>=n {127} else if t%7==0 {0} else {((seed.to_i32()>>24)>>(t%6).to_i32()).to_i8()}
+        }
+        let sig=(t%3).to_i32();let off=(t%2).to_i32()
+        let r=OpusRangeEnc.new(1275)
+        senc_write_pulses(mut r,q,sig,off,n)
+        r.finish()
+        let d=OpusRange.new(r.buf[..1275])
+        let out=[0i16;320]
+        silk_read_pulses(mut d,mut out,sig,off,n)
+        for i in 0..n {assert out[i]==q[i].to_i16()}
+        for i in n..320u64 {assert out[i]==0}
+    }}
+}

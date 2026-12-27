@@ -17,7 +17,7 @@ priv struct SilkFixedNsq {
 }
 
 @overflow(wrap)
-priv fn silk_fixed_nsq_level(r:i32,offset:i32,lambda:i32) -> i32 {
+priv fn silk_fixed_nsq_level(r:i32,offset:i32,lambda:i32,cross:i32) -> i32 {
     let d=r-offset
     let q=d>>10
     if lambda>2048 {
@@ -26,6 +26,11 @@ priv fn silk_fixed_nsq_level(r:i32,offset:i32,lambda:i32) -> i32 {
     }
     let a=if q>0 {(q<<10)-80+offset} else if q==0 {offset} else if q== -1 {offset-944} else {(q<<10)+80+offset}
     let b=if q==0||q== -1 {a+944} else {a+1024}
+    if lambda>=0&&lambda<=4096 {
+        if q>=0 {return if 2*r>a+b+lambda {b} else {a}}
+        if q< -1 {return if 2*r>a+b-lambda {b} else {a}}
+        return if r>cross {b} else {a}
+    }
     let ca=fix_mulbb(fix_abs(a),lambda)+fix_mulbb(r-a,r-a)
     let cb=fix_mulbb(fix_abs(b),lambda)+fix_mulbb(r-b,r-b)
     if cb<ca {b} else {a}
@@ -40,6 +45,7 @@ priv fn silk_fixed_nsq_single(mut s:NsqState,c:SilkEncChannel,f:SilkFixedNsq,ix:
     let voiced=ix.signal_type==2
     let split=ix.nlsf_interp!=4
     let offset=SILK_QUANTIZATION_OFFSETS_Q10[((ix.signal_type>>1)*2+ix.quant_offset).to_u64()].to_i32()
+    let cross=((944+f.lambda)*(2*offset-944)-1887)/1888
     let seed=ix.seed
     let lag=s.lag
     let base:u64=0
@@ -109,7 +115,7 @@ priv fn silk_fixed_nsq_single(mut s:NsqState,c:SilkEncChannel,f:SilkFixedNsq,ix:
             } else {pred=fix_round(pred,2)}
             let r=k.x10[i]-pred
             if seed<0 {r=-r}
-            let q=silk_fixed_nsq_level(fix_limit(r,-31744,30720),offset,f.lambda)
+            let q=silk_fixed_nsq_level(fix_limit(r,-31744,30720),offset,f.lambda,cross)
             let pulse=fix_round(q,10)
             k.pulses[at+i]=pulse.to_i8()
             let exc=(if seed<0 {-(q<<4)} else {q<<4})+(ltp<<1)

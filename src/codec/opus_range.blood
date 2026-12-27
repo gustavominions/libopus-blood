@@ -73,6 +73,17 @@ pub fn OpusRange.icdf(mut r: OpusRange, t: [u8], at: u64, bits: u32) -> i32 {
     (i - at).to_i32()
 }
 
+@inline(always)
+@overflow(wrap)
+priv fn range_icdf_bit8(mut r:OpusRange,prob:u32)->i32 {
+    let split=(r.rng>>8)*prob
+    let one=r.val<split
+    if one {r.rng=split}
+    else {r.val-=split;r.rng-=split}
+    range_normalize(mut r)
+    if one {1} else {0}
+}
+
 @inline
 @overflow(wrap)
 pub fn OpusRange.icdf16(mut r: OpusRange, t: [u16], at: u64, bits: u32) -> i32 {
