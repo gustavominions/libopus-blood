@@ -114,3 +114,15 @@ priv fn fixed_info_float_signal(v:f32) -> i32 {
     let t=x-f
     (if t>0.5||(t==0.5&&(f.to_i32()&1)!=0) {f+1.0} else {f}).to_i32()
 }
+
+@inline(always)
+priv fn fixed_info_float8(x:simd<f32,8>)->[i32;8] {
+    let limit=std.simd.f32x8.splat(268435456.0)
+    let bias=std.simd.f32x8.splat(8388608.0)
+    let v=std.simd.f32x8.max(std.simd.f32x8.min(x*std.simd.f32x8.splat(134217728.0),limit),-limit)
+    let b=std.simd.f32x8.select(v<std.simd.f32x8.splat(0.0),-bias,bias)
+    let r=(v+b)-b
+    let n=std.simd.f32x8.select(std.simd.f32x8.abs(v)<=bias,r,v)
+    std.simd.i32x8.to_array(std.simd.f32x8.to_i32(n))
+}
+
