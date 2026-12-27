@@ -245,17 +245,48 @@ priv fn neural_store8(l:NeuralLinear,mut y:[f32],i:u64,v:simd<f32,8>) {
     std.simd.f32x8.store_slice(out,mut y,i)
 }
 
+@inline(always)
+@overflow(wrap)
+priv fn neural_quant8(p:simd<f32,8>)->simd<i32,8> {
+    let limit=std.simd.f32x8.splat(1048576.0)
+    if (p<=limit).all()&&(p>=-limit).all() {
+        let magic=std.simd.f32x8.splat(12582912.0)
+        let v=p+magic
+        let f=std.simd.f32x8.to_array(v)
+        let bits=std.simd.i32x8.from_array([f[0].to_bits().to_i32(),f[1].to_bits().to_i32(),f[2].to_bits().to_i32(),f[3].to_bits().to_i32(),f[4].to_bits().to_i32(),f[5].to_bits().to_i32(),f[6].to_bits().to_i32(),f[7].to_bits().to_i32()])
+        let r=bits-std.simd.i32x8.splat(0x4b400000)
+        let tie=p-(v-magic)==std.simd.f32x8.splat(0.5)
+        return r+std.simd.i32x8.select(tie,std.simd.i32x8.splat(1),std.simd.i32x8.splat(0))
+    }
+    let a=std.simd.f32x8.to_array(p)
+    let q=[0i32;8]
+    for i in 0..8u64 {q[i]=(0.5f64+a[i].to_f64()).floor().to_i32()}
+    std.simd.i32x8.from_array(q)
+}
+
 @inline(never)
 @overflow(wrap)
 priv fn neural_unsigned(l:NeuralLinear,mut y:[f32],x:[f32],mut uv:[simd<u8,32>]) {
-    let q=[0i8;1024]
-    for j in 0..l.inputs {q[j]=(0.5f64+(127.0f32*x[j]).to_f64()).floor().to_i32().to_i8()}
-    for j in 0..l.inputs/4 {
-        let a=(q[4*j].to_i32()+128).to_u8()
-        let b=(q[4*j+1].to_i32()+128).to_u8()
-        let c=(q[4*j+2].to_i32()+128).to_u8()
-        let d=(q[4*j+3].to_i32()+128).to_u8()
+    let j=0u64
+    while j+2<=l.inputs/4 {
+        let p=std.simd.f32x8.load_slice(x,4*j)*std.simd.f32x8.splat(127.0)
+        let q=std.simd.i32x8.to_array(neural_quant8(p))
+        for k in 0..2u64 {
+            let a=(q[4*k]+128).to_u8()
+            let b=(q[4*k+1]+128).to_u8()
+            let c=(q[4*k+2]+128).to_u8()
+            let d=(q[4*k+3]+128).to_u8()
+            uv[j+k]=std.simd.u8x32.from_array([a,b,c,d,a,b,c,d,a,b,c,d,a,b,c,d,a,b,c,d,a,b,c,d,a,b,c,d,a,b,c,d])
+        }
+        j+=2
+    }
+    while j<l.inputs/4 {
+        let a=((0.5f64+(127.0f32*x[4*j]).to_f64()).floor().to_i32()+128).to_u8()
+        let b=((0.5f64+(127.0f32*x[4*j+1]).to_f64()).floor().to_i32()+128).to_u8()
+        let c=((0.5f64+(127.0f32*x[4*j+2]).to_f64()).floor().to_i32()+128).to_u8()
+        let d=((0.5f64+(127.0f32*x[4*j+3]).to_f64()).floor().to_i32()+128).to_u8()
         uv[j]=std.simd.u8x32.from_array([a,b,c,d,a,b,c,d,a,b,c,d,a,b,c,d,a,b,c,d,a,b,c,d,a,b,c,d,a,b,c,d])
+        j+=1
     }
     let zero=std.simd.i32x8.splat(0)
     let w=0u64
