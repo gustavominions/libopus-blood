@@ -205,11 +205,11 @@ priv fn shape_write_pulses(mut r: OpusRangeEnc, iy: [i32], pulses: u64) {
     let n = iy.len()
     let j = n - 1
     let i: u32 = if iy[j] < 0 { 1 } else { 0 }
-    let k = iy[j].abs().to_u64()
+    let k = fix_abs(iy[j]).to_u64()
     while j > 0 {
         j -= 1
         i += celt_pvq_u(n - j, k)
-        k += iy[j].abs().to_u64()
+        k += fix_abs(iy[j]).to_u64()
         if iy[j] < 0 { i += celt_pvq_u(n - j, k + 1) }
     }
     r.uint(i, celt_pvq_u(n, pulses) + celt_pvq_u(n, pulses + 1))

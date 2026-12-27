@@ -298,7 +298,7 @@ priv fn celt_rotate(mut x: [f32], blocks: u64, pulses: i32, spread: i32, undo: b
 @inline(always)
 @overflow(wrap)
 priv fn celt_pvq_u(n: u64, k: u64) -> u32 {
-    if n < k { CELT_PVQ_U_DATA[CELT_PVQ_U_ROW[n].to_u64() + k] } else { CELT_PVQ_U_DATA[CELT_PVQ_U_ROW[k].to_u64() + n] }
+    CELT_PVQ_U_DATA[CELT_PVQ_U_ROW[std.num.min(n,k)].to_u64()+std.num.max(n,k)]
 }
 
 /// Converts the index of a `pulses`-pulse combination into vector `x` and returns the sum of squares.
