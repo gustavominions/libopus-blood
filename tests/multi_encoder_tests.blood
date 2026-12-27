@@ -1293,3 +1293,26 @@ test "multistream frame duration belongs to the container" {
     f.reset()
     assert e.frame_duration()==4&&f.frame_duration()==4
 }
+
+test "qext bitrate query uses the base packet limit" {
+    for rate in [48000u64,96000] {
+        let e=match OpusEncoder.new_qext(rate,2,.LowDelay) {.Some(v)=>v,_=>{assert false;return}}
+        let f=match OpusFixedEncoder.new_qext(rate,2,.LowDelay,true) {.Some(v)=>v,_=>{assert false;return}}
+        let k=OpusEncScratch.new()
+        let fk=OpusFixedEncScratch.new()
+        let packet=[0u8;15000]
+        let pcm=Vec.filled(rate/25*4,0i16)
+        assert e.set_bitrate(-1)&&f.set_bitrate(-1)
+        assert e.bitrate()==1500000&&f.bitrate()==1500000
+        for units in [4u64,8,16,32] {
+            let n=rate*units/400
+            assert e.encode(mut k,pcm[..n*2],mut packet) is .Some(_)
+            assert f.encode(mut fk,pcm[..n*2],mut packet) is .Some(_)
+            let expected=if units==4 {1020800} else {510400}
+            assert e.bitrate()==expected&&f.bitrate()==expected
+        }
+        e.reset()
+        f.reset()
+        assert e.bitrate()==1500000&&f.bitrate()==1500000
+    }
+}

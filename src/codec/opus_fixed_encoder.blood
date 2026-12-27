@@ -215,7 +215,7 @@ pub fn OpusFixedEncoder.bitrate(e: OpusFixedEncoder) -> i32 {
         -1 => 1500000
         _ => e.state.config.bitrate
     }
-    fix_min(rate,((if e.state.qext {3826u64} else {1276u64})*8*e.state.rate/n).to_i32())
+    fix_min(rate,(1276u64*8*e.state.rate/n).to_i32())
 }
 
 pub fn OpusFixedEncoder.configure_checked(mut e: OpusFixedEncoder, config: OpusConfig) -> bool {
