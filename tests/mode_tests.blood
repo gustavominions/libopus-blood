@@ -2290,6 +2290,7 @@ priv fn fixed_fine_correlation_test()->bool {
     let y=[0i16;3000]
     let a=[0i32;1024]
     let b=[0i32;1024]
+    let energies=[0i32;10]
     let seed:u32=0x41c67d3a
     for n in [60u64,120,240,480,664,960] {
         for m in [310u64,489,979] {
@@ -2309,8 +2310,22 @@ priv fn fixed_fine_correlation_test()->bool {
                     a[i]=fix_max(-1,sum)
                     best=fix_max(best,sum)
                 }
-                if celt_fixed_pitch_fine8(x,y,n,m,sh,p,q,mut b)!=best {return false}
+                if celt_fixed_pitch_fine8(x,y,n,m,sh,p,q,mut b,mut energies)!=best {return false}
                 for i in 0..m {if a[i]!=b[i] {return false}}
+                let (lo,hi)=celt_fixed_pitch_fine_bounds(m,p,q)
+                let at=0u64
+                for w in 0..2u64 {
+                    if lo[w]>=hi[w] {continue}
+                    for i in lo[w]..hi[w] {
+                        if energies[at]!=celt_fixed_plc_energy(y[i..i+n],2*sh+1) {return false}
+                        at+=1
+                    }
+                }
+                let peak=celt_fixed_peak16(y[..m+n]).to_i64()
+                if ((peak*peak)>>(2*sh+1).to_i64())*n.to_i64()<2147483647 {
+                    let (first,_)=celt_fixed_pitch_best(a[..m],y,n,2*sh+1,best)
+                    if first!=celt_fixed_pitch_rank_fine(b[..m],energies,p,q,best) {return false}
+                }
             }
         }
     }

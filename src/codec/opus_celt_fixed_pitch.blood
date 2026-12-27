@@ -252,26 +252,73 @@ priv fn celt_fixed_pitch_coarse8(a:[i16],b:[i16],mut corr:[i32])->i32 {
     maxcorr
 }
 
-@overflow(wrap)
-priv fn celt_fixed_pitch_fine8(x:[i16],y:[i16],n:u64,m:u64,sh:i32,p:u64,q:u64,mut corr:[i32])->i32 {
+@inline(always)
+priv fn celt_fixed_pitch_fine_bounds(m:u64,p:u64,q:u64)->([u64;2],[u64;2]) {
     let first=2*std.num.min(p,q)
     let second=2*std.num.max(p,q)
     let end=std.num.min(m,first+3)
-    let lo=[if first<2 {0} else {first-2},std.num.max(end,if second<2 {0} else {second-2})]
-    let hi=[end,std.num.min(m,second+3)]
+    ([if first<2 {0} else {first-2},std.num.max(end,if second<2 {0} else {second-2})],[end,std.num.min(m,second+3)])
+}
+
+@inline(always)
+@overflow(wrap)
+priv fn celt_fixed_pitch_rank_fine(xcorr:[i32],energy:[i32],p:u64,q:u64,maxcorr:i32)->u64 {
+    let (lo,hi)=celt_fixed_pitch_fine_bounds(xcorr.len(),p,q)
+    let xshift=celt_fix_logi(maxcorr)-14
+    let num=[-1i32;2]
+    let den=[0i32;2]
+    let best=[0u64,1]
+    let k=0u64
+    for b in 0..2u64 {
+        if lo[b]>=hi[b] {continue}
+        for i in lo[b]..hi[b] {
+            let sy=energy[k]
+            k+=1
+            if xcorr[i]>0 {
+                let v=celt_fix_shift(xcorr[i],xshift).to_i16().to_i32()
+                let q=celt_fix_q15(v,v)
+                if celt_fix_mul16(q,den[1])>celt_fix_mul16(num[1],sy) {
+                    if celt_fix_mul16(q,den[0])>celt_fix_mul16(num[0],sy) {
+                        num[1]=num[0];den[1]=den[0];best[1]=best[0]
+                        num[0]=q;den[0]=sy;best[0]=i
+                    } else {num[1]=q;den[1]=sy;best[1]=i}
+                }
+            }
+        }
+    }
+    best[0]
+}
+
+@inline(always)
+@overflow(wrap)
+priv fn celt_fixed_pitch_fine8(x:[i16],y:[i16],n:u64,m:u64,sh:i32,p:u64,q:u64,mut corr:[i32],mut energy:[i32])->i32 {
+    let (lo,hi)=celt_fixed_pitch_fine_bounds(m,p,q)
     let maxcorr:i32=1
     for i in 0..m {corr[i]=0}
     let shift=std.simd.i32x8.splat(2*sh)
     let base=m
     let values=[0i32;8]
+    let energies=[0i32;8]
+    let slot=0u64
+    let eshift=std.simd.i32x8.splat(2*sh+1)
     for b in 0..2u64 {
         if lo[b]>=hi[b] {continue}
         if lo[b]<base||hi[b]>base+8 {
             base=std.num.min(lo[b],m-8)
             let sum=std.simd.i32x8.splat(0)
-            for j in 0..n {
-                let v=std.simd.i32x8.widen_i16(std.simd.i16x8.load_slice(y,base+j))
-                sum+=(v*std.simd.i32x8.splat(x[j].to_i32()))>>shift
+            if energy.is_empty() {
+                for j in 0..n {
+                    let v=std.simd.i32x8.widen_i16(std.simd.i16x8.load_slice(y,base+j))
+                    sum+=(v*std.simd.i32x8.splat(x[j].to_i32()))>>shift
+                }
+            } else {
+                let e=std.simd.i32x8.splat(1)
+                for j in 0..n {
+                    let v=std.simd.i32x8.widen_i16(std.simd.i16x8.load_slice(y,base+j))
+                    sum+=(v*std.simd.i32x8.splat(x[j].to_i32()))>>shift
+                    e+=(v*v)>>eshift
+                }
+                energies=std.simd.i32x8.to_array(e)
             }
             values=std.simd.i32x8.to_array(sum)
         }
@@ -279,6 +326,7 @@ priv fn celt_fixed_pitch_fine8(x:[i16],y:[i16],n:u64,m:u64,sh:i32,p:u64,q:u64,mu
             let v=values[i-base]
             corr[i]=fix_max(-1,v)
             maxcorr=fix_max(maxcorr,v)
+            if !energy.is_empty() {energy[slot]=energies[i-base];slot+=1}
         }
     }
     maxcorr
@@ -309,8 +357,23 @@ priv fn celt_fixed_pitch_search(x:[i16],y:[i16],len:u64,most:u64) -> u64 {
         }
     }
     let (p,q)=celt_fixed_pitch_best(corr[..most/4],b,len/4,0,maxcorr)
-    maxcorr=celt_fixed_pitch_fine8(x,y,len/2,most/2,sh,p,q,mut corr)
-    let (p0,_)=celt_fixed_pitch_best(corr[..most/2],y,len/2,2*sh+1,maxcorr)
+    let energy=[0i32;10]
+    let track=false
+    if len<=240 {
+        track=((1073741824i64)>>(2*sh+1).to_i64())*(len/2).to_i64()<2147483647
+        if !track {
+            let yp=celt_fixed_peak16(y[..len/2+most/2]).to_i64()
+            track=((yp*yp)>>(2*sh+1).to_i64())*(len/2).to_i64()<2147483647
+        }
+    }
+    let p0=if track {
+        maxcorr=celt_fixed_pitch_fine8(x,y,len/2,most/2,sh,p,q,mut corr,mut energy)
+        celt_fixed_pitch_rank_fine(corr[..most/2],energy,p,q,maxcorr)
+    } else {
+        maxcorr=celt_fixed_pitch_fine8(x,y,len/2,most/2,sh,p,q,mut corr,mut energy[..0])
+        let (v,_)=celt_fixed_pitch_best(corr[..most/2],y,len/2,2*sh+1,maxcorr)
+        v
+    }
     let off:i32=0
     if p0>0 && p0<most/2-1 {
         let a0=corr[p0-1]
