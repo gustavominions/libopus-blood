@@ -5045,3 +5045,66 @@ test "dred vector range validation keeps scalar bounds" {
         }
     }
 }
+
+test "fixed band vector math matches scalar" {
+    let seed=0x73e1c4a2u32
+    let a=[0i32;8]
+    for i in 0..65536u64 {
+        for j in 0..8u64 {
+            seed=celt_rand(seed)
+            a[j]=if i%4==0 {seed.to_i32()} else if i%4==1 {(seed>>1).to_i32()} else if i%4==2 {((1u32<<(i%30).to_u32())+j.to_u32()).to_i32()} else {(seed&0x7fff_ffff|0x4000_0000).to_i32()}
+        }
+        let x=std.simd.i32x8.from_array(a)
+        let root=std.simd.i32x8.to_array(celt_fixed_sqrt32x8(x))
+        let rcp=std.simd.i32x8.to_array(celt_fixed_rcp32x8(x))
+        let log=std.simd.i32x8.to_array(qext_fixed_log2_db8(x))
+        let bits=std.simd.i32x8.to_array(celt_fixed_logix8(x))
+        for j in 0..8u64 {
+            assert root[j]==celt_fix_sqrt32(a[j])
+            assert rcp[j]==celt_fix_rcp32(a[j])
+            assert log[j]==qext_fixed_log2_db(a[j])
+            assert bits[j]==celt_fix_logi(a[j])
+        }
+    }
+}
+
+test "fixed band batch preserves scalar energy and normalization" {
+    let seed=0x75cc19a1u32
+    for lm in 0..4u64 {
+        let n=120<<lm
+        for ch in [1u64,2] {
+            let x=Vec.filled(n*ch,0i32)
+            let norm=Vec.filled(n*ch,0i32)
+            let energy=[0i32;42]
+            let log=[0i32;42]
+            for trial in 0..32u64 {
+                for i in 0..x.len() {
+                    seed=celt_rand(seed)
+                    x[i]=if trial==0 {0} else if trial%3==0&&i%9!=0 {0} else {seed.to_i32()>>(2+(i%13).to_i32())}
+                }
+                celt_fixed_band_energy_view(CELT_EBAND5MS,CELT_LOGN400,x,mut energy[..21*ch],21,ch,lm,n)
+                celt_fixed_normalise_view(CELT_EBAND5MS,x,mut norm,energy[..21*ch],21,ch,lm,n)
+                celt_fixed_amp_log_mode(energy[..21*ch],mut log[..21*ch],21,21,21,ch,true)
+                for c in 0..ch {
+                    for i in 0..21u64 {
+                        let first=c*n+(CELT_EBAND5MS[i].to_u64()<<lm)
+                        let last=c*n+(CELT_EBAND5MS[i+1].to_u64()<<lm)
+                        let peak=celt_fixed_energy_peak(x[first..last])
+                        let e=1i32
+                        if peak>0 {
+                            let shift=fix_max(0,30-celt_fix_logi(peak+(peak>>14)+1)-((((CELT_LOGN400[i].to_i32()+7)>>3)+lm.to_i32()+1)>>1))
+                            let sum=celt_fixed_energy_sum(x[first..last],shift)
+                            e=fix_max(peak,celt_fix_pshr(celt_fix_sqrt32(sum>>1),shift))
+                        }
+                        assert energy[c*21+i]==e
+                        assert log[c*21+i]==qext_fixed_log2_db(e)-(CELT_FIX_MEANS[i]<<20)+2*CELT_FIX_UNIT
+                        if e<10 {e+=1}
+                        let shift=30-celt_fix_logi(e)
+                        let g=celt_fix_rcp32(e<<shift)
+                        for j in first..last {assert norm[j]==celt_fix_pshr(celt_fix_q31(g,x[j]<<shift),30-CELT_NORM_SHIFT)}
+                    }
+                }
+            }
+        }
+    }
+}

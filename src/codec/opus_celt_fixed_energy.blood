@@ -220,10 +220,44 @@ priv fn celt_fixed_amp_log(e: [i32],mut log: [i32],effective: u64,end: u64,strid
     celt_fixed_amp_log_mode(e,mut log,effective,end,stride,chans,false)
 }
 
+@inline(always)
+@overflow(wrap)
+priv fn qext_fixed_log2_db8(x:simd<i32,8>)->simd<i32,8> {
+    let z=std.simd.i32x8.splat(0)
+    let ax=[1073741824i32,954437184,858993472,780903168,715827904,660764224,613566784,572662336]
+    let ay=[0i32,2850868,5401057,7707983,9814042,11751428,13545168,15215099]
+    let integer=celt_fixed_logix8(x)-std.simd.i32x8.splat(14)
+    let d=integer-std.simd.i32x8.splat(15)
+    let r=std.simd.i32x8.select(d>z,d,z)
+    let l=std.simd.i32x8.select(d<z,-d,z)
+    let mant=std.simd.i32x8.select(d>z,x>>r,x<<l)
+    let idx=std.simd.i32x8.to_array((mant>>std.simd.i32x8.splat(26))&std.simd.i32x8.splat(7))
+    let mx=[0i32;8]
+    let my=[0i32;8]
+    for j in 0..8u64 {mx[j]=ax[idx[j].to_u64()];my[j]=ay[idx[j].to_u64()]}
+    mant=celt_q31x8(mant,std.simd.i32x8.from_array(mx))-std.simd.i32x8.splat(285212672)
+    let t=celt_q31x8(mant,std.simd.i32x8.splat(-610217024))
+    t=celt_q31x8(mant,std.simd.i32x8.splat(107903336)+t)
+    t=celt_q31x8(mant,std.simd.i32x8.splat(-21440512)+t)<<std.simd.i32x8.splat(5)
+    t=celt_q31x8(mant,std.simd.i32x8.splat(182244800)+t)
+    let v=std.simd.i32x8.from_array(my)+(integer<<std.simd.i32x8.splat(CELT_DB_SHIFT))+std.simd.i32x8.splat(1467383)+t
+    std.simd.i32x8.select(x==z,std.simd.i32x8.splat(-536870912),v)
+}
+
 @overflow(wrap)
 priv fn celt_fixed_amp_log_mode(e:[i32],mut log:[i32],effective:u64,end:u64,stride:u64,chans:u64,qext:bool) {
     for c in 0..chans {
-        for i in 0..effective {
+        let i=0u64
+        if qext {
+            while i+8<=effective {
+                let x=std.simd.i32x8.load_slice(e,c*stride+i)
+                let mean=std.simd.i32x8.load_slice(CELT_FIX_MEANS,i)<<std.simd.i32x8.splat(20)
+                let v=qext_fixed_log2_db8(x)
+                std.simd.i32x8.store_slice(v-mean+std.simd.i32x8.splat(2*CELT_FIX_UNIT),mut log,c*stride+i)
+                i+=8
+            }
+        }
+        for i in i..effective {
             let mean=CELT_FIX_MEANS[i]<<20
             log[c*stride+i]=(if qext {qext_fixed_log2_db(e[c*stride+i])} else {celt_fix_log2_db(e[c*stride+i])})-mean+2*CELT_FIX_UNIT
         }
@@ -310,11 +344,116 @@ priv fn celt_fixed_norm8(mut norm:[i32],x:[i32],g:i32,shift:i32,j:u64) {
     std.simd.i32x8.store_slice(out,mut norm,j)
 }
 
+@inline(always)
+@overflow(wrap)
+priv fn celt_band_q15x8(a:simd<i32,8>,b:simd<i32,8>)->simd<i32,8> {
+    (a*b)>>std.simd.i32x8.splat(15)
+}
+
+@inline(always)
+priv fn celt_fixed_logix8(x:simd<i32,8>)->simd<i32,8> {
+    let z=std.simd.i32x8.splat(0)
+    let v=x
+    let k=z
+    let sh=std.simd.i32x8.select(v>=std.simd.i32x8.splat(65536),std.simd.i32x8.splat(16),z)
+    v=v>>sh
+    k+=sh
+    sh=std.simd.i32x8.select(v>=std.simd.i32x8.splat(256),std.simd.i32x8.splat(8),z)
+    v=v>>sh
+    k+=sh
+    sh=std.simd.i32x8.select(v>=std.simd.i32x8.splat(16),std.simd.i32x8.splat(4),z)
+    v=v>>sh
+    k+=sh
+    sh=std.simd.i32x8.select(v>=std.simd.i32x8.splat(4),std.simd.i32x8.splat(2),z)
+    v=v>>sh
+    k+=sh
+    k+std.simd.i32x8.select(v>=std.simd.i32x8.splat(2),std.simd.i32x8.splat(1),z)
+}
+
+@inline(always)
+@overflow(wrap)
+priv fn celt_fixed_sqrt32x8(x:simd<i32,8>)->simd<i32,8> {
+    let z=std.simd.i32x8.splat(0)
+    let one=std.simd.i32x8.splat(1)
+    let k=celt_fixed_logix8(x)>>one
+    let two=std.simd.i32x8.splat(2)
+    let f=x<<std.simd.i32x8.select(k<std.simd.i32x8.splat(15),std.simd.i32x8.splat(29)-k*two,z)
+    let n=(f>>std.simd.i32x8.splat(15))-std.simd.i32x8.splat(32768)
+    let r=std.simd.i32x8.splat(23557)+celt_band_q15x8(n,std.simd.i32x8.splat(-13490)+celt_band_q15x8(n,std.simd.i32x8.splat(6713)))
+    let r2=celt_band_q15x8(r,r)
+    let y=(celt_band_q15x8(r2,n)+r2-std.simd.i32x8.splat(16384))<<one
+    let q=(r+celt_band_q15x8(r,celt_band_q15x8(y,celt_band_q15x8(y,std.simd.i32x8.splat(12288))-std.simd.i32x8.splat(16384))))<<std.simd.i32x8.splat(15)
+    let t=celt_q31x8(f,celt_q31x8(q,q)>>one)
+    let v=celt_q31x8(celt_q31x8(q,std.simd.i32x8.splat(201326592)-t)<<std.simd.i32x8.splat(4),f)
+    let d=std.simd.i32x8.splat(12)-k
+    let p=std.simd.i32x8.select(d>z,d,z)
+    let l=std.simd.i32x8.select(d<z,-d,z)
+    let result=std.simd.i32x8.select(d>z,(v+((one<<p)>>one))>>p,v<<l)
+    std.simd.i32x8.select(x<=z,z,std.simd.i32x8.select(x>=std.simd.i32x8.splat(1073741824),std.simd.i32x8.splat(2147483647),result))
+}
+
+@inline(always)
+priv fn celt_fixed_band_load8(x:[i32],at:u64,width:u64)->simd<i32,8> {
+    if width==1 {return std.simd.i32x8.load_slice(x,at)}
+    std.simd.i32x8.from_array([x[at],x[at+width],x[at+2*width],x[at+3*width],x[at+4*width],x[at+5*width],x[at+6*width],x[at+7*width]])
+}
+
 @overflow(wrap)
 priv fn celt_fixed_band_energy_view(bands:[i16],logn:[i16],x:[i32],mut amps:[i32],end:u64,chans:u64,lm:u64,n:u64) {
     let stride=bands.len()-1
     for c in 0..chans {
-        for i in 0..end {
+        let i=0u64
+        if lm<=2&&end>=8&&bands[8]==8&&(std.simd.i32x8.widen_i16(std.simd.i16x8.load_slice(bands,0))==std.simd.i32x8.from_array([0,1,2,3,4,5,6,7])).all() {
+            let width=1u64<<lm
+            let z=std.simd.i32x8.splat(0)
+            let p=z
+            for j in 0..width {
+                let v=celt_fixed_band_load8(x,c*n+j,width)
+                let sign=v>>std.simd.i32x8.splat(31)
+                let abs=(v^sign)-sign
+                p=std.simd.i32x8.select(abs>p,abs,p)
+            }
+            let one=std.simd.i32x8.splat(1)
+            let log=std.simd.i32x8.widen_i16(std.simd.i16x8.load_slice(logn,0))
+            let adjust=(((log+std.simd.i32x8.splat(7))>>std.simd.i32x8.splat(3))+std.simd.i32x8.splat(lm.to_i32()+1))>>one
+            let shift=std.simd.i32x8.splat(30)-celt_fixed_logix8(p+(p>>std.simd.i32x8.splat(14))+one)-adjust
+            let sh=std.simd.i32x8.select(p>z,std.simd.i32x8.select(shift>z,shift,z),z)
+            let sum=z
+            for j in 0..width {
+                let q=celt_fixed_band_load8(x,c*n+j,width)<<sh
+                sum+=celt_q31x8(q,q)
+            }
+            let energy=(celt_fixed_sqrt32x8(sum>>one)+((one<<sh)>>one))>>sh
+            std.simd.i32x8.store_slice(std.simd.i32x8.select(p>z,std.simd.i32x8.select(p>energy,p,energy),one),mut amps,c*stride)
+            i=8
+        }
+        while i+8<=end {
+            let peaks=[0i32;8]
+            let shifts=[0i32;8]
+            let sums=[0i32;8]
+            for j in 0..8u64 {
+                let first=c*n+(bands[i+j].to_u64()<<lm)
+                let last=c*n+(bands[i+j+1].to_u64()<<lm)
+                let peak=celt_fixed_energy_peak(x[first..last])
+                peaks[j]=peak
+                if peak>0 {
+                    let shift=fix_max(0,30-celt_fix_logi(peak+(peak>>14)+1)-((((logn[i+j].to_i32()+7)>>3)+lm.to_i32()+1)>>1))
+                    shifts[j]=shift
+                    sums[j]=celt_fixed_energy_sum(x[first..last],shift)>>1
+                }
+            }
+            let p=std.simd.i32x8.from_array(peaks)
+            let sh=std.simd.i32x8.from_array(shifts)
+            let one=std.simd.i32x8.splat(1)
+            if (p==std.simd.i32x8.splat(0)).all() {std.simd.i32x8.store_slice(one,mut amps,c*stride+i)}
+            else {
+                let v=(celt_fixed_sqrt32x8(std.simd.i32x8.from_array(sums))+((one<<sh)>>one))>>sh
+                let energy=std.simd.i32x8.select(p>std.simd.i32x8.splat(0),std.simd.i32x8.select(p>v,p,v),one)
+                std.simd.i32x8.store_slice(energy,mut amps,c*stride+i)
+            }
+            i+=8
+        }
+        for i in i..end {
             let first=c*n+(bands[i].to_u64()<<lm)
             let last=c*n+(bands[i+1].to_u64()<<lm)
             let peak=celt_fixed_energy_peak(x[first..last])
@@ -334,11 +473,55 @@ priv fn celt_fixed_normalise(mode: CeltModeView,x: [i32],mut norm: [i32],amp: [i
     celt_fixed_normalise_view(mode.bands,x,mut norm,amp,end,chans,lm,mode.short<<lm)
 }
 
+@inline(always)
+@overflow(wrap)
+priv fn celt_fixed_rcp32x8(x:simd<i32,8>)->simd<i32,8> {
+    if (x<std.simd.i32x8.splat(1073741824)).any() {
+        let a=std.simd.i32x8.to_array(x)
+        for i in 0..8u64 {a[i]=celt_fix_rcp32(a[i])}
+        return std.simd.i32x8.from_array(a)
+    }
+    let one=std.simd.i32x8.splat(1)
+    let narrow=std.simd.i32x8.splat(16)
+    let half=std.simd.i32x8.splat(32768)
+    let n=(x>>std.simd.i32x8.splat(15))-half
+    let r=std.simd.i32x8.splat(30840)+celt_band_q15x8(std.simd.i32x8.splat(-15420),n)
+    r-=celt_band_q15x8(r,celt_band_q15x8(r,n)+r-half)
+    r=(r-one-celt_band_q15x8(r,celt_band_q15x8(r,n)+r-half))<<narrow
+    r-((celt_q31x8(celt_q31x8(r,x)-std.simd.i32x8.splat(1073741824),r)<<one)+one)
+}
+
 @overflow(wrap)
 priv fn celt_fixed_normalise_view(bands:[i16],x:[i32],mut norm:[i32],amp:[i32],end:u64,chans:u64,lm:u64,n:u64) {
     let stride=bands.len()-1
     for c in 0..chans {
-        for i in 0..end {
+        let i=0u64
+        while i+8<=end {
+            let one=std.simd.i32x8.splat(1)
+            let e=std.simd.i32x8.load_slice(amp,c*stride+i)
+            let energy=std.simd.i32x8.select(e<std.simd.i32x8.splat(10),e+one,e)
+            let shift=std.simd.i32x8.splat(30)-celt_fixed_logix8(energy)
+            let gain=celt_fixed_rcp32x8(energy<<shift)
+            if lm==0&&bands[i+8]-bands[i]==8&&(std.simd.i32x8.widen_i16(std.simd.i16x8.load_slice(bands,i))==std.simd.i32x8.splat(bands[i].to_i32())+std.simd.i32x8.from_array([0,1,2,3,4,5,6,7])).all() {
+                let first=c*n+bands[i].to_u64()
+                let v=std.simd.i32x8.load_slice(x,first)<<shift
+                let a=celt_q31x8(gain,v)
+                let out=(a+std.simd.i32x8.splat(1i32<<(29-CELT_NORM_SHIFT)))>>std.simd.i32x8.splat(30-CELT_NORM_SHIFT)
+                std.simd.i32x8.store_slice(out,mut norm,first)
+            } else {
+                let g=std.simd.i32x8.to_array(gain)
+                let sh=std.simd.i32x8.to_array(shift)
+                for b in 0..8u64 {
+                    let first=c*n+(bands[i+b].to_u64()<<lm)
+                    let last=c*n+(bands[i+b+1].to_u64()<<lm)
+                    let j=first
+                    while j+8<=last {celt_fixed_norm8(mut norm,x,g[b],sh[b],j);j+=8}
+                    for j in j..last {norm[j]=celt_fix_pshr(celt_fix_q31(g[b],x[j]<<sh[b]),30-CELT_NORM_SHIFT)}
+                }
+            }
+            i+=8
+        }
+        for i in i..end {
             let energy=amp[c*stride+i]
             if energy<10 { energy+=1 }
             let shift=30-celt_fix_logi(energy)
