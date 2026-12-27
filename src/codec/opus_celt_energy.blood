@@ -183,6 +183,21 @@ priv struct CeltPlan {
     dual_rsv: i32
 }
 
+@inline(always)
+@overflow(wrap)
+priv fn celt_plan_sum8(v:simd<i32,8>,cap:simd<i32,8>,thresh:simd<i32,8>,floor:i32,mut done:bool)->i32 {
+    let c=std.simd.i32x8.min(v,cap)
+    if done {return std.simd.i32x8.reduce_add(c)}
+    let f=std.simd.i32x8.splat(floor)
+    let base=std.simd.i32x8.select(v>=f,f,std.simd.i32x8.splat(0))
+    let mask=(v>=thresh).bitmask()
+    if mask==0 {return std.simd.i32x8.reduce_add(base)}
+    done=true
+    let top=31-mask.leading_zeros().to_i32()
+    let lanes=std.simd.i32x8.from_array([0,1,2,3,4,5,6,7])
+    std.simd.i32x8.reduce_add(std.simd.i32x8.select(lanes<=std.simd.i32x8.splat(top),c,base))
+}
+
 /// Finds the row of the static table, and the fraction between two rows, that fits into `bits`.
 @overflow(wrap)
 priv fn celt_plan(m: CeltRateView, start: u64, end: u64, offsets: [i32], cap: [i32], trim: i32, bits: i32, chans: u64, lm: u64) -> CeltPlan {
@@ -206,8 +221,11 @@ priv fn celt_plan(m: CeltRateView, start: u64, end: u64, offsets: [i32], cap: [i
     }
     let thresh = [0i32; 25]
     let tilt = [0i32; 25]
+    let factor=[0i32;25]
+    let count=m.bands.len()-1
     for j in start..end {
         let w = celt_rate_width(m,j)
+        factor[j]=ch*w<<sh
         thresh[j] = fix_max(ch << 3, ((3 * w) << (sh + 3)) >> 4)
         tilt[j] = (ch * w * (trim - 5 - sh) * (end - j - 1).to_i32() * (1i32 << (sh + 3))) >> 6
         if (w << sh) == 1 { tilt[j] -= ch << 3 }
@@ -216,12 +234,21 @@ priv fn celt_plan(m: CeltRateView, start: u64, end: u64, offsets: [i32], cap: [i
     let hi: i32 = 10
     while lo <= hi {
         let mid = (lo + hi) >> 1
+        let row=m.allocation[mid.to_u64()*count..(mid.to_u64()+1)*count]
         let done = false
         let sum: i32 = 0
-        let j = end
-        while j > start {
-            j -= 1
-            let b = (ch * celt_rate_width(m,j) * m.allocation[mid.to_u64() * (m.bands.len()-1) + j].to_i32()) << sh >> 2
+        let j=end
+        while j>=start+8 {
+            j-=8
+            let r=std.simd.i32x8.from_array([row[j].to_i32(),row[j+1].to_i32(),row[j+2].to_i32(),row[j+3].to_i32(),row[j+4].to_i32(),row[j+5].to_i32(),row[j+6].to_i32(),row[j+7].to_i32()])
+            let v=(std.simd.i32x8.load_slice(factor,j)*r)>>std.simd.i32x8.splat(2)
+            let zero=std.simd.i32x8.splat(0)
+            v=std.simd.i32x8.select(v>zero,std.simd.i32x8.max(zero,v+std.simd.i32x8.load_slice(tilt,j)),v)+std.simd.i32x8.load_slice(offsets,j)
+            sum+=celt_plan_sum8(v,std.simd.i32x8.load_slice(cap,j),std.simd.i32x8.load_slice(thresh,j),ch<<3,mut done)
+        }
+        while j>start {
+            j-=1
+            let b=(factor[j]*row[j].to_i32())>>2
             if b > 0 { b = fix_max(0, b + tilt[j]) }
             b += offsets[j]
             if b >= thresh[j] || done {
@@ -238,9 +265,8 @@ priv fn celt_plan(m: CeltRateView, start: u64, end: u64, offsets: [i32], cap: [i
     let bits1 = [0i32; 25]
     let bits2 = [0i32; 25]
     for j in start..end {
-        let k = ch * celt_rate_width(m,j)
-        let b1 = (k * m.allocation[lo.to_u64() * (m.bands.len()-1) + j].to_i32()) << sh >> 2
-        let b2 = if hi >= 11 { cap[j] } else { (k * m.allocation[hi.to_u64() * (m.bands.len()-1) + j].to_i32()) << sh >> 2 }
+        let b1=(factor[j]*m.allocation[lo.to_u64()*count+j].to_i32())>>2
+        let b2=if hi>=11 {cap[j]} else {(factor[j]*m.allocation[hi.to_u64()*count+j].to_i32())>>2}
         if b1 > 0 { b1 = fix_max(0, b1 + tilt[j]) }
         if b2 > 0 { b2 = fix_max(0, b2 + tilt[j]) }
         if lo > 0 { b1 += offsets[j] }
@@ -258,10 +284,17 @@ priv fn celt_plan(m: CeltRateView, start: u64, end: u64, offsets: [i32], cap: [i
         let mid = (lo2 + hi2) >> 1
         let done = false
         let sum: i32 = 0
-        let j = end
-        while j > start {
-            j -= 1
-            let t = bits1[j] + ((mid * bits2[j]) >> 6)
+        let j=end
+        let vmid=std.simd.i32x8.splat(mid)
+        let shift=std.simd.i32x8.splat(6)
+        while j>=start+8 {
+            j-=8
+            let v=std.simd.i32x8.load_slice(bits1,j)+((vmid*std.simd.i32x8.load_slice(bits2,j))>>shift)
+            sum+=celt_plan_sum8(v,std.simd.i32x8.load_slice(cap,j),std.simd.i32x8.load_slice(thresh,j),floor,mut done)
+        }
+        while j>start {
+            j-=1
+            let t=bits1[j]+((mid*bits2[j])>>6)
             if t >= thresh[j] || done {
                 done = true
                 sum += fix_min(t, cap[j])

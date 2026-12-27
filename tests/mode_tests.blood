@@ -3112,6 +3112,39 @@ test "float celt caps energy prediction after loss" {
     assert s.energy[CELT_BANDS]== -13.5
 }
 
+test "celt allocation group sum matches descending scalar scan" {
+    let seed=0x571e8c21u32
+    let v=[0i32;8]
+    let cap=[0i32;8]
+    let thresh=[0i32;8]
+    for trial in 0..2048u64 {
+        let f=if trial%2==0 {8} else {16}
+        for j in 0..8u64 {
+            seed=celt_rand(seed)
+            v[j]=seed.to_i32()>>20
+            seed=celt_rand(seed)
+            cap[j]=seed.to_i32()>>20
+            seed=celt_rand(seed)
+            thresh[j]=seed.to_i32()>>20
+        }
+        for initial in [false,true] {
+            let done=initial
+            let ref=initial
+            let sum=0i32
+            let j=8u64
+            while j>0 {
+                j-=1
+                if v[j]>=thresh[j]||ref {
+                    ref=true
+                    sum+=fix_min(v[j],cap[j])
+                } else if v[j]>=f {sum+=f}
+            }
+            let actual=celt_plan_sum8(std.simd.i32x8.load_slice(v,0),std.simd.i32x8.load_slice(cap,0),std.simd.i32x8.load_slice(thresh,0),f,mut done)
+            assert actual==sum&&done==ref
+        }
+    }
+}
+
 @overflow(wrap)
 priv fn fixed_comb_sample(x:[i32],at:u64,i:u64,a:CeltFixedComb,b:CeltFixedComb,w:[i16])->i32 {
     if a.gain==0&&b.gain==0 {return x[at]}
