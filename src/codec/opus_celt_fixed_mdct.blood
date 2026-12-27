@@ -102,6 +102,35 @@ priv fn celt_qext_post_table()->[i32;3720] {
 
 priv const QEXT_MDCT_POST:[i32;3720]=celt_qext_post_table()
 
+@inline(always)
+priv fn mdct_rev8(x:[i32],at:u64)->simd<i32,8> {
+    std.simd.i32x8.from_array([x[at],x[at-2],x[at-4],x[at-6],x[at-8],x[at-10],x[at-12],x[at-14]])
+}
+
+@inline(always)
+@overflow(wrap)
+priv fn mdct_forward_qpre8(x:[i32],window:[i32],trig:[i32],t:u64,n:u64,ov:u64,i:u64)->[simd<i32,8>;2] {
+    let p=ov/2+2*i
+    let q=n-1+ov/2-2*i
+    let re=mdct_rev8(x,q)
+    let im=mdct_qtrig8(x,p)
+    if i<ov/4 {
+        let a=mdct_qtrig8(window,p)
+        let b=mdct_rev8(window,ov/2-1-2*i)
+        re=celt_q31x8_round(b,mdct_qtrig8(x,p+n),true)+celt_q31x8_round(a,re,true)
+        im=celt_q31x8_round(a,im,true)-celt_q31x8_round(b,mdct_rev8(x,q-n),true)
+    } else if i>=n/2-ov/4 {
+        let at=2*(i+ov/4-n/2)
+        let a=mdct_qtrig8(window,at)
+        let b=mdct_rev8(window,ov-1-at)
+        re=celt_q31x8_round(b,re,true)-celt_q31x8_round(a,mdct_qtrig8(x,p-n),true)
+        im=celt_q31x8_round(b,im,true)+celt_q31x8_round(a,mdct_rev8(x,q+n),true)
+    }
+    let a=mdct_qtrig8(trig,t+2*i)
+    let b=mdct_qtrig8(trig,t+2*i+1)
+    [celt_q31x8_round(b,re,true)-celt_q31x8_round(a,im,true),celt_q31x8_round(b,im,true)+celt_q31x8_round(a,re,true)]
+}
+
 @overflow(wrap)
 priv fn celt_fixed_mdct_forward(m: CeltFixedMdct,mut k: CeltFixedMdctScratch,x: [i32],lm: u64,mut out: [i32]) -> bool {
     if lm>m.max_lm { return false }
@@ -122,7 +151,26 @@ priv fn celt_fixed_mdct_forward(m: CeltFixedMdct,mut k: CeltFixedMdctScratch,x: 
         if wide&&lm==m.max_lm {QEXT_MDCT1920_FIRST[..]} else {QEXT_MDCT960[..]}
     } else {m.qtrig[..]}
     if wide&&lm!=m.max_lm {t-=1920}
-    for i in 0..half {
+    let i=0u64
+    let high=std.simd.i32x8.splat(1)
+    let bad=std.simd.i32x8.splat(0)
+    let sign=std.simd.i32x8.splat(31)
+    while i<half {
+        if wide&&i+8<=half&&(i+8<=ov/4||i>=ov/4&&i+8<=half-ov/4||i>=half-ov/4) {
+            let v=mdct_forward_qpre8(x,qwindow,qtrig,t,n,ov,i)
+            let sr=v[0]>>sign
+            let si=v[1]>>sign
+            let ar=(v[0]^sr)-sr
+            let ai=(v[1]^si)-si
+            high=std.simd.i32x8.select(ar>high,ar,high)
+            high=std.simd.i32x8.select(ai>high,ai,high)
+            bad|=ar|ai
+            let vr=std.simd.i32x8.to_array(v[0])
+            let vi=std.simd.i32x8.to_array(v[1])
+            for j in 0..8u64 {k.fft[reverse[i+j].to_u64()]=CeltFixedComplex {r:vr[j],i:vi[j]}}
+            i+=8
+            continue
+        }
         let p=ov/2+2*i
         let q=n-1+ov/2-2*i
         let re=x[q]
@@ -150,6 +198,11 @@ priv fn celt_fixed_mdct_forward(m: CeltFixedMdct,mut k: CeltFixedMdctScratch,x: 
         invalid|=ar|ai
         peak=fix_max(peak,fix_max(ar,ai))
         k.fft[reverse[i].to_u64()]=v
+        i+=1
+    }
+    if wide {
+        for v in std.simd.i32x8.to_array(high) {peak=fix_max(peak,v)}
+        for v in std.simd.i32x8.to_array(bad) {invalid|=v}
     }
     if invalid<0 {
         for v in k.fft[..half] {peak=fix_max(peak,fix_max(v.r.abs(),v.i.abs()))}
