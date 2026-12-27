@@ -418,6 +418,195 @@ priv fn celt_ff_downshift(mut x: [CeltFixedComplex],mut left: i32,bits: i32) {
     }
 }
 
+@derive(Copy)
+priv struct CeltFixedComplex8 {
+    r:simd<i32,8>
+    i:simd<i32,8>
+}
+
+@inline(always)
+priv fn celt_ff_load_planar8(re:[i32],im:[i32],at:u64)->CeltFixedComplex8 {
+    CeltFixedComplex8 {r:std.simd.i32x8.load_slice(re,at),i:std.simd.i32x8.load_slice(im,at)}
+}
+
+@inline(always)
+priv fn celt_ff_store_planar8(mut re:[i32],mut im:[i32],at:u64,v:CeltFixedComplex8) {
+    std.simd.i32x8.store_slice(v.r,mut re,at)
+    std.simd.i32x8.store_slice(v.i,mut im,at)
+}
+
+priv struct CeltQextPlanarTwiddles {
+    offset:[u16;961]=[0;961]
+    re:[i32;1752]=[0;1752]
+    im:[i32;1752]=[0;1752]
+}
+
+@overflow(wrap)
+priv fn celt_qext_planar_twiddles()->CeltQextPlanarTwiddles {
+    let t=CeltQextPlanarTwiddles {}
+    let at=0u64
+    for v in [[3u64,8],[3,16],[3,32],[3,64],[4,8],[4,16],[5,24],[5,48],[5,96],[5,192]] {
+        let p=v[0]
+        let m=v[1]
+        t.offset[p*m]=at.to_u16()
+        let step=960/(p*m)
+        for k in 1..p {
+            for j in 0..m {
+                let w=QEXT_FFT960[k*j*step]
+                t.re[at]=w[0]
+                t.im[at]=w[1]
+                at+=1
+            }
+        }
+    }
+    t
+}
+
+priv const CELT_QEXT_PLANAR_TWIDDLES:CeltQextPlanarTwiddles=celt_qext_planar_twiddles()
+
+@inline(always)
+priv fn celt_ff_twiddle8(t:CeltQextPlanarTwiddles,at:u64)->CeltFixedComplex8 {
+    celt_ff_load_planar8(t.re,t.im,at)
+}
+
+@inline(always)
+@overflow(wrap)
+priv fn celt_ff_mul8(a:CeltFixedComplex8,b:CeltFixedComplex8)->CeltFixedComplex8 {
+    CeltFixedComplex8 {r:celt_q31x8_round(b.r,a.r,true)-celt_q31x8_round(b.i,a.i,true),i:celt_q31x8_round(b.i,a.r,true)+celt_q31x8_round(b.r,a.i,true)}
+}
+
+@inline(always)
+@overflow(wrap)
+priv fn celt_ff_add8(a:CeltFixedComplex8,b:CeltFixedComplex8)->CeltFixedComplex8 {CeltFixedComplex8 {r:a.r+b.r,i:a.i+b.i}}
+
+@inline(always)
+@overflow(wrap)
+priv fn celt_ff_sub8(a:CeltFixedComplex8,b:CeltFixedComplex8)->CeltFixedComplex8 {CeltFixedComplex8 {r:a.r-b.r,i:a.i-b.i}}
+
+@inline(always)
+@overflow(wrap)
+priv fn celt_ff_scale8(a:CeltFixedComplex8,b:i32)->CeltFixedComplex8 {
+    let v=std.simd.i32x8.splat(b)
+    CeltFixedComplex8 {r:celt_q31x8_round(v,a.r,true),i:celt_q31x8_round(v,a.i,true)}
+}
+
+@inline(always)
+@overflow(wrap)
+priv fn celt_ff_radix3_planar8(mut re:[i32],mut im:[i32],at:u64,m:u64,j:u64,twiddle:CeltQextPlanarTwiddles,offset:u64) {
+    let base=at+j
+    let a=celt_ff_load_planar8(re,im,base)
+    let b=celt_ff_mul8(celt_ff_load_planar8(re,im,base+m),celt_ff_twiddle8(twiddle,offset+j))
+    let c=celt_ff_mul8(celt_ff_load_planar8(re,im,base+2*m),celt_ff_twiddle8(twiddle,offset+1*m+j))
+    let sum=celt_ff_add8(b,c)
+    let diff=celt_ff_scale8(celt_ff_sub8(b,c),-1859775360)
+    let shift=std.simd.i32x8.splat(1)
+    let t=CeltFixedComplex8 {r:a.r-(sum.r>>shift),i:a.i-(sum.i>>shift)}
+    celt_ff_store_planar8(mut re,mut im,base,celt_ff_add8(a,sum))
+    celt_ff_store_planar8(mut re,mut im,base+m,CeltFixedComplex8 {r:t.r-diff.i,i:t.i+diff.r})
+    celt_ff_store_planar8(mut re,mut im,base+2*m,CeltFixedComplex8 {r:t.r+diff.i,i:t.i-diff.r})
+}
+
+@inline(always)
+@overflow(wrap)
+priv fn celt_ff_radix4_planar8(mut re:[i32],mut im:[i32],at:u64,m:u64,j:u64,twiddle:CeltQextPlanarTwiddles,offset:u64) {
+    let base=at+j
+    let a=celt_ff_load_planar8(re,im,base)
+    let b=celt_ff_mul8(celt_ff_load_planar8(re,im,base+m),celt_ff_twiddle8(twiddle,offset+j))
+    let c=celt_ff_mul8(celt_ff_load_planar8(re,im,base+2*m),celt_ff_twiddle8(twiddle,offset+1*m+j))
+    let d=celt_ff_mul8(celt_ff_load_planar8(re,im,base+3*m),celt_ff_twiddle8(twiddle,offset+2*m+j))
+    let s0r=a.r-c.r
+    let s0i=a.i-c.i
+    let s1r=a.r+c.r
+    let s1i=a.i+c.i
+    let s2r=b.r+d.r
+    let s2i=b.i+d.i
+    let s3r=b.r-d.r
+    let s3i=b.i-d.i
+    celt_ff_store_planar8(mut re,mut im,base,CeltFixedComplex8 {r:s1r+s2r,i:s1i+s2i})
+    celt_ff_store_planar8(mut re,mut im,base+2*m,CeltFixedComplex8 {r:s1r-s2r,i:s1i-s2i})
+    celt_ff_store_planar8(mut re,mut im,base+m,CeltFixedComplex8 {r:s0r+s3i,i:s0i-s3r})
+    celt_ff_store_planar8(mut re,mut im,base+3*m,CeltFixedComplex8 {r:s0r-s3i,i:s0i+s3r})
+}
+
+@inline(always)
+@overflow(wrap)
+priv fn celt_ff_radix5_planar8(mut re:[i32],mut im:[i32],at:u64,m:u64,j:u64,twiddle:CeltQextPlanarTwiddles,offset:u64) {
+    let base=at+j
+    let a=celt_ff_load_planar8(re,im,base)
+    let b=celt_ff_mul8(celt_ff_load_planar8(re,im,base+m),celt_ff_twiddle8(twiddle,offset+j))
+    let c=celt_ff_mul8(celt_ff_load_planar8(re,im,base+2*m),celt_ff_twiddle8(twiddle,offset+1*m+j))
+    let d=celt_ff_mul8(celt_ff_load_planar8(re,im,base+3*m),celt_ff_twiddle8(twiddle,offset+2*m+j))
+    let e=celt_ff_mul8(celt_ff_load_planar8(re,im,base+4*m),celt_ff_twiddle8(twiddle,offset+3*m+j))
+    let s7=celt_ff_add8(b,e)
+    let s10=celt_ff_sub8(b,e)
+    let s8=celt_ff_add8(c,d)
+    let s9=celt_ff_sub8(c,d)
+    let ya_i=std.simd.i32x8.splat(-2042378368)
+    let yb_i=std.simd.i32x8.splat(-1262259200)
+    let zero=std.simd.i32x8.splat(0)
+    let s5=celt_ff_add8(a,celt_ff_add8(celt_ff_scale8(s7,663608960),celt_ff_scale8(s8,-1737350784)))
+    let s6=CeltFixedComplex8 {r:celt_q31x8_round(ya_i,s10.i,true)+celt_q31x8_round(yb_i,s9.i,true),i:zero-(celt_q31x8_round(ya_i,s10.r,true)+celt_q31x8_round(yb_i,s9.r,true))}
+    let s11=celt_ff_add8(a,celt_ff_add8(celt_ff_scale8(s7,-1737350784),celt_ff_scale8(s8,663608960)))
+    let s12=CeltFixedComplex8 {r:celt_q31x8_round(ya_i,s9.i,true)-celt_q31x8_round(yb_i,s10.i,true),i:celt_q31x8_round(yb_i,s10.r,true)-celt_q31x8_round(ya_i,s9.r,true)}
+    celt_ff_store_planar8(mut re,mut im,base,celt_ff_add8(a,celt_ff_add8(s7,s8)))
+    celt_ff_store_planar8(mut re,mut im,base+m,celt_ff_sub8(s5,s6))
+    celt_ff_store_planar8(mut re,mut im,base+4*m,celt_ff_add8(s5,s6))
+    celt_ff_store_planar8(mut re,mut im,base+2*m,celt_ff_add8(s11,s12))
+    celt_ff_store_planar8(mut re,mut im,base+3*m,celt_ff_sub8(s11,s12))
+}
+
+@overflow(wrap)
+priv fn celt_ff_planar_shift(mut re:[i32],mut im:[i32],mut left:i32,bits:i32) {
+    let shift=fix_min(left,bits)
+    left-=shift
+    if shift<=0 {return}
+    let sh=std.simd.i32x8.splat(shift)
+    let rnd=std.simd.i32x8.splat(if shift==1 {0} else {(1i32<<shift)>>1})
+    let i=0u64
+    while i+8<=re.len() {
+        std.simd.i32x8.store_slice((std.simd.i32x8.load_slice(re,i)+rnd)>>sh,mut re,i)
+        std.simd.i32x8.store_slice((std.simd.i32x8.load_slice(im,i)+rnd)>>sh,mut im,i)
+        i+=8
+    }
+    for i in i..re.len() {
+        re[i]=if shift==1 {re[i]>>1} else {celt_fix_pshr(re[i],shift)}
+        im[i]=if shift==1 {im[i]>>1} else {celt_fix_pshr(im[i],shift)}
+    }
+}
+
+@overflow(wrap)
+priv fn celt_ff_planar_tail(f:CeltFixedFft,mut x:[CeltFixedComplex],stages:u64,downshift:i32) {
+    let re=[0i32;1024]
+    let im=[0i32;1024]
+    let n=f.n
+    for i in 0..n {re[i]=x[i].r;im[i]=x[i].i}
+    let left=downshift
+    let i=stages
+    while i>0 {
+        i-=1
+        let p=f.radix[i]
+        let m=f.remaining[i]
+        let group=m*p
+        let offset=CELT_QEXT_PLANAR_TWIDDLES.offset[group].to_u64()
+        celt_ff_planar_shift(mut re[..n],mut im[..n],mut left,if p==5 {3} else {2})
+        for at in 0..n/group {
+            let j=0u64
+            while j<m {
+                match p {
+                    3=>{celt_ff_radix3_planar8(mut re,mut im,at*group,m,j,CELT_QEXT_PLANAR_TWIDDLES,offset)},
+                    4=>{celt_ff_radix4_planar8(mut re,mut im,at*group,m,j,CELT_QEXT_PLANAR_TWIDDLES,offset)},
+                    5=>{celt_ff_radix5_planar8(mut re,mut im,at*group,m,j,CELT_QEXT_PLANAR_TWIDDLES,offset)},
+                    _=>{}
+                }
+                j+=8
+            }
+        }
+    }
+    let rest=left
+    celt_ff_planar_shift(mut re[..n],mut im[..n],mut left,rest)
+    for i in 0..n {x[i]=CeltFixedComplex {r:re[i],i:im[i]}}
+}
+
 @overflow(wrap)
 priv fn celt_fixed_fft_impl(f: CeltFixedFft,twiddle:[[i32;2]],mut x: [CeltFixedComplex],downshift: i32) {
     let coeff=if f.standard {if f.qext {QEXT_FFT960[..]} else {CELT_FIX_TWIDDLE480[..]}} else {twiddle}
@@ -425,6 +614,10 @@ priv fn celt_fixed_fft_impl(f: CeltFixedFft,twiddle:[[i32;2]],mut x: [CeltFixedC
     let i=f.levels
     while i>0 {
         i-=1
+        if f.standard&&f.qext&&f.n>=120&&i+3==f.levels {
+            celt_ff_planar_tail(f,mut x,i+1,left)
+            return
+        }
         let p=f.radix[i]
         let m=f.remaining[i]
         let group=m*p

@@ -4069,3 +4069,29 @@ test "silk filter cache preserves interpolation and loss widening" {
         }
     }
 }
+
+test "planar qext fft matches interleaved butterflies" {
+    let a=[CeltFixedComplex {};960]
+    let b=[CeltFixedComplex {};960]
+    let seed=0x5b8e31d4u32
+    for n in [120u64,240,480,960] {
+        let f=celt_fixed_fft_standard_plan(n,960,true)
+        for shift in -2i32..13 {
+            for trial in 0..8u64 {
+                for j in 0..n {
+                    seed=celt_rand(seed)
+                    let re=seed.to_i32()>>trial.to_i32()
+                    seed=celt_rand(seed)
+                    let im=seed.to_i32()>>trial.to_i32()
+                    a[j]=CeltFixedComplex {r:re,i:im}
+                    b[j]=a[j]
+                }
+                f.standard=true
+                celt_fixed_fft_impl(f,QEXT_FFT960[..],mut a[..n],shift)
+                f.standard=false
+                celt_fixed_fft_impl(f,QEXT_FFT960[..],mut b[..n],shift)
+                for j in 0..n {assert a[j].r==b[j].r&&a[j].i==b[j].i}
+            }
+        }
+    }
+}
