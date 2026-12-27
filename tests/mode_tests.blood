@@ -2936,9 +2936,12 @@ test "blocked unsigned neural layers match signed accumulation" {
                         seed=celt_rand(seed)
                         x[j]=if trial%4==0 {(j.to_i32()%255-127).to_f32()/127.0} else if trial%4==1 {(j.to_i32()%255-127).to_f32()/127.0+0.5/127.0} else {seed.to_i16().to_f32()/32768.0}
                     }
-                    neural_linear(l,mut a,x)
                     neural_linear(ref,mut b,x)
-                    for j in 0..outputs {assert a[j].to_bits()==b[j].to_bits()}
+                    for pair in [false,true] {
+                        l.pair_dot=pair
+                        neural_linear(l,mut a,x)
+                        for j in 0..outputs {assert a[j].to_bits()==b[j].to_bits()}
+                    }
                 }
             }
         }

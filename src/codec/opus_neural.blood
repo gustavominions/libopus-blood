@@ -150,6 +150,7 @@ priv struct NeuralLinear {
     scale:Vec<f32>=Vec.new<f32>()
     offsets:Vec<i32>=Vec.new<i32>()
     pairs:Vec<i16>=Vec.new<i16>()
+    pair_dot:bool=false
 }
 
 priv struct NeuralLinearSpec {
@@ -223,6 +224,9 @@ priv fn neural_weight_offsets(mut l:NeuralLinear) {
         l.weights=Vec.new<i8>()
         return
     }
+    if l.inputs<=1024 && (std.os.target() is .Linux | .Windows) {
+        l.pair_dot=std.os.host_cpu() is .X86_64 && !std.cpu.has_avx512_vnni()
+    }
     l.offsets=Vec.filled(l.outputs,0i32)
     let pos=0u64
     let w=0u64
@@ -292,7 +296,7 @@ priv fn neural_pack_unsigned(x:[f32],mut uv:[simd<u8,32>]) {
 
 @inline(never)
 @overflow(wrap)
-priv fn neural_unsigned_dot(l:NeuralLinear,mut y:[f32],uv:[simd<u8,32>]) {
+priv fn neural_unsigned_dot_bytes(l:NeuralLinear,mut y:[f32],uv:[simd<u8,32>]) {
     let zero=std.simd.i32x8.splat(0)
     let w=0u64
     if l.indices.is_empty() {
@@ -343,6 +347,87 @@ priv fn neural_unsigned_dot(l:NeuralLinear,mut y:[f32],uv:[simd<u8,32>]) {
             neural_unsigned_store(l,mut y,group,sum)
         }
     }
+}
+
+@inline(always)
+@overflow(wrap)
+priv fn neural_pair_sum(a:simd<i32,8>,b:simd<i32,8>)->simd<i32,8> {
+    let x=std.simd.i32x8.to_array(a)
+    let y=std.simd.i32x8.to_array(b)
+    std.simd.i32x8.from_array([x[0]+x[1],x[2]+x[3],x[4]+x[5],x[6]+x[7],y[0]+y[1],y[2]+y[3],y[4]+y[5],y[6]+y[7]])
+}
+
+@inline(always)
+priv fn neural_pair_weight(w:[i8],at:u64)->simd<i16,16> {
+    std.simd.i16x16.widen_i8(std.simd.i8x16.load_slice(w,at))
+}
+
+@inline(never)
+@overflow(wrap)
+priv fn neural_unsigned_dot_pairs(l:NeuralLinear,mut y:[f32],uv:[simd<u8,32>]) {
+    let q=[std.simd.i16x16.splat(0);256]
+    for j in 0..l.inputs/4 {
+        let v=std.simd.u8x32.to_array(uv[j])
+        let a=v[0].to_i16()
+        let b=v[1].to_i16()
+        let c=v[2].to_i16()
+        let d=v[3].to_i16()
+        q[j]=std.simd.i16x16.from_array([a,b,c,d,a,b,c,d,a,b,c,d,a,b,c,d])
+    }
+    let zero=std.simd.i32x8.splat(0)
+    let w=0u64
+    if l.indices.is_empty() {
+        let n=l.inputs/4
+        let stride=32*n
+        let group=0u64
+        while group+2<=l.outputs/8 {
+            let a0=zero;let a1=zero;let b0=zero;let b1=zero
+            for j in 0..n {
+                let v=q[j]
+                let at=w+32*j
+                a0+=std.simd.i16x16.madd(v,neural_pair_weight(l.weights,at))
+                a1+=std.simd.i16x16.madd(v,neural_pair_weight(l.weights,at+16))
+                b0+=std.simd.i16x16.madd(v,neural_pair_weight(l.weights,at+stride))
+                b1+=std.simd.i16x16.madd(v,neural_pair_weight(l.weights,at+stride+16))
+            }
+            neural_unsigned_store(l,mut y,group,neural_pair_sum(a0,a1))
+            neural_unsigned_store(l,mut y,group+1,neural_pair_sum(b0,b1))
+            group+=2
+            w+=2*stride
+        }
+        while group<l.outputs/8 {
+            let a=zero;let b=zero
+            for j in 0..n {
+                let v=q[j]
+                a+=std.simd.i16x16.madd(v,neural_pair_weight(l.weights,w))
+                b+=std.simd.i16x16.madd(v,neural_pair_weight(l.weights,w+16))
+                w+=32
+            }
+            neural_unsigned_store(l,mut y,group,neural_pair_sum(a,b))
+            group+=1
+        }
+    } else {
+        let pos=0u64
+        for group in 0..l.outputs/8 {
+            let n=l.indices[pos]
+            pos+=1
+            let a=zero;let b=zero
+            for _ in 0..n {
+                let v=q[l.indices[pos]/4]
+                pos+=1
+                a+=std.simd.i16x16.madd(v,neural_pair_weight(l.weights,w))
+                b+=std.simd.i16x16.madd(v,neural_pair_weight(l.weights,w+16))
+                w+=32
+            }
+            neural_unsigned_store(l,mut y,group,neural_pair_sum(a,b))
+        }
+    }
+}
+
+@inline(always)
+priv fn neural_unsigned_dot(l:NeuralLinear,mut y:[f32],uv:[simd<u8,32>]) {
+    if l.pair_dot {neural_unsigned_dot_pairs(l,mut y,uv)}
+    else {neural_unsigned_dot_bytes(l,mut y,uv)}
 }
 
 @inline(never)
