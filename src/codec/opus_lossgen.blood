@@ -81,13 +81,13 @@ pub fn LossRng.new()->LossRng {
     r.state[0]=1
     for i in 1..31u64 {r.state[i]=(16807u64*r.state[i-1].to_u64()%2147483647).to_u32()}
     r.at=3
-    for i in 0..310u64 {let discard=r.next()}
+    for i in 0..310u64 {let _discard=r.next()}
     r
 }
 
 pub fn LossGen.sample(mut s:LossGen,percent:f32,mut r:LossRng)->bool {
     if !s.used {
-        for i in 0..1000u64 {let discard=s.step(percent,r.next().to_f32()/2147483647.0)}
+        for i in 0..1000u64 {let _discard=s.step(percent,r.next().to_f32()/2147483647.0)}
         s.used=true
     }
     s.step(percent,r.next().to_f32()/2147483647.0)

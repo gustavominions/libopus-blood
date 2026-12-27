@@ -157,6 +157,12 @@ if not (p/'weights_blob.bin').exists():
     pcm(48000,2,'-16',48000)
     compare(['-e','audio','48000','2','96000','-cbr','-loss','20','-enc_loss'])
     decode(['48000','2','-lossfile',str(lf)])
+    saved_state=r.getstate()
+    for raw in [b'1 0 +1 -2 0\xff1 1', b'1+1-1 0 2x 1', b'1 - 1 0 + 1 1', b'1\v0\f1\r0\t1\n', b'0x1 1 1']:
+        lf.write_bytes(raw)
+        pcm(48000,2,'-16',48000)
+        compare(['-e','restricted-lowdelay','48000','2','96000','-cbr','-lossfile',str(lf),'-enc_loss'])
+    r.setstate(saved_state)
 else:
     for rate in [16000,48000,96000]:
         for ch in [1,2]:

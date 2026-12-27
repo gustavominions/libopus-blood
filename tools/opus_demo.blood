@@ -142,7 +142,7 @@ priv struct Loss {
     rng:opus.LossRng
     sim:Vec<opus.LossGen>
     simulated:f32
-    values:Vec<str>
+    values:Vec<u8>
     index:u64=0
     file:bool=false
     percent:i32=0
@@ -151,27 +151,44 @@ priv struct Loss {
 priv fn Loss.random(mut l:Loss)->u32 {l.rng.next()}
 
 priv fn Loss.new(o:Options,w:Option<opus.NeuralWeights>)->Option<Loss> needs {std.sys.Fs} fails {std.sys.IoError} {
-    let l=Loss {rng:opus.LossRng.new(),sim:Vec.new<opus.LossGen>(),simulated:o.sim_loss,values:Vec.new<str>(),file:o.lossfile!="",percent:o.config.loss}
+    let l=Loss {rng:opus.LossRng.new(),sim:Vec.new<opus.LossGen>(),simulated:o.sim_loss,values:Vec.new<u8>(),file:o.lossfile!="",percent:o.config.loss}
     if !l.file&&o.sim_loss>=0.0 {
         if w is .Some(v) {
             l.sim.push(opus.LossGen.new(v)?)
         } else {return .None}
     }
     if l.file {
-        let bytes=std.bytes.Bytes.from_vec(std.sys.Fs.read(o.lossfile)?)
-        let text=bytes.to_str() catch {_=>""}
-        l.values=std.text.split_whitespace(text)
+        l.values=std.sys.Fs.read(o.lossfile)?
     }
     .Some(l)
 }
 
-priv fn Loss.next(mut l:Loss)->bool {
-    if l.file {
-        if l.index>=l.values.len() {return false}
-        let v=match number(l.values[l.index]) {.Some(v)=>v,_=>{l.index=l.values.len();return false}}
+@overflow(wrap)
+priv fn Loss.file_next(mut l:Loss)->bool {
+    let len=l.values.len()
+    while l.index<len {
+        let x=l.values[l.index]
+        if x!=32&&(x<9||x>13) {break}
         l.index+=1
-        return v!=0
     }
+    if l.index==len {return false}
+    let neg=l.values[l.index]==45
+    if neg||l.values[l.index]==43 {l.index+=1}
+    let start=l.index
+    let cap=if neg {9223372036854775808u64} else {9223372036854775807u64}
+    let value=0u64
+    while l.index<len {
+        let x=l.values[l.index]
+        if x<48||x>57 {break}
+        let digit=(x-48).to_u64()
+        value=if value>(cap-digit)/10 {cap} else {10*value+digit}
+        l.index+=1
+    }
+    l.index>start&&value.to_u32()!=0
+}
+
+priv fn Loss.next(mut l:Loss)->bool {
+    if l.file {return l.file_next()}
     if !l.sim.is_empty() {return l.sim[0].sample(l.simulated,mut l.rng)}
     l.percent>0&&(l.random()%100).to_i32()<l.percent
 }
@@ -524,7 +541,7 @@ priv fn encode_run(o:Options,input:std.os.Fd,output:std.os.Fd)->u8 needs {std.sy
             } else {frame_size=size}
         }
         if o.random_fec&&loss.random()%30==0 {
-            let discard=loss.random()
+            let _discard=loss.random()
             if !enc.set_inband_fec(if loss.random()%4==0 {1} else {0}) {return 1}
         }
         if modes>0 {
