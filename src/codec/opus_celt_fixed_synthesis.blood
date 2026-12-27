@@ -82,6 +82,17 @@ priv fn celt_fixed_synthesis_channel(mode:CeltModeView,m:CeltFixedMdct,mut k:Cel
     }
     let blocks=1u64<<lm
     let width=n/blocks
+    if downsample>=3&&mode.standard_cache&&mode.short==120 {
+        let bound=n/downsample
+        for b in 0..blocks {
+            let active=if b<bound {(bound-b+blocks-1)/blocks} else {0}
+            for i in 0..active {k.block[i]=freq[b+i*blocks]}
+            for i in active..width {k.block[i]=0}
+            let at=b*width
+            if !celt_fixed_mdct_backward_bounded(m,mut k.mdct,k.block[..width],0,active,mut out[at..at+width+mode.overlap/2]) {return false}
+        }
+        return true
+    }
     for b in 0..blocks {
         for i in 0..width {k.block[i]=freq[b+i*blocks]}
         let at=b*width
