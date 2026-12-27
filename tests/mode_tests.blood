@@ -2760,16 +2760,18 @@ test "custom qext can be toggled on a prepared mode" {
 test "wide pitch correlation matches scalar lags" {
     let t=[0f32;2160]
     let seed=0x6fab2842u32
-    for n in [60u64,120,240,480] {
-        for lags in [31u64,32,63,64,65,97,244,489] {
+    for n in [0u64,1,2,7,8,31,32,60,120,240,480] {
+        for lags in [0u64,1,7,31,32,33,63,64,65,95,96,97,244,489] {
             let c=2*n+lags
             for i in 0..c {
                 seed=celt_rand(seed)
                 t[i]=seed.to_i16().to_f32()/32768.0
             }
-            let used=pitch_coarse_wide(mut t,n,lags,c)
+            for i in c..c+lags {t[i]=-17.0}
+            let used=pitch_coarse_wide(mut t[..c+lags],n,lags,c)
             assert used==(lags&~31u64)
             for i in 0..used {assert t[c+i].to_bits()==plc_dot(t[..n],t[n+i..2*n+i]).to_bits()}
+            for i in used..lags {assert t[c+i]==-17.0}
         }
     }
 }

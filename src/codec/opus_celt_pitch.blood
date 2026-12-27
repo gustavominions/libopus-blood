@@ -301,16 +301,19 @@ priv fn pitch_coarse_wide(mut t:[f32],nx:u64,lags:u64,c:u64)->u64 {
         let s5=std.simd.f32x8.splat(0.0)
         let s6=std.simd.f32x8.splat(0.0)
         let s7=std.simd.f32x8.splat(0.0)
+        let x=t[..nx]
+        let y=t[nx+i..nx+i+nx+63]
         for j in 0..nx {
-            let v=std.simd.f32x8.splat(t[j])
-            s0+=v*std.simd.f32x8.load_slice(t,nx+i+j+0)
-            s1+=v*std.simd.f32x8.load_slice(t,nx+i+j+8)
-            s2+=v*std.simd.f32x8.load_slice(t,nx+i+j+16)
-            s3+=v*std.simd.f32x8.load_slice(t,nx+i+j+24)
-            s4+=v*std.simd.f32x8.load_slice(t,nx+i+j+32)
-            s5+=v*std.simd.f32x8.load_slice(t,nx+i+j+40)
-            s6+=v*std.simd.f32x8.load_slice(t,nx+i+j+48)
-            s7+=v*std.simd.f32x8.load_slice(t,nx+i+j+56)
+            let v=std.simd.f32x8.splat(x[j])
+            let w=y[j..j+64]
+            s0+=v*std.simd.f32x8.load_slice(w,0)
+            s1+=v*std.simd.f32x8.load_slice(w,8)
+            s2+=v*std.simd.f32x8.load_slice(w,16)
+            s3+=v*std.simd.f32x8.load_slice(w,24)
+            s4+=v*std.simd.f32x8.load_slice(w,32)
+            s5+=v*std.simd.f32x8.load_slice(w,40)
+            s6+=v*std.simd.f32x8.load_slice(w,48)
+            s7+=v*std.simd.f32x8.load_slice(w,56)
         }
         std.simd.f32x8.store_slice(s0,mut t,c+i+0)
         std.simd.f32x8.store_slice(s1,mut t,c+i+8)
@@ -327,12 +330,15 @@ priv fn pitch_coarse_wide(mut t:[f32],nx:u64,lags:u64,c:u64)->u64 {
         let s1=std.simd.f32x8.splat(0.0)
         let s2=std.simd.f32x8.splat(0.0)
         let s3=std.simd.f32x8.splat(0.0)
+        let x=t[..nx]
+        let y=t[nx+i..nx+i+nx+31]
         for j in 0..nx {
-            let v=std.simd.f32x8.splat(t[j])
-            s0+=v*std.simd.f32x8.load_slice(t,nx+i+j+0)
-            s1+=v*std.simd.f32x8.load_slice(t,nx+i+j+8)
-            s2+=v*std.simd.f32x8.load_slice(t,nx+i+j+16)
-            s3+=v*std.simd.f32x8.load_slice(t,nx+i+j+24)
+            let v=std.simd.f32x8.splat(x[j])
+            let w=y[j..j+32]
+            s0+=v*std.simd.f32x8.load_slice(w,0)
+            s1+=v*std.simd.f32x8.load_slice(w,8)
+            s2+=v*std.simd.f32x8.load_slice(w,16)
+            s3+=v*std.simd.f32x8.load_slice(w,24)
         }
         std.simd.f32x8.store_slice(s0,mut t,c+i+0)
         std.simd.f32x8.store_slice(s1,mut t,c+i+8)
