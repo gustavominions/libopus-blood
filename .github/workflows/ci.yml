@@ -20,8 +20,18 @@ concurrency:
 
 jobs:
   test:
-    runs-on: ubuntu-24.04
-    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: ubuntu-24.04
+            arch: x86_64
+            sha256: e17a873659d8efbc8b772a50fdfda5d4caa34918f03d69b7bbc519028aceda94
+          - runner: ubuntu-24.04-arm
+            arch: arm64
+            sha256: 668b100fa33ad18a6ecd06977bf758c0c24eccdcdf2ea8f813d37d83c7f483d9
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 30
     steps:
       - name: checkout source archive
         shell: bash
@@ -32,11 +42,14 @@ jobs:
           tar -xzf "$RUNNER_TEMP/source.tar.gz" --strip-components=1 -C "$GITHUB_WORKSPACE"
       - name: install blood
         shell: bash
+        env:
+          ARCH: ${{ matrix.arch }}
+          SHA256: ${{ matrix.sha256 }}
         run: |
           sudo apt-get update -qq
           sudo apt-get install -y clang-19 lld-19 libclang-rt-19-dev
-          curl -fLsS https://github.com/anomalyco/blood/releases/download/v0.0.24/blood-0.0.24-linux-x86_64.tar.gz -o "$RUNNER_TEMP/blood.tar.gz"
-          echo "e17a873659d8efbc8b772a50fdfda5d4caa34918f03d69b7bbc519028aceda94  $RUNNER_TEMP/blood.tar.gz" | sha256sum -c
+          curl -fLsS https://github.com/anomalyco/blood/releases/download/v0.0.24/blood-0.0.24-linux-$ARCH.tar.gz -o "$RUNNER_TEMP/blood.tar.gz"
+          echo "$SHA256  $RUNNER_TEMP/blood.tar.gz" | sha256sum -c
           mkdir -p "$RUNNER_TEMP/blood"
           tar -xzf "$RUNNER_TEMP/blood.tar.gz" -C "$RUNNER_TEMP/blood"
           printf '%s\n' "$RUNNER_TEMP/blood" /usr/lib/llvm-19/bin >> "$GITHUB_PATH"
@@ -45,13 +58,13 @@ jobs:
       - name: wasm parity
         run: sh tests/oracle/wasm_codec.sh
       - name: native reference
-        if: ${{ github.event_name == 'workflow_dispatch' && inputs.native_oracle }}
+        if: ${{ matrix.arch == 'x86_64' && github.event_name == 'workflow_dispatch' && inputs.native_oracle }}
         shell: bash
         run: |
           git init -q "$RUNNER_TEMP/opus"
           git -C "$RUNNER_TEMP/opus" fetch --depth=1 https://github.com/xiph/opus.git 02ba31e11009478dfde4a0604f2e56a8cefd7548
           git -C "$RUNNER_TEMP/opus" checkout --detach FETCH_HEAD
-          for test in packet_header decoder_random fixed_encoder opus_demo qext_mutation multi_mutation silk_resample96 fixed_silk_nsq fixed_silk_lpc encoder_control_random; do
+          for test in packet_header decoder_random fixed_encoder opus_demo qext_mutation multi_mutation silk_resample96 fixed_silk_nsq fixed_silk_lpc encoder_control_random vector_smoke; do
             JOBS=4 BLOOD_THREADS=4 sh "tests/oracle/$test.sh" "$RUNNER_TEMP/opus"
           done
           JOBS=4 BLOOD_THREADS=4 RATE96=1 FIXED=1 RES24=1 sh tests/oracle/encoder_control_random.sh "$RUNNER_TEMP/opus"
@@ -59,3 +72,46 @@ jobs:
           JOBS=4 BLOOD_THREADS=4 QEXT=1 FIXED=1 sh tests/oracle/encoder_control_random.sh "$RUNNER_TEMP/opus"
           JOBS=4 BLOOD_THREADS=4 QEXT=1 FIXED=1 RES24=1 sh tests/oracle/encoder_control_random.sh "$RUNNER_TEMP/opus"
           JOBS=4 BLOOD_THREADS=4 QEXT=1 sh tests/oracle/surround_encode_parity.sh "$RUNNER_TEMP/opus"
+
+
+  windows:
+    runs-on: windows-2025
+    timeout-minutes: 30
+    steps:
+      - name: checkout source archive
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $archive = Join-Path $env:RUNNER_TEMP source.tar.gz
+          curl.exe -fLsS --retry 3 -H "Authorization: Bearer $env:GH_TOKEN" -H "Accept: application/vnd.github+json" "$env:GITHUB_API_URL/repos/$env:GITHUB_REPOSITORY/tarball/$env:GITHUB_SHA" -o $archive
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          tar.exe -xzf $archive --strip-components=1 -C $env:GITHUB_WORKSPACE
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: install blood
+        shell: pwsh
+        run: |
+          $archive = Join-Path $env:RUNNER_TEMP blood.zip
+          $root = Join-Path $env:RUNNER_TEMP blood
+          curl.exe -fLsS --retry 3 https://github.com/anomalyco/blood/releases/download/v0.0.24/blood-0.0.24-windows-x86_64.zip -o $archive
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          if ((Get-FileHash $archive -Algorithm SHA256).Hash -ne "4ccd1918b849cb54553112a2b00e8241a4e9b2b5f195dd6adef20937a86e1ab2") { throw "blood checksum mismatch" }
+          Expand-Archive -Path $archive -DestinationPath $root
+          Join-Path $root bin | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+          "C:\Program Files\LLVM\bin" | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+      - name: release tests
+        shell: pwsh
+        run: |
+          $vswhere = Join-Path ${env:ProgramFiles(x86)} "Microsoft Visual Studio\Installer\vswhere.exe"
+          $vs = & $vswhere -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
+          if (-not $vs) { throw "msvc build tools not found" }
+          $devcmd = Join-Path $vs "Common7\Tools\VsDevCmd.bat"
+          $envlines = cmd.exe /d /s /c "`"`"$devcmd`" -arch=x64 -host_arch=x64 >nul && set`""
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          foreach ($line in $envlines) {
+            if ($line -match '^([^=]+)=(.*)$') {
+              [Environment]::SetEnvironmentVariable($Matches[1], $Matches[2], "Process")
+            }
+          }
+          blood --version
+          blood test --release
