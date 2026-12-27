@@ -11,8 +11,47 @@ static uint64_t digest(const int32_t *x,int n)
     return h;
 }
 
+static int downsample(void)
+{
+    int n,ch,factor,trial,count;
+    uint64_t expected;
+    if(scanf("%d",&count)!=1||count!=512)return 1;
+    for(int k=0;k<count;k++) {
+        if(scanf("%d %d %d %d %" SCNu64,&n,&ch,&factor,&trial,&expected)!=5)return 1;
+        int32_t samples[2][8192];
+        int32_t *x[2]={samples[0],samples[1]};
+        int16_t y[2048];
+        uint32_t seed=0x418bd721;
+        for(int c=0;c<ch;c++)for(int i=0;i<n*factor;i++) {
+            seed=1664525u*seed+1013904223u;
+            int32_t v=(int32_t)(seed>>16)-32768;
+            switch(trial) {
+                case 0:v=0;break;
+                case 1:v>>=9;break;
+                case 2:v>>=3;break;
+                case 3:v*=256;break;
+                case 4:v*=16384;break;
+                case 5:v=(i&1)?-1073741824:1073741824;break;
+                case 6:v=1073741824;break;
+                default:v=i%29==0?1073741824:0;break;
+            }
+            samples[c][i]=v;
+        }
+        pitch_downsample(x,y,n,ch,factor,0);
+        uint64_t h=UINT64_C(14695981039346656037);
+        for(int i=0;i<n;i++)h=(h^(uint16_t)y[i])*UINT64_C(1099511628211);
+        if(h!=expected) {
+            fprintf(stderr,"pitch downsample %d %d %d %d: %" PRIu64 "/%" PRIu64 "\n",n,ch,factor,trial,h,expected);
+            return 1;
+        }
+    }
+    printf("%d fixed pitch downsample cases match native exactly\n",count);
+    return 0;
+}
+
 int main(void)
 {
+    if(downsample())return 5;
     int rate,frame,lm,ch,trial,enabled,bytes,tapset,freq,strength,estimate,period,gain,code,count=0,active=0,err;
     uint64_t h,past_h,spec;
     CELTMode *m=NULL;

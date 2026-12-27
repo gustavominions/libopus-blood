@@ -7,21 +7,57 @@ priv fn celt_fixed_autocorr(x:[i16],window:[i16],mut ac:[i32]) -> i32 {
     let n=x.len()
     let lag=ac.len()-1
     let xx=[0i16;2048]
-    for i in 0..n { xx[i]=x[i] }
-    for i in 0..window.len() {
-        xx[i]=celt_fix_q15(x[i].to_i32(),window[i].to_i32()).to_i16()
-        xx[n-i-1]=celt_fix_q15(x[n-i-1].to_i32(),window[i].to_i32()).to_i16()
+    if !window.is_empty() {
+        for i in 0..n {xx[i]=x[i]}
+        for i in 0..window.len() {
+            xx[i]=celt_fix_q15(x[i].to_i32(),window[i].to_i32()).to_i16()
+            xx[n-i-1]=celt_fix_q15(x[n-i-1].to_i32(),window[i].to_i32()).to_i16()
+        }
     }
     let sh=celt_fix_logi((n+(n>>4)).to_i32())
     let ac0=1+(n.to_i32()<<7)
-    for i in 0..n { ac0+=(xx[i].to_i32()*xx[i].to_i32())>>sh }
+    let data=if window.is_empty() {x} else {xx[..n]}
+    for i in 0..n {ac0+=(data[i].to_i32()*data[i].to_i32())>>sh}
     ac0+=ac0>>7
     let shift=fix_max(0,(celt_fix_logi(ac0)-29+sh)/2)
-    if shift>0 { for i in 0..n { xx[i]=celt_fix_pshr(xx[i].to_i32(),shift).to_i16() } }
-    for k in 0..lag+1 {
-        let d:i32=0
-        for i in k..n { d+=xx[i].to_i32()*xx[i-k].to_i32() }
-        ac[k]=d
+    if shift>0 {
+        if window.is_empty() {for i in 0..n {xx[i]=celt_fix_pshr(x[i].to_i32(),shift).to_i16()}}
+        else {for i in 0..n {xx[i]=celt_fix_pshr(xx[i].to_i32(),shift).to_i16()}}
+    }
+    let data=if shift==0&&window.is_empty() {x} else {xx[..n]}
+    if lag==4&&n>=20 {
+        let s0=std.simd.i32x8.splat(0)
+        let s1=std.simd.i32x8.splat(0)
+        let s2=std.simd.i32x8.splat(0)
+        let s3=std.simd.i32x8.splat(0)
+        let s4=std.simd.i32x8.splat(0)
+        let j=4u64
+        while j+16<=n {
+            let v=std.simd.i16x16.load_slice(data,j)
+            s0+=std.simd.i16x16.madd(v,v)
+            s1+=std.simd.i16x16.madd(v,std.simd.i16x16.load_slice(data,j-1))
+            s2+=std.simd.i16x16.madd(v,std.simd.i16x16.load_slice(data,j-2))
+            s3+=std.simd.i16x16.madd(v,std.simd.i16x16.load_slice(data,j-3))
+            s4+=std.simd.i16x16.madd(v,std.simd.i16x16.load_slice(data,j-4))
+            j+=16
+        }
+        ac[0]=std.simd.i32x8.reduce_add(s0)
+        ac[1]=std.simd.i32x8.reduce_add(s1)
+        ac[2]=std.simd.i32x8.reduce_add(s2)
+        ac[3]=std.simd.i32x8.reduce_add(s3)
+        ac[4]=std.simd.i32x8.reduce_add(s4)
+        for k in 0..5u64 {
+            let sum=ac[k]
+            for i in k..4 {sum+=data[i].to_i32()*data[i-k].to_i32()}
+            for i in j..n {sum+=data[i].to_i32()*data[i-k].to_i32()}
+            ac[k]=sum
+        }
+    } else {
+        for k in 0..lag+1 {
+            let sum=0i32
+            for i in k..n {sum+=data[i].to_i32()*data[i-k].to_i32()}
+            ac[k]=sum
+        }
     }
     shift*=2
     if shift==0 { ac[0]+=1 }
@@ -122,15 +158,19 @@ priv fn celt_fixed_pitch_downsample_mode(left:[i32],right:[i32],mut lp:[i16],fac
     let peak=celt_fixed_pitch_peak(left[..factor*n])
     if right.len()!=0 {peak=fix_max(peak,celt_fixed_pitch_peak(right[..factor*n]))}
     let sh=fix_max(0,celt_fix_logi(peak)-10)+if right.len()!=0 {1} else {0}
-    for i in 0..n {
-        let k=factor*i
-        let v=(left[k]>>(sh+1))+(left[k+offset]>>(sh+2))
-        if i!=0 { v+=left[k-offset]>>(sh+2) }
-        if right.len()!=0 {
-            v+=(right[k]>>(sh+1))+(right[k+offset]>>(sh+2))
-            if i!=0 { v+=right[k-offset]>>(sh+2) }
+    if n>0 {
+        lp[0]=((left[0]>>(sh+1))+(left[offset]>>(sh+2))).to_i16()
+        for i in 1..n {
+            let k=factor*i
+            lp[i]=((left[k]>>(sh+1))+(left[k-offset]>>(sh+2))+(left[k+offset]>>(sh+2))).to_i16()
         }
-        lp[i]=v.to_i16()
+        if right.len()!=0 {
+            lp[0]=(lp[0].to_i32()+(right[0]>>(sh+1))+(right[offset]>>(sh+2))).to_i16()
+            for i in 1..n {
+                let k=factor*i
+                lp[i]=(lp[i].to_i32()+(right[k]>>(sh+1))+(right[k-offset]>>(sh+2))+(right[k+offset]>>(sh+2))).to_i16()
+            }
+        }
     }
     let ac=[0i32;5]
     let _=celt_fixed_autocorr(lp,[],mut ac)
@@ -148,43 +188,17 @@ priv fn celt_fixed_pitch_downsample_mode(left:[i32],right:[i32],mut lp:[i16],fac
     let c2=num[2].to_i16().to_i32()
     let c3=num[3].to_i16().to_i32()
     let c4=num[4].to_i16().to_i32()
-    let m0:i32=0
-    let m1:i32=0
-    let m2:i32=0
-    let m3:i32=0
-    let m4:i32=0
-    let i=0u64
-    let ca=std.simd.i32x4.splat(c0)
-    let cb=std.simd.i32x4.splat(c1)
-    let cc=std.simd.i32x4.splat(c2)
-    let cd=std.simd.i32x4.splat(c3)
-    let ce=std.simd.i32x4.splat(c4)
-    let shift=std.simd.i32x4.splat(12)
-    let rounding=std.simd.i32x4.splat(2048)
-    while i+4<=n {
-        let x0=lp[i].to_i32()
-        let x1=lp[i+1].to_i32()
-        let x2=lp[i+2].to_i32()
-        let x3=lp[i+3].to_i32()
-        let x=std.simd.i32x4.from_array([x0,x1,x2,x3])
-        let a=std.simd.i32x4.from_array([m0,x0,x1,x2])
-        let b=std.simd.i32x4.from_array([m1,m0,x0,x1])
-        let c=std.simd.i32x4.from_array([m2,m1,m0,x0])
-        let d=std.simd.i32x4.from_array([m3,m2,m1,m0])
-        let e=std.simd.i32x4.from_array([m4,m3,m2,m1])
-        let q=std.simd.i32x4.to_array(((x<<shift)+ca*a+cb*b+cc*c+cd*d+ce*e+rounding)>>shift)
-        for j in 0..4u64 {lp[i+j]=q[j].to_i16()}
-        m4=m0;m3=x0;m2=x1;m1=x2;m0=x3
-        i+=4
+    let i=n
+    while i>=6 {
+        i-=1
+        let v=(lp[i].to_i32()<<12)+c0*lp[i-1].to_i32()+c1*lp[i-2].to_i32()+c2*lp[i-3].to_i32()+c3*lp[i-4].to_i32()+c4*lp[i-5].to_i32()
+        lp[i]=celt_fix_pshr(v,12).to_i16()
     }
-    for i in i..n {
-        let x=lp[i].to_i32()
-        let v=(x<<12)+c0*m0+c1*m1+c2*m2+c3*m3+c4*m4
-        m4=m3
-        m3=m2
-        m2=m1
-        m1=m0
-        m0=x
+    let coef=[c0,c1,c2,c3,c4]
+    while i>0 {
+        i-=1
+        let v=lp[i].to_i32()<<12
+        for j in 0..i {v+=coef[j]*lp[i-j-1].to_i32()}
         lp[i]=celt_fix_pshr(v,12).to_i16()
     }
 }

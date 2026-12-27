@@ -8,7 +8,40 @@ priv fn fixed_prefilter_digest(x:[i32]) -> u64 {
 }
 
 @overflow(wrap)
+priv fn fixed_pitch_downsample_cases() needs {std.sys.Stdio} fails {std.sys.IoError} {
+    std.sys.Stdio.write_out(std.bytes.of_str("512\n"))?
+    for n in [5u64,6,12,19,20,21,31,32,33,60,120,572,1144,1504,1983,1984] {
+        for ch in [1u64,2] {
+            for factor in [2u64,4] {
+                for trial in 0..8u64 {
+                    let x=[[0i32;8192];2]
+                    let y=[0i16;2048]
+                    let seed=0x418bd721u32
+                    for c in 0..ch {
+                        for i in 0..n*factor {
+                            seed=celt_rand(seed)
+                            let v=(seed>>16).to_i32()-32768
+                            x[c][i]=match trial {
+                                0=>0,1=>v>>9,2=>v>>3,3=>v*256,4=>v*16384,
+                                5=>if i&1!=0 {-1073741824} else {1073741824},
+                                6=>1073741824,
+                                _=>if i%29==0 {1073741824} else {0},
+                            }
+                        }
+                    }
+                    celt_fixed_pitch_downsample_mode(x[0][..n*factor],if ch==2 {x[1][..n*factor]} else {x[1][..0]},mut y[..n],factor)
+                    let h=14695981039346656037u64
+                    for v in y[..n] {h=(h^v.to_u16().to_u64())*1099511628211}
+                    std.sys.Stdio.write_out(std.bytes.of_str("$n $ch $factor $trial $h\n"))?
+                }
+            }
+        }
+    }
+}
+
+@overflow(wrap)
 pub fn main() -> u8 needs {std.sys.Stdio} fails {std.sys.IoError} {
+    fixed_pitch_downsample_cases()?
     for rate in [8000u64,16000,22050,32000,44100,48000,64000,96000] {
         for frame in [60u64,80,120,240,480,960,1024] {
             if celt_mode_new(rate,frame) is .Some(mode) {
