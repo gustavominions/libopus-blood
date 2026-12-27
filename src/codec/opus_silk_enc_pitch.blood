@@ -77,6 +77,40 @@ priv fn senc_contour(short: bool, s: u64, j: u64) -> i32 {
     (if short { SILK_CB_LAGS_STAGE3_10_MS[s * 12 + j] } else { SILK_CB_LAGS_STAGE3[s * 34 + j] }).to_i32()
 }
 
+@overflow(wrap)
+priv fn senc_pitch_corr4(t:[f32],y:[f32],at:u64,mut cross:[f64;4],mut energy:[f64;4]) {
+    let c=std.simd.f64x4.splat(0.0);let e=c
+    for k in 0..t.len()/4 {
+        let i=k*4
+        let a=flp_widen4(y,at+i);let b=flp_widen4(y,at+i+1)
+        let d=flp_widen4(y,at+i+2);let f=flp_widen4(y,at+i+3)
+        c+=a*std.simd.f64x4.splat(t[i].to_f64())+b*std.simd.f64x4.splat(t[i+1].to_f64())+d*std.simd.f64x4.splat(t[i+2].to_f64())+f*std.simd.f64x4.splat(t[i+3].to_f64())
+        e+=a*a+b*b+d*d+f*f
+    }
+    cross=std.simd.f64x4.to_array(c);energy=std.simd.f64x4.to_array(e)
+}
+
+@overflow(wrap)
+priv fn senc_pitch_energy(y:[f32],at:u64,len:u64,mut out:[f64]) {
+    let k=0u64
+    while k+4<=out.len() {
+        let e=std.simd.f64x4.splat(0.0)
+        for j in 0..len/4 {
+            let i=at+k+4*j
+            let a=flp_widen4(y,i);let b=flp_widen4(y,i+1)
+            let c=flp_widen4(y,i+2);let d=flp_widen4(y,i+3)
+            e+=a*a+b*b+c*c+d*d
+        }
+        std.simd.f64x4.store_slice(e,mut out,k)
+        k+=4
+    }
+    while k<out.len() {
+        let p=y[at+k..at+k+len]
+        out[k]=flp_dot(p,p)
+        k+=1
+    }
+}
+
 /// `frame` is 20 ms of history and the frame itself, whitened. `prev` is the last lag or 0.
 @overflow(wrap)
 priv fn senc_pitch_search(
@@ -107,13 +141,15 @@ priv fn senc_pitch_search(
         let at = 80 + h * 40
         let t = k.f4[at..at + 40]
         let norm = flp_dot(t,t) + flp_dot(k.f4[at-8..at+32],k.f4[at-8..at+32]) + 160000.0
+        let cross=[0.0f32;65]
+        plc_xcorr(t,k.f4[at-72..at+32],mut cross)
         for d in 8..73u64 {
             if d > 8 {
                 let a = k.f4[at - d].to_f64()
                 let b = k.f4[at - d + 40].to_f64()
                 norm += a * a - b * b
             }
-            c[d - 8] = c[d - 8] + (2.0 * plc_dot(t, k.f4[at - d..at - d + 40]).to_f64() / norm).to_f32()
+            c[d - 8] = c[d - 8] + (2.0 * cross[72-d].to_f64() / norm).to_f32()
         }
     }
     for d in 8..73u64 { c[d - 8] = c[d - 8] - c[d - 8] * d.to_f32() / 4096.0 }
@@ -166,12 +202,24 @@ priv fn senc_pitch_search(
         let at = 160 + s * 40
         let t = k.f8[at..at + 40]
         let own = flp_dot(t,t) + 1.0
-        for x in 16..max8 + 4 {
-            if seed[x] <= 0 { continue }
-            let d = x - 2
-            let p = k.f8[at - d..at - d + 40]
-            let cross = flp_dot(p,t)
-            if cross > 0.0 { k.corr[s * 149 + d] = (2.0 * cross / (flp_dot(p,p) + own)).to_f32() }
+        let x=16u64
+        while x<max8+4 {
+            if seed[x]<=0 {x+=1;continue}
+            if x+3<max8+4&&seed[x+1]>0&&seed[x+2]>0&&seed[x+3]>0 {
+                let cross=[0.0f64;4];let energy=[0.0f64;4]
+                senc_pitch_corr4(t,k.f8,at-x-1,mut cross,mut energy)
+                for j in 0..4u64 {
+                    let q=3-j
+                    if cross[q]>0.0 {k.corr[s*149+x-2+j]=(2.0*cross[q]/(energy[q]+own)).to_f32()}
+                }
+                x+=4
+            } else {
+                let d=x-2
+                let p=k.f8[at-d..at-d+40]
+                let cross=flp_dot(p,t)
+                if cross>0.0 {k.corr[s*149+d]=(2.0*cross/(flp_dot(p,p)+own)).to_f32()}
+                x+=1
+            }
         }
     }
     let prev8 = match fs { 12 => (prev << 1) / 3, 16 => prev >> 1, _ => prev }
@@ -236,11 +284,15 @@ priv fn senc_pitch_search(
         let at = base + s * len
         let t = frame[at..at + len]
         let (a, b) = senc_lag_range(complexity, short, s)
+        let n=(b-a+1).to_u64()
+        let start=at-(from+b).to_u64()
+        let corr=[0.0f32;22];let energies=[0.0f64;22]
+        plc_xcorr(t,frame[start..start+len+n-1],mut corr[..n])
+        senc_pitch_energy(frame,start,len,mut energies[..n])
         for j in a..b + 1 {
-            let p = at - (from + j).to_u64()
             let slot = s * 22 + (j - a).to_u64()
-            cross[slot] = plc_dot(t, frame[p..p + len])
-            energy[slot] = (flp_dot(frame[p..p+len],frame[p..p+len])+0.001).to_f32()
+            cross[slot]=corr[(b-j).to_u64()]
+            energy[slot]=(energies[(b-j).to_u64()]+0.001).to_f32()
         }
     }
     let count: u64 = if short { 12 } else { SILK_NB_CBK_SEARCHS_STAGE3[complexity].to_u64() }

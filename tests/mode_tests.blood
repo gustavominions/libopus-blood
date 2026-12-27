@@ -3983,8 +3983,10 @@ test "silk float autocorrelation vector lag groups preserve summation order" {
             seed=celt_rand(seed)
             x[i]=seed.to_i32().to_f32()*if i%2==0 {0.001} else {1.0/65536.0}
         }
+        let wide=[0.0f64;384]
+        for i in 0..n {wide[i]=x[i].to_f64()}
         for lag in 0..std.num.min(n-3,22) {
-            let v=flp_autocorr4(x[..n],lag)
+            let v=flp_autocorr4(wide[..n],lag)
             for j in 0..4u64 {let k=lag+j;assert v[j].to_bits()==flp_dot(x[..n-k],x[k..n]).to_bits()}
         }
     }}
@@ -4709,5 +4711,64 @@ test "silk nlsf traceback preserves trellis ties" {
         let cb=nlsf_trellis_ref(mut b,x,weights,ec,pred,mu,order)
         assert ca==cb
         for i in 0..order+1 {assert a[i]==b[i]}
+    }}
+}
+
+@overflow(wrap)
+priv fn flp_sine_window_ref(mut out: [f32], x: [f32], falling: bool) {
+    let n = out.len()
+    let freq: f32 = 3.1415927 / (n + 1).to_f32()
+    let c = 2.0 - freq * freq
+    let s0: f32 = if falling { 1.0 } else { 0.0 }
+    let s1 = if falling { 0.5 * c } else { freq }
+    let k: u64 = 0
+    while k < n {
+        out[k] = x[k] * 0.5 * (s0 + s1)
+        out[k + 1] = x[k + 1] * s1
+        s0 = c * s1 - s0
+        out[k + 2] = x[k + 2] * 0.5 * (s1 + s0)
+        out[k + 3] = x[k + 3] * s0
+        s1 = c * s0 - s1
+        k += 4
+    }
+}
+
+
+test "silk float sine windows preserve recurrence precision" {
+    let x=[0.0f32;120];let a=[0.0f32;120];let b=[0.0f32;120];let seed=0xae63074du32
+    for q in 4..31u64 {for t in 0..64u64 {
+        let n=q*4
+        for i in 0..n {
+            seed=celt_rand(seed)
+            x[i]=if t%4==0 {(seed&0x7fffff).to_f32()*1.40129846e-45} else {seed.to_i32().to_f32()/65536.0}
+        }
+        for fall in [false,true] {
+            flp_sine_window(mut a[..n],x[..n],fall)
+            flp_sine_window_ref(mut b[..n],x[..n],fall)
+            for i in 0..n {assert a[i].to_bits()==b[i].to_bits()}
+        }
+    }}
+}
+
+test "silk float pitch correlation batches preserve accumulation order" {
+    let seed=0x5b65ec32u32
+    let x=[0.0f32;80];let y=[0.0f32;104]
+    for n in [40u64,60,80] {for t in 0..256u64 {
+        for i in 0..n {seed=celt_rand(seed);x[i]=seed.to_i32().to_f32()/65536.0}
+        for i in 0..n+24 {seed=celt_rand(seed);y[i]=seed.to_i32().to_f32()/65536.0}
+        let c=[0.0f64;4];let e=[0.0f64;4]
+        senc_pitch_corr4(x[..n],y,t%19,mut c,mut e)
+        let en=[0.0f64;5]
+        senc_pitch_energy(y,t%19,n,mut en)
+        for j in 0..5u64 {
+            let p=y[t%19+j..t%19+j+n]
+            assert en[j].to_bits()==flp_dot(p,p).to_bits()
+        }
+        for j in 0..4u64 {
+            let at=t%19+j
+            let p=y[at..at+n]
+            assert c[j].to_bits()==flp_dot(p,x[..n]).to_bits()
+            assert e[j].to_bits()==flp_dot(p,p).to_bits()
+        }
     }}
 }
