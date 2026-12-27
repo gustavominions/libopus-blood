@@ -4258,3 +4258,53 @@ test "neural quantization preserves scalar half rounding" {
         for j in 0..8u64 {assert y[j]==(0.5f64+x[j].to_f64()).floor().to_i32()}
     }
 }
+
+test "deferred zero gain pitch preserves subsequent prefilter decisions" {
+    let a=[0f32;4320]
+    let b=[0f32;4320]
+    let pre1=[0f32;7936]
+    let pre2=[0f32;7936]
+    let t=[0f32;4096]
+    let t1=[0f32;4096]
+    let win=[0f32;240]
+    let seed=0x3ad17729u32
+    for i in 0..win.len() {win[i]=i.to_f32()/240.0}
+    for scale in [1u64,2] {
+        let h=ENC_PAST*scale
+        let overlap=120*scale
+        for ch in [1u64,2] {
+            let p=celt_encoder_new_scaled(ch,scale)
+            let q=celt_encoder_new_scaled(ch,scale)
+            for frame in 0..32u64 {
+                let n=[120u64,240,480,960][frame%4]*scale
+                let stride=n+overlap
+                let loss=[20i32,20,20,0,20,0,10,20][frame%8]
+                let on=frame%11!=8
+                let strength=if frame%9==5 {1.0} else {0.0}
+                let tone=CeltTone {frequency:0.0617,strength}
+                let estimate=if frame%5==4 {0.99} else {0.0}
+                p.loss=loss;q.loss=loss
+                p.complexity=if frame%13==9 {4} else {9}
+                q.complexity=p.complexity
+                for i in 0..stride*ch {
+                    seed=celt_rand(seed)
+                    a[i]=if frame%3==0 {(i%97).to_f32()-48.0} else {seed.to_i16().to_f32()/256.0}
+                    b[i]=a[i]
+                }
+                let old=p.s.comb
+                let (c1,k1)=enc_prefilter_mode(mut p,mut a,mut pre1,mut t,mut t1,n,stride,overlap,win[..overlap],on,100,tone,estimate,scale)
+                let (prior,c2,k2)=enc_prefilter_lazy(mut q,mut b,mut pre2,mut t,mut t1,n,stride,overlap,win[..overlap],on,100,tone,estimate,scale)
+                assert k1==k2&&c1.gain.to_bits()==c2.gain.to_bits()&&c1.tapset==c2.tapset
+                if c1.gain>0.4||old.gain>0.4 {assert prior.period==old.period}
+                p.s.comb=c1
+                q.s.comb=c2
+                let resolved=q.clone()
+                enc_pitch_resolve(mut resolved,mut pre2,mut t,mut t1)
+                assert resolved.s.comb.period==p.s.comb.period
+                for i in 0..stride*ch {assert a[i].to_bits()==b[i].to_bits()}
+                for i in 0..overlap*ch {assert p.s.overlap[i].to_bits()==q.s.overlap[i].to_bits()}
+                for i in 0..ch*h {assert p.past[i].to_bits()==q.past[i].to_bits()}
+            }
+        }
+    }
+}

@@ -145,6 +145,11 @@ priv fn enc_snapshot(mut dst:OpusEncoder,src:OpusEncoder) {
     if enc_delay_needed(src) {let n=src.rate/100*src.channels;opus_copy(mut dst.delay[..n],src.delay[..n])}
     if dst.celt.past.len()!=src.celt.past.len() {dst.celt.past=src.celt.past.clone()}
     else {for i in 0..src.celt.past.len() {dst.celt.past[i]=src.celt.past[i]}}
+    if src.celt.s.pending_n!=0 {
+        let n=src.celt.chans*src.celt.s.pending_n
+        if dst.celt.pending_input.len()<n {dst.celt.pending_input=Vec.filled(n,0.0f32)}
+        opus_copy(mut dst.celt.pending_input[..n],src.celt.pending_input[..n])
+    }
     if src.analysis.is_empty() {dst.analysis.clear()}
     else if dst.analysis.is_empty() {
         if dst.analysis.cap()==0 {dst.analysis=Vec.with_capacity<InfoState>(1)}
@@ -176,6 +181,8 @@ priv fn enc_commit(mut dst:OpusEncoder,mut tx:OpusEncoder) {
     if enc_delay_needed(tx) {let n=tx.rate/100*tx.channels;opus_copy(mut dst.delay[..n],tx.delay[..n])}
     let celt_past=std.mem.take(mut tx.celt.past)
     tx.celt.past=std.mem.replace(mut dst.celt.past,move celt_past)
+    let pending=std.mem.take(mut tx.celt.pending_input)
+    tx.celt.pending_input=std.mem.replace(mut dst.celt.pending_input,move pending)
     let silk=std.mem.take(mut tx.silk)
     tx.silk=std.mem.replace(mut dst.silk,move silk)
     let analysis=std.mem.take(mut tx.analysis)
