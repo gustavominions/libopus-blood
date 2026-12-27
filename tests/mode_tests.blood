@@ -5578,3 +5578,35 @@ test "fixed pcm24 bulk output preserves scalar conversion" {
         }
     }
 }
+
+test "fixed bounded mdct preserves zero spectrum tails" {
+    let mode=match celt_mode_new(48000,960) {.Some(v)=>v,_=>{assert false;return}}
+    let seed=0x43e24fa1u32
+    let x=[0i32;960]
+    let a=[0i32;1021]
+    let b=[0i32;1021]
+    let k=CeltFixedMdctScratch {}
+    let l=CeltFixedMdctScratch {}
+    for qext in [false,true] {
+        let m=match celt_fixed_mdct_new_mode(celt_mode_view(mode,CELT_STATIC_MODE_TABLES),qext) {.Some(v)=>v,_=>{assert false;return}}
+        for lm in 0..4u64 {
+            let n=120<<lm
+            for bound in [0u64,1,2,3,n/6,n/4,n/3,n/2-1,n/2,n] {
+                for trial in 0..4u64 {
+                    for i in 0..n {
+                        seed=celt_rand(seed)
+                        x[i]=if i>=bound {0} else if trial==0 {seed.to_i32()>>14} else if trial==1 {seed.to_i32()>>4} else if trial==2 {if i%2==0 {536870911} else {-536870911}} else {seed.to_i32()>>1}
+                    }
+                    for i in 0..n+61 {
+                        seed=celt_rand(seed)
+                        a[i]=seed.to_i32()>>4
+                        b[i]=a[i]
+                    }
+                    assert celt_fixed_mdct_backward(m,mut k,x[..n],lm,mut a[..n+60])
+                    assert celt_fixed_mdct_backward_bounded(m,mut l,x[..n],lm,bound,mut b[..n+60])
+                    for i in 0..n+61 {assert a[i]==b[i]}
+                }
+            }
+        }
+    }
+}

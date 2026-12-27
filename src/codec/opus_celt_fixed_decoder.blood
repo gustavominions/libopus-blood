@@ -470,7 +470,7 @@ priv fn celt_fixed_decoder_synthesis_ext(mut s:CeltFixedDecoder,mode:CeltModeVie
         celt_fixed_synthesis_prepare(mode,m,mut k.synthesis,k.w,s.energy,start,last,chans,s.chans,lm,s.downsample,silence,s.qext_energy,high_end)
         for c in 0..s.chans {
             let off=c*size+at
-            if !celt_fixed_synthesis_channel(mode,m,mut k.synthesis,c,chans,transient,lm,mut s.mem[off..off+n+tail]) {return false}
+            if !celt_fixed_synthesis_channel(mode,m,mut k.synthesis,c,chans,transient,lm,s.downsample,mut s.mem[off..off+n+tail]) {return false}
         }
         for c in 0..s.chans {
             let off=c*size+at

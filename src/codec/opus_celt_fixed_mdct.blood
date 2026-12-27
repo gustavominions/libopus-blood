@@ -387,12 +387,18 @@ priv fn celt_fixed_headroom_stats(x:[i32],vector:bool)->(i32,i32) {
 }
 
 @overflow(wrap)
-priv fn celt_fixed_mdct_backward(m: CeltFixedMdct,mut k: CeltFixedMdctScratch,x: [i32],lm: u64,mut out: [i32]) -> bool {
+priv fn celt_fixed_mdct_backward(m:CeltFixedMdct,mut k:CeltFixedMdctScratch,x:[i32],lm:u64,mut out:[i32])->bool {
+    if lm>m.max_lm {return false}
+    celt_fixed_mdct_backward_bounded(m,mut k,x,lm,m.short<<lm,mut out)
+}
+
+@overflow(wrap)
+priv fn celt_fixed_mdct_backward_bounded(m: CeltFixedMdct,mut k: CeltFixedMdctScratch,x: [i32],lm: u64,bound:u64,mut out: [i32]) -> bool {
     if lm>m.max_lm { return false }
     let n=m.short<<lm
     let half=n/2
     let ov=m.overlap
-    if x.len()<n || out.len()<n+ov/2 { return false }
+    if bound>n || x.len()<n || out.len()<n+ov/2 { return false }
     let f=celt_fixed_mdct_plan(m,lm,CELT_FIXED_STANDARD_PLANS)
     let window=if m.standard&&!m.qext {CELT_FIX_WINDOW120[..]} else {m.window[..]}
     let qwindow=if m.standard&&m.qext {if m.short==120 {QEXT_WINDOW120[..]} else {QEXT_WINDOW240[..]}} else {m.qwindow[..]}
@@ -404,20 +410,38 @@ priv fn celt_fixed_mdct_backward(m: CeltFixedMdct,mut k: CeltFixedMdctScratch,x:
         if wide&&lm==m.max_lm {QEXT_MDCT1920_FIRST[..]} else {QEXT_MDCT960[..]}
     } else {m.qtrig[..]}
     if wide&&lm!=m.max_lm {t-=1920}
-    let (peak,sum)=celt_fixed_headroom_stats(x[..n],n>=64)
+    let (peak,partial)=celt_fixed_headroom_stats(x[..bound],bound>=64)
+    let sum=partial+(n-bound).to_i32()
     let pre=fix_max(0,29-celt_fix_logi(1+peak))
     let post=fix_min(pre,fix_max(0,19-celt_fix_logi(sum.abs())))
     let i=0u64
-    if !m.qext {while i+4<=half {mdct_backward_pre4(trig,mut k,x,reverse,t,n,i,pre);i+=4}}
-    else if wide {while i+8<=half {mdct_backward_qpre8(qtrig,mut k,x,reverse,t,n,i,pre);i+=8}}
-    for i in i..half {
-        let a=celt_mdct_trig(m.qext,qtrig,trig,t+2*i)
-        let b=celt_mdct_trig(m.qext,qtrig,trig,t+2*i+1)
-        let x1=x[2*i]<<pre
-        let x2=x[n-1-2*i]<<pre
-        let yr=celt_ff_mult(b,x2,m.qext)+celt_ff_mult(a,x1,m.qext)
-        let yi=celt_ff_mult(b,x1,m.qext)-celt_ff_mult(a,x2,m.qext)
-        k.fft[reverse[i].to_u64()]=CeltFixedComplex { r:yi,i:yr }
+    if bound<half {
+        for j in 0..half {k.fft[j]=CeltFixedComplex {}}
+        for j in 0..(bound+1)/2 {
+            let a=celt_mdct_trig(m.qext,qtrig,trig,t+2*j)
+            let b=celt_mdct_trig(m.qext,qtrig,trig,t+2*j+1)
+            let z=x[2*j]<<pre
+            k.fft[reverse[j].to_u64()]=CeltFixedComplex {r:celt_ff_mult(b,z,m.qext),i:celt_ff_mult(a,z,m.qext)}
+        }
+        for j in 0..bound/2 {
+            let i=half-1-j
+            let a=celt_mdct_trig(m.qext,qtrig,trig,t+2*i)
+            let b=celt_mdct_trig(m.qext,qtrig,trig,t+2*i+1)
+            let z=x[2*j+1]<<pre
+            k.fft[reverse[i].to_u64()]=CeltFixedComplex {r:-celt_ff_mult(a,z,m.qext),i:celt_ff_mult(b,z,m.qext)}
+        }
+    } else {
+        if !m.qext {while i+4<=half {mdct_backward_pre4(trig,mut k,x,reverse,t,n,i,pre);i+=4}}
+        else if wide {while i+8<=half {mdct_backward_qpre8(qtrig,mut k,x,reverse,t,n,i,pre);i+=8}}
+        for i in i..half {
+            let a=celt_mdct_trig(m.qext,qtrig,trig,t+2*i)
+            let b=celt_mdct_trig(m.qext,qtrig,trig,t+2*i+1)
+            let x1=x[2*i]<<pre
+            let x2=x[n-1-2*i]<<pre
+            let yr=celt_ff_mult(b,x2,m.qext)+celt_ff_mult(a,x1,m.qext)
+            let yi=celt_ff_mult(b,x1,m.qext)-celt_ff_mult(a,x2,m.qext)
+            k.fft[reverse[i].to_u64()]=CeltFixedComplex { r:yi,i:yr }
+        }
     }
     celt_fixed_fft_impl(f,if m.standard {f.twiddle[..]} else {m.fft[m.max_lm].twiddle[..]},mut k.fft[..half],pre-post)
     i=0
