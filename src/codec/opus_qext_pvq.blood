@@ -71,7 +71,28 @@ priv fn qext_round_float(x:[f32],mut y:[i32],base:[i32],k:i32,up:i32,margin:i32,
 priv fn qext_round_fixed(x:[i32],mut y:[i32],base:[i32],k:i32,up:i32,margin:i32,first:bool) -> bool {
     let round=[0i32;208]
     let sum:i32=0
-    for i in 0..x.len() {
+    let i=0u64
+    let acc=std.simd.i32x8.splat(0)
+    let scale=std.simd.i32x8.splat(k<<8)
+    let shift=std.simd.i32x8.splat(7)
+    let rounding=std.simd.i32x8.splat(64)
+    let u=std.simd.i32x8.splat(up)
+    let one=std.simd.i32x8.splat(1)
+    while i+8<=x.len() {
+        let v=celt_q31x8(scale,std.simd.i32x8.load_slice(x,i))
+        let iy=(v+rounding)>>shift
+        let q=iy
+        if !first {
+            let c=u*std.simd.i32x8.load_slice(base,i)
+            q=std.simd.i32x8.max(c-u+one,std.simd.i32x8.min(c+u-one,iy))
+        }
+        std.simd.i32x8.store_slice(q,mut y,i)
+        std.simd.i32x8.store_slice(v-(iy<<shift),mut round,i)
+        acc+=q
+        i+=8
+    }
+    for v in std.simd.i32x8.to_array(acc) {sum+=v}
+    for i in i..x.len() {
         let v=celt_fix_q31(k<<8,x[i])
         let iy=(v+64)>>7
         y[i]=if first {iy} else {fix_limit(iy,up*base[i]-up+1,up*base[i]+up-1)}
@@ -131,7 +152,14 @@ priv fn qext_search_float(x:[f32],mut iy:[i32],mut high:[i32],mut refine:[i32],k
 priv fn qext_search_fixed(x:[i32],mut iy:[i32],mut high:[i32],mut refine:[i32],k:i32,up:i32) {
     let n=x.len()
     let sum:i32=0
-    for v in x {sum+=fix_abs(v)}
+    let i=0u64
+    let acc=std.simd.i32x8.splat(0)
+    while i+8<=n {
+        acc+=fixed_abs8(std.simd.i32x8.load_slice(x,i))
+        i+=8
+    }
+    for v in std.simd.i32x8.to_array(acc) {sum+=v}
+    for i in i..n {sum+=fix_abs(x[i])}
     if n==2 {
         if sum<1 {iy[0]=k;iy[1]=0;high[0]=up*k;high[1]=0;refine[0]=0;return}
         let shift=30-celt_fix_logi(sum)
@@ -150,12 +178,34 @@ priv fn qext_search_fixed(x:[i32],mut iy:[i32],mut high:[i32],mut refine:[i32],k
     if !failed {
         let shift=30-celt_fix_logi(sum)
         let r=celt_fix_rcp32(sum<<shift)
-        for i in 0..n {tmp[i]=celt_fix_q31(fix_abs(x[i])<<shift,r)}
+        let i=0u64
+        let sh=std.simd.i32x8.splat(shift)
+        let rv=std.simd.i32x8.splat(r)
+        while i+8<=n {
+            let v=fixed_abs8(std.simd.i32x8.load_slice(x,i))<<sh
+            std.simd.i32x8.store_slice(celt_q31x8(v,rv),mut tmp,i)
+            i+=8
+        }
+        for i in i..n {tmp[i]=celt_fix_q31(fix_abs(x[i])<<shift,r)}
         failed=!qext_round_fixed(tmp[..n],mut iy,[],k,1,k+1,true)
         if !failed {failed=!qext_round_fixed(tmp[..n],mut high,iy,up*k,up,up,false)}
     }
     if failed {for i in 0..n {iy[i]=if i==0 {k} else {0};high[i]=if i==0 {up*k} else {0}}}
-    for i in 0..n {
+    let i=0u64
+    let zero=std.simd.i32x8.splat(0)
+    let u=std.simd.i32x8.splat(up)
+    while i+8<=n {
+        let neg=std.simd.i32x8.load_slice(x,i)<zero
+        let a=std.simd.i32x8.load_slice(iy,i)
+        let b=std.simd.i32x8.load_slice(high,i)
+        a=std.simd.i32x8.select(neg,zero-a,a)
+        b=std.simd.i32x8.select(neg,zero-b,b)
+        std.simd.i32x8.store_slice(a,mut iy,i)
+        std.simd.i32x8.store_slice(b,mut high,i)
+        std.simd.i32x8.store_slice(b-u*a,mut refine,i)
+        i+=8
+    }
+    for i in i..n {
         if x[i]<0 {iy[i]=-iy[i];high[i]=-high[i]}
         refine[i]=high[i]-up*iy[i]
     }
