@@ -8,84 +8,89 @@ priv struct LpcnetComplex {
     i:f32=0.0
 }
 
-@inline
-priv fn lpcnet_add(a:LpcnetComplex,b:LpcnetComplex) -> LpcnetComplex {LpcnetComplex {r:a.r+b.r,i:a.i+b.i}}
-@inline
-priv fn lpcnet_sub(a:LpcnetComplex,b:LpcnetComplex) -> LpcnetComplex {LpcnetComplex {r:a.r-b.r,i:a.i-b.i}}
-@inline
-priv fn lpcnet_scale(a:LpcnetComplex,b:f32) -> LpcnetComplex {LpcnetComplex {r:a.r*b,i:a.i*b}}
-@inline
-priv fn lpcnet_rotate(a:LpcnetComplex,k:u64) -> LpcnetComplex {
-    let r=LPCNET_FFT_TWIDDLES[2*k]
-    let i=LPCNET_FFT_TWIDDLES[2*k+1]
-    LpcnetComplex {r:a.r*r-a.i*i,i:a.r*i+a.i*r}
+@inline(always)
+priv fn lpcnet_twiddle4(offset:u64,m:u64,j:u64,k:u64)->CeltFloatComplex4 {
+    let at=offset+(k-1)*m+j
+    CeltFloatComplex4 {r:std.simd.f32x4.load_slice(LPCNET_FFT_TWIDDLE_R,at),i:std.simd.f32x4.load_slice(LPCNET_FFT_TWIDDLE_I,at)}
 }
 
-priv fn lpcnet_fft(mut x:[LpcnetComplex],in0:[LpcnetComplex]) {
-    for i in 0..320u64 {x[LPCNET_FFT_BITREV[i]]=lpcnet_scale(in0[i],0.003125)}
-    for stage in 0..3u64 {
-        let m=1u64<<(2*stage)
-        let stride=80/m
-        for g in 0..stride {
-            for j in 0..m {
-                let p=4*m*g+j
-                let a=x[p]
-                let b=if m==1 {x[p+m]} else {lpcnet_rotate(x[p+m],j*stride)}
-                let c=if m==1 {x[p+2*m]} else {lpcnet_rotate(x[p+2*m],2*j*stride)}
-                let d=if m==1 {x[p+3*m]} else {lpcnet_rotate(x[p+3*m],3*j*stride)}
-                let s0=lpcnet_sub(a,c)
-                let s1=lpcnet_add(a,c)
-                let s2=lpcnet_add(b,d)
-                let s3=lpcnet_sub(b,d)
-                x[p]=lpcnet_add(s1,s2)
-                x[p+2*m]=lpcnet_sub(s1,s2)
-                x[p+m]=LpcnetComplex {r:s0.r+s3.i,i:s0.i-s3.r}
-                x[p+3*m]=LpcnetComplex {r:s0.r-s3.i,i:s0.i+s3.r}
-            }
-        }
+@inline(always)
+@overflow(wrap)
+priv fn lpcnet_radix4x4(mut re:[f32],mut im:[f32],at:u64,m:u64,j:u64,offset:u64) {
+    let base=at+j
+    let a=celt_cf_load4(re,im,base)
+    let b=celt_cf_mul4(celt_cf_load4(re,im,base+m),lpcnet_twiddle4(offset,m,j,1))
+    let c=celt_cf_mul4(celt_cf_load4(re,im,base+2*m),lpcnet_twiddle4(offset,m,j,2))
+    let d=celt_cf_mul4(celt_cf_load4(re,im,base+3*m),lpcnet_twiddle4(offset,m,j,3))
+    let s0=celt_cf_sub4(a,c)
+    let s1=celt_cf_add4(a,c)
+    let s2=celt_cf_add4(b,d)
+    let s3=celt_cf_sub4(b,d)
+    celt_cf_store4(mut re,mut im,base+2*m,celt_cf_sub4(s1,s2))
+    celt_cf_store4(mut re,mut im,base,celt_cf_add4(s1,s2))
+    celt_cf_store4(mut re,mut im,base+m,CeltFloatComplex4 {r:s0.r+s3.i,i:s0.i-s3.r})
+    celt_cf_store4(mut re,mut im,base+3*m,CeltFloatComplex4 {r:s0.r-s3.i,i:s0.i+s3.r})
+}
+
+@inline(always)
+@overflow(wrap)
+priv fn lpcnet_radix5x4(mut re:[f32],mut im:[f32],at:u64,m:u64,j:u64,offset:u64,ya:CeltFloatComplex,yb:CeltFloatComplex) {
+    let base=at+j
+    let a=celt_cf_load4(re,im,base)
+    let b=celt_cf_mul4(celt_cf_load4(re,im,base+m),lpcnet_twiddle4(offset,m,j,1))
+    let c=celt_cf_mul4(celt_cf_load4(re,im,base+2*m),lpcnet_twiddle4(offset,m,j,2))
+    let d=celt_cf_mul4(celt_cf_load4(re,im,base+3*m),lpcnet_twiddle4(offset,m,j,3))
+    let e=celt_cf_mul4(celt_cf_load4(re,im,base+4*m),lpcnet_twiddle4(offset,m,j,4))
+    let s7=celt_cf_add4(b,e)
+    let s10=celt_cf_sub4(b,e)
+    let s8=celt_cf_add4(c,d)
+    let s9=celt_cf_sub4(c,d)
+    let s5=celt_cf_add4(a,celt_cf_add4(celt_cf_scale4(s7,ya.r),celt_cf_scale4(s8,yb.r)))
+    let s6=CeltFloatComplex4 {r:s10.i*ya.i+s9.i*yb.i,i:-(s10.r*ya.i+s9.r*yb.i)}
+    let s11=celt_cf_add4(a,celt_cf_add4(celt_cf_scale4(s7,yb.r),celt_cf_scale4(s8,ya.r)))
+    let s12=CeltFloatComplex4 {r:s9.i*ya.i-s10.i*yb.i,i:s10.r*yb.i-s9.r*ya.i}
+    celt_cf_store4(mut re,mut im,base,celt_cf_add4(a,celt_cf_add4(s7,s8)))
+    celt_cf_store4(mut re,mut im,base+m,celt_cf_sub4(s5,s6))
+    celt_cf_store4(mut re,mut im,base+4*m,celt_cf_add4(s5,s6))
+    celt_cf_store4(mut re,mut im,base+2*m,celt_cf_add4(s11,s12))
+    celt_cf_store4(mut re,mut im,base+3*m,celt_cf_sub4(s11,s12))
+}
+
+priv fn lpcnet_fft(mut re:[f32],mut im:[f32]) {
+    for g in 0..80u64 {celt_cf_radix4_unit(mut re,mut im,4*g)}
+    for g in 0..20u64 {lpcnet_radix4x4(mut re,mut im,16*g,4,0,0)}
+    for g in 0..5u64 {
+        for j in 0..4u64 {lpcnet_radix4x4(mut re,mut im,64*g,16,4*j,12)}
     }
-    let ar=LPCNET_FFT_TWIDDLES[128]
-    let ai=LPCNET_FFT_TWIDDLES[129]
-    let br=LPCNET_FFT_TWIDDLES[256]
-    let bi=LPCNET_FFT_TWIDDLES[257]
-    for j in 0..64u64 {
-        let a=x[j]
-        let b=lpcnet_rotate(x[j+64],j)
-        let c=lpcnet_rotate(x[j+128],2*j)
-        let d=lpcnet_rotate(x[j+192],3*j)
-        let e=lpcnet_rotate(x[j+256],4*j)
-        let s7=lpcnet_add(b,e)
-        let s10=lpcnet_sub(b,e)
-        let s8=lpcnet_add(c,d)
-        let s9=lpcnet_sub(c,d)
-        x[j]=lpcnet_add(a,lpcnet_add(s7,s8))
-        let s5=lpcnet_add(a,lpcnet_add(lpcnet_scale(s7,ar),lpcnet_scale(s8,br)))
-        let s6=LpcnetComplex {r:s10.i*ai+s9.i*bi,i:-(s10.r*ai+s9.r*bi)}
-        x[j+64]=lpcnet_sub(s5,s6)
-        x[j+256]=lpcnet_add(s5,s6)
-        let s11=lpcnet_add(a,lpcnet_add(lpcnet_scale(s7,br),lpcnet_scale(s8,ar)))
-        let s12=LpcnetComplex {r:s9.i*ai-s10.i*bi,i:s10.r*bi-s9.r*ai}
-        x[j+128]=lpcnet_add(s11,s12)
-        x[j+192]=lpcnet_sub(s11,s12)
-    }
+    let ya=CeltFloatComplex {r:0.309017003,i:-0.951056540}
+    let yb=CeltFloatComplex {r:-0.809017003,i:-0.587785244}
+    for j in 0..16u64 {lpcnet_radix5x4(mut re,mut im,0,64,4*j,60,ya,yb)}
 }
 
 priv fn lpcnet_forward(mut x:[LpcnetComplex],in0:[f32]) {
-    let input=[LpcnetComplex {};320]
-    let output=[LpcnetComplex {};320]
-    for i in 0..320u64 {input[i].r=in0[i]}
-    lpcnet_fft(mut output,input)
-    for i in 0..161u64 {x[i]=output[i]}
+    let re=[0.0f32;320]
+    let im=[0.0f32;320]
+    for i in 0..320u64 {re[LPCNET_FFT_BITREV[i]]=in0[i]*0.003125}
+    lpcnet_fft(mut re,mut im)
+    for i in 0..161u64 {x[i]=LpcnetComplex {r:re[i],i:im[i]}}
 }
 
 priv fn lpcnet_inverse(mut x:[f32],in0:[LpcnetComplex]) {
-    let input=[LpcnetComplex {};320]
-    let output=[LpcnetComplex {};320]
-    for i in 0..161u64 {input[i]=in0[i]}
-    for i in 161..320u64 {input[i]=LpcnetComplex {r:in0[320-i].r,i:-in0[320-i].i}}
-    lpcnet_fft(mut output,input)
-    x[0]=320.0*output[0].r
-    for i in 1..320u64 {x[i]=320.0*output[320-i].r}
+    let re=[0.0f32;320]
+    let im=[0.0f32;320]
+    for i in 0..161u64 {
+        let at=LPCNET_FFT_BITREV[i]
+        re[at]=in0[i].r*0.003125
+        im[at]=in0[i].i*0.003125
+    }
+    for i in 161..320u64 {
+        let at=LPCNET_FFT_BITREV[i]
+        re[at]=in0[320-i].r*0.003125
+        im[at]=-in0[320-i].i*0.003125
+    }
+    lpcnet_fft(mut re,mut im)
+    x[0]=320.0*re[0]
+    for i in 1..320u64 {x[i]=320.0*re[320-i]}
 }
 
 priv const LPCNET_BANDS:[u64;18]=[0,1,2,3,4,5,6,7,8,10,12,14,16,20,24,28,34,40]

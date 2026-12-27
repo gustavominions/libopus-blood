@@ -297,9 +297,11 @@ priv fn neural_pack_unsigned(x:[f32],mut uv:[simd<u8,32>]) {
 @inline(never)
 @overflow(wrap)
 priv fn neural_unsigned_dot_bytes(l:NeuralLinear,mut y:[f32],uv:[simd<u8,32>]) {
+    let weights=l.weights[..]
+    let indices=l.indices[..]
     let zero=std.simd.i32x8.splat(0)
     let w=0u64
-    if l.indices.is_empty() {
+    if indices.is_empty() {
         let n=l.inputs/4
         let stride=32*n
         let group=0u64
@@ -308,13 +310,17 @@ priv fn neural_unsigned_dot_bytes(l:NeuralLinear,mut y:[f32],uv:[simd<u8,32>]) {
             let b=zero
             let c=zero
             let d=zero
+            let wa=weights[w..w+stride]
+            let wb=weights[w+stride..w+2*stride]
+            let wc=weights[w+2*stride..w+3*stride]
+            let wd=weights[w+3*stride..w+4*stride]
             for j in 0..n {
                 let v=uv[j]
-                let at=w+32*j
-                a=std.simd.u8x32.usdot(a,v,std.simd.i8x32.load_slice(l.weights,at))
-                b=std.simd.u8x32.usdot(b,v,std.simd.i8x32.load_slice(l.weights,at+stride))
-                c=std.simd.u8x32.usdot(c,v,std.simd.i8x32.load_slice(l.weights,at+2*stride))
-                d=std.simd.u8x32.usdot(d,v,std.simd.i8x32.load_slice(l.weights,at+3*stride))
+                let at=32*j
+                a=std.simd.u8x32.usdot(a,v,std.simd.i8x32.load_slice(wa,at))
+                b=std.simd.u8x32.usdot(b,v,std.simd.i8x32.load_slice(wb,at))
+                c=std.simd.u8x32.usdot(c,v,std.simd.i8x32.load_slice(wc,at))
+                d=std.simd.u8x32.usdot(d,v,std.simd.i8x32.load_slice(wd,at))
             }
             neural_unsigned_store(l,mut y,group,a)
             neural_unsigned_store(l,mut y,group+1,b)
@@ -325,25 +331,25 @@ priv fn neural_unsigned_dot_bytes(l:NeuralLinear,mut y:[f32],uv:[simd<u8,32>]) {
         }
         while group<l.outputs/8 {
             let sum=zero
-            for j in 0..n {
-                sum=std.simd.u8x32.usdot(sum,uv[j],std.simd.i8x32.load_slice(l.weights,w))
-                w+=32
-            }
+            let row=weights[w..w+stride]
+            for j in 0..n {sum=std.simd.u8x32.usdot(sum,uv[j],std.simd.i8x32.load_slice(row,32*j))}
+            w+=stride
             neural_unsigned_store(l,mut y,group,sum)
             group+=1
         }
     } else {
         let pos=0u64
         for group in 0..l.outputs/8 {
-            let n=l.indices[pos]
+            let n=indices[pos]
             pos+=1
+            let ids=indices[pos..pos+n]
+            let row=weights[w..w+32*n]
             let sum=zero
             for j in 0..n {
-                let base=l.indices[pos]/4
-                pos+=1
-                sum=std.simd.u8x32.usdot(sum,uv[base],std.simd.i8x32.load_slice(l.weights,w))
-                w+=32
+                sum=std.simd.u8x32.usdot(sum,uv[ids[j]/4],std.simd.i8x32.load_slice(row,32*j))
             }
+            pos+=n
+            w+=32*n
             neural_unsigned_store(l,mut y,group,sum)
         }
     }

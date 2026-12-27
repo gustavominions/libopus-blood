@@ -201,9 +201,10 @@ priv fn dred_stream_payload_into(mut s:DredStreamState,q:DredQuantizer,chunks:u6
     let offset=s.offset-8*extra.to_i32()
     if !dred_payload_args(q,count,capacity,offset) {return .None}
     let row0=(s.head+at)%52
-    if !dred_payload_valid(s.states[row0]) {return .None}
+    if s.quant_state_row!=row0&&!dred_payload_valid(s.states[row0]) {return .None}
     for i in 0..count {
-        if !dred_payload_valid(s.latents[(row0+2*i)%52]) {return .None}
+        let row=(row0+2*i)%52
+        if s.quant_level[row]<0&&!dred_payload_valid(s.latents[row]) {return .None}
     }
     let r=OpusRangeEnc.new(capacity)
     dred_write_header(mut r,q,16-offset)

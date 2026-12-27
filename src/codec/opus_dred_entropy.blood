@@ -504,7 +504,15 @@ priv fn dred_payload_args(q:DredQuantizer,count:u64,capacity:u64,offset:i32)->bo
 }
 
 priv fn dred_payload_valid(x:[f32])->bool {
-    for v in x {if !v.is_finite()||v.abs()>1024.0 {return false}}
+    let lo=std.simd.f32x8.splat(-1024.0)
+    let hi=std.simd.f32x8.splat(1024.0)
+    let i=0u64
+    while i+8<=x.len() {
+        let v=std.simd.f32x8.load_slice(x,i)
+        if !((v>=lo).all()&&(v<=hi).all()) {return false}
+        i+=8
+    }
+    for v in x[i..] {if !v.is_finite()||v.abs()>1024.0 {return false}}
     true
 }
 
