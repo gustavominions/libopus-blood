@@ -212,7 +212,29 @@ priv fn neural_adashape(mut s:AdaShapeState,mut out:[f32],x:[f32],features:[f32]
         a[i]=if v>=0.0 {v} else {(0.2*v.to_f64()).to_f32()}
     }
     neural_conv1d(alpha2,mut b,mut s.alpha2,a[..hidden],1,.Linear)
-    for i in 0..hidden {
+    let i=0u64
+    if interp==1 {
+        let zero=std.simd.f32x8.splat(0.0)
+        while i+8<=hidden {
+            let prev=std.simd.f32x8.from_array([s.interpolate,b[i],b[i+1],b[i+2],b[i+3],b[i+4],b[i+5],b[i+6]])
+            let t=std.simd.f32x8.load_slice(b,i)+zero*prev
+            std.simd.f32x8.store_slice(neural_exp8(t)*std.simd.f32x8.load_slice(x,i),mut out,i)
+            s.interpolate=b[i+7]
+            i+=8
+        }
+    } else if interp==2 {
+        let alpha=std.simd.f32x8.from_array([0.5,1.0,0.5,1.0,0.5,1.0,0.5,1.0])
+        let rest=std.simd.f32x8.splat(1.0)-alpha
+        while i+4<=hidden {
+            let cur=std.simd.f32x8.from_array([b[i],b[i],b[i+1],b[i+1],b[i+2],b[i+2],b[i+3],b[i+3]])
+            let prev=std.simd.f32x8.from_array([s.interpolate,s.interpolate,b[i],b[i],b[i+1],b[i+1],b[i+2],b[i+2]])
+            let t=alpha*cur+rest*prev
+            std.simd.f32x8.store_slice(neural_exp8(t)*std.simd.f32x8.load_slice(x,2*i),mut out,2*i)
+            s.interpolate=b[i+3]
+            i+=4
+        }
+    }
+    for i in i..hidden {
         for j in 0..interp {
             let alpha=(j+1).to_f32()/interp.to_f32()
             let t=alpha*b[i]+(1.0-alpha)*s.interpolate
