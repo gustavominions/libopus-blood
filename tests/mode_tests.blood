@@ -5561,3 +5561,20 @@ test "fixed pvq reconstruction can reuse its pulse buffer" {
         }
     }
 }
+
+test "fixed pcm24 bulk output preserves scalar conversion" {
+    let seed=0x8fb1d7cau32
+    let x=[0i32;137]
+    for n in 0..138u64 {
+        for i in 0..x.len() {
+            seed=celt_rand(seed)
+            x[i]=if i<8 {[2147483647i32,-2147483648,8388607,-8388608,32767,-32768,127,-128][i]} else {seed.to_i32()}
+        }
+        for res24 in [false,true] {
+            let out=[0x57575757i32;138]
+            opus_fixed_convert24(x[..n],res24,mut out)
+            for i in 0..n {assert out[i]==opus_fixed_res24(x[i],res24)}
+            for i in n..out.len() {assert out[i]==0x57575757}
+        }
+    }
+}
