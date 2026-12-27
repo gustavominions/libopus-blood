@@ -5218,8 +5218,8 @@ test "fixed pitch dot and coarse correlations wrap exactly" {
     let a=[0i16;512]
     let b=[0i16;1024]
     let corr=[0i32;512]
-    for n in [1u64,15,16,17,30,60,120,240,480,512] {
-        for lags in [1u64,3,4,5,9,37,128,511] {
+    for n in [0u64,1,7,15,16,17,30,60,120,240,480,512] {
+        for lags in [0u64,1,3,4,5,7,8,9,37,128,511] {
             for trial in 0..16u64 {
                 for i in 0..n {
                     seed=celt_rand(seed)
@@ -5229,7 +5229,7 @@ test "fixed pitch dot and coarse correlations wrap exactly" {
                     seed=celt_rand(seed)
                     b[i]=if trial==0 {-32768} else {seed.to_i16()}
                 }
-                let maxcorr=celt_fixed_pitch_coarse4(a[..n],b,mut corr[..lags])
+                let maxcorr=celt_fixed_pitch_coarse4(a[..n],b[..n+lags],mut corr[..lags])
                 let max_ref=1i32
                 for i in 0..lags {
                     let v=fixed_pitch_reference(a[..n],b[i..i+n])

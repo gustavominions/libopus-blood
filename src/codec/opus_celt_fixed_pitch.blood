@@ -459,6 +459,7 @@ priv fn celt_fixed_pitch_fine8(x:[i16],y:[i16],n:u64,m:u64,sh:i32,p:u64,q:u64,mu
 
 @overflow(wrap)
 priv fn celt_fixed_pitch_coarse4(a:[i16],b:[i16],mut corr:[i32])->i32 {
+    if a.len()==0 {corr.fill(0);return 1}
     let maxcorr:i32=1
     let i=0u64
     while i+4<=corr.len() {
@@ -466,19 +467,21 @@ priv fn celt_fixed_pitch_coarse4(a:[i16],b:[i16],mut corr:[i32])->i32 {
         let s1=std.simd.i32x8.splat(0)
         let s2=std.simd.i32x8.splat(0)
         let s3=std.simd.i32x8.splat(0)
+        let row=b[i..i+a.len()+3]
         let j=0u64
         while j+16<=a.len() {
             let x=std.simd.i16x16.load_slice(a,j)
-            s0+=std.simd.i16x16.madd(x,std.simd.i16x16.load_slice(b,i+j))
-            s1+=std.simd.i16x16.madd(x,std.simd.i16x16.load_slice(b,i+j+1))
-            s2+=std.simd.i16x16.madd(x,std.simd.i16x16.load_slice(b,i+j+2))
-            s3+=std.simd.i16x16.madd(x,std.simd.i16x16.load_slice(b,i+j+3))
+            let w=row[j..j+19]
+            s0+=std.simd.i16x16.madd(x,std.simd.i16x16.load_slice(w,0))
+            s1+=std.simd.i16x16.madd(x,std.simd.i16x16.load_slice(w,1))
+            s2+=std.simd.i16x16.madd(x,std.simd.i16x16.load_slice(w,2))
+            s3+=std.simd.i16x16.madd(x,std.simd.i16x16.load_slice(w,3))
             j+=16
         }
         let sums=[std.simd.i32x8.reduce_add(s0),std.simd.i32x8.reduce_add(s1),std.simd.i32x8.reduce_add(s2),std.simd.i32x8.reduce_add(s3)]
         for j in j..a.len() {
             let x=a[j].to_i32()
-            for k in 0..4u64 {sums[k]+=x*b[i+j+k].to_i32()}
+            for k in 0..4u64 {sums[k]+=x*row[j+k].to_i32()}
         }
         for k in 0..4u64 {corr[i+k]=sums[k];maxcorr=fix_max(maxcorr,sums[k])}
         i+=4
