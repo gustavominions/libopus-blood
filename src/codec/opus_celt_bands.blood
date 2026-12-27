@@ -131,6 +131,38 @@ priv fn celt_renormalise(mut x: [f32], gain: f32) {
 priv fn celt_haar(mut x: [f32], n0: u64, stride: u64) {
     let k: f32 = 0.70710678
     let half = n0 / 2
+    if stride==1 {
+        for j in 0..half {
+            let a=2*j
+            let p=k*x[a]
+            let q=k*x[a+1]
+            x[a]=p+q
+            x[a+1]=p-q
+        }
+        return
+    }
+    if stride==2 {
+        let kv=std.simd.f32x2.splat(k)
+        for j in 0..half {
+            let a=4*j
+            let p=std.simd.f32x2.load_slice(x,a)*kv
+            let q=std.simd.f32x2.load_slice(x,a+2)*kv
+            std.simd.f32x2.store_slice(p+q,mut x,a)
+            std.simd.f32x2.store_slice(p-q,mut x,a+2)
+        }
+        return
+    }
+    if stride==4 {
+        let kv=std.simd.f32x4.splat(k)
+        for j in 0..half {
+            let a=8*j
+            let p=std.simd.f32x4.load_slice(x,a)*kv
+            let q=std.simd.f32x4.load_slice(x,a+4)*kv
+            std.simd.f32x4.store_slice(p+q,mut x,a)
+            std.simd.f32x4.store_slice(p-q,mut x,a+4)
+        }
+        return
+    }
     if stride >= 8 {
         let kv = std.simd.f32x8.splat(k)
         for j in 0..half {
