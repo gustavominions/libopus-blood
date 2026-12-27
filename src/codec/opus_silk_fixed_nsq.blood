@@ -80,13 +80,16 @@ priv fn silk_fixed_nsq_single(mut s:NsqState,c:SilkEncChannel,f:SilkFixedNsq,ix:
             s.gain=gain
         }
         for i in 0..shape {shaping[23-i]=s.ar[i]}
+        let lpc_coeff=[0i32;16]
+        for j in 0..order {lpc_coeff[15-j]=a[j].to_i32()}
+        let l0=std.simd.i32x8.load_slice(lpc_coeff,0)
+        let l1=std.simd.i32x8.load_slice(lpc_coeff,8)
         for i in 0..16u64 {hist[i]=s.lpc[i]}
         for i in 0..len {
             let here=mem+at+i
             let cur=now+i
             seed=fix_rand(seed)
-            let lpc=(order>>1).to_i32()
-            for j in 0..order {lpc=fix_mlawb(lpc,hist[15+i-j],a[j].to_i32())}
+            let lpc=(order>>1).to_i32()+std.simd.i32x8.reduce_add(silk_mulwb8(std.simd.i32x8.load_slice(hist,i),l0)+silk_mulwb8(std.simd.i32x8.load_slice(hist,i+8),l1))
             let ltp:i32=0
             if voiced {
                 ltp=2
