@@ -2387,6 +2387,7 @@ priv fn float_fine_correlation_test()->bool {
                 }
                 let limit=pitch_fine8(x[..n],y,m,p,q,mut b)
                 if pitch_best(b[..limit],y,n)!=pitch_best(a[..m],y,n) {return false}
+                if pitch_best_sparse(b[..m],y,n,m,p,q)!=pitch_best(b[..limit],y,n) {return false}
                 for i in 0..m {if a[i].to_bits()!=b[i].to_bits() {return false}}
             }
         }
@@ -5107,4 +5108,98 @@ test "fixed band batch preserves scalar energy and normalization" {
             }
         }
     }
+}
+
+@overflow(wrap)
+priv fn pitch_best_ref(xcorr: [f32], y: [f32], len: u64) -> (u64, u64) {
+    let num0: f32 = -1.0
+    let num1: f32 = -1.0
+    let den0: f32 = 0.0
+    let den1: f32 = 0.0
+    let best: u64 = 0
+    let second: u64 = 1
+    let syy:f32=1.0
+    for j in 0..len {syy+=y[j]*y[j]}
+    for i in 0..xcorr.len() {
+        if xcorr[i] > 0.0 {
+            let v = xcorr[i] * 1.0e-12
+            let num = v * v
+            if num * den1 > num1 * syy {
+                if num * den0 > num0 * syy {
+                    num1 = num0
+                    den1 = den0
+                    second = best
+                    num0 = num
+                    den0 = syy
+                    best = i
+                } else {
+                    num1 = num
+                    den1 = syy
+                    second = i
+                }
+            }
+        }
+        syy = std.f32.max(1.0, syy + (y[i + len] * y[i + len] - y[i] * y[i]))
+    }
+    (best, second)
+}
+
+@overflow(wrap)
+priv fn float_pitch_rank_test()->bool {
+    let seed=0x93d7a152u32
+    let x=[0f32;1024]
+    let y=[0f32;2048]
+    for n in [1u64,7,8,9,60,120,240,480,664] {
+        for lags in [2u64,7,8,9,155,310,489,979] {
+            for trial in 0..64u64 {
+                for i in 0..n+lags {
+                    seed=celt_rand(seed)
+                    y[i]=if trial%8==0 {0.0} else if trial%8==1 {(seed.to_i32()>>14).to_f32()/8388608.0} else if trial%8==2 {(seed.to_i32()>>4).to_f32()/8388608.0} else if trial%8==3 {if i%19<9 {seed.to_i32().to_f32()} else {0.0}} else if trial%8==4 {std.f32.from_bits(seed)} else if trial%8==5 {std.f32.from_bits(if i%19==0 {0x7fc00000} else if i%23==0 {0x7f800000} else {seed&0x807fffff})} else if trial%8==6 {if i%2==0 {1.0} else {-1.0}} else {(seed.to_i32()>>6).to_f32()/32768.0}
+                }
+                for i in 0..lags {
+                    seed=celt_rand(seed)
+                    x[i]=if trial%7==0 {0.0} else if trial%7==1&&i%31!=0 {0.0} else if trial%7==2 {std.f32.from_bits(seed)} else if trial%7==3 {1.0} else if trial%7==4 {if i%2==0 {1.0} else {-1.0}} else {(seed.to_i32()>>4).to_f32()}
+                }
+                if pitch_best(x[..lags],y[..n+lags],n)!=pitch_best_ref(x[..lags],y[..n+lags],n) {return false}
+            }
+        }
+    }
+    true
+}
+
+test "float pitch block ranking preserves scalar order" {
+    assert float_pitch_rank_test()
+}
+
+@overflow(wrap)
+priv fn float_undouble_energy_test()->bool {
+    let seed=0x96dc75a1u32
+    let x=[0f32;2048]
+    let t=[0f32;1025]
+    for scale in [1u64,2] {
+        let at=512*scale
+        for n in [60u64,120,240,480,960] {
+            for trial in 0..128u64 {
+                for i in 0..at+n {
+                    seed=celt_rand(seed)
+                    x[i]=if trial%5==0 {0.0} else if trial%5==1 {(seed.to_i32()>>13).to_f32()/8388608.0} else if trial%5==2 {if i%17<8 {(seed.to_i32()>>8).to_f32()} else {0.0}} else {(seed.to_i32()>>5).to_f32()/8388608.0}
+                }
+                seed=celt_rand(seed)
+                let lag=15*scale+seed.to_u64()%(2*at-15*scale)
+                let _=pitch_undouble_mode(x,at,n,lag,lag,0.3,mut t,scale)
+                let yy=0f32
+                for j in at..at+n {yy+=x[j]*x[j]}
+                if t[0].to_bits()!=yy.to_bits() {return false}
+                for i in 1..at+1 {
+                    yy=yy+x[at-i]*x[at-i]-x[at+n-i]*x[at+n-i]
+                    if t[i].to_bits()!=std.f32.max(0.0,yy).to_bits() {return false}
+                }
+            }
+        }
+    }
+    true
+}
+
+test "float undouble energy blocks preserve scalar order" {
+    assert float_undouble_energy_test()
 }
