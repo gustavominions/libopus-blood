@@ -75,12 +75,20 @@ priv fn celt_fixed_encoder_copy_plain(mut dst:CeltFixedEncoder,src:CeltFixedEnco
     dst.s=src.s.clone()
     dst.pf.comb=src.pf.comb
     dst.pf.history_len=src.pf.history_len
+    dst.pf.pending_n=src.pf.pending_n
+    dst.pf.pending_scale=src.pf.pending_scale
+    dst.pf.pending_chans=src.pf.pending_chans
 }
 
 priv fn celt_fixed_encoder_snapshot(mut dst:CeltFixedEncoder,src:CeltFixedEncoder) {
     celt_fixed_encoder_copy_plain(mut dst,src)
     if dst.pf.mem.len()!=src.pf.mem.len() {dst.pf.mem=src.pf.mem.clone()}
     else {fixed_multi_copy(mut dst.pf.mem[..],src.pf.mem[..])}
+    if src.pf.pending_n!=0 {
+        let n=src.pf.pending_chans*src.pf.pending_n
+        if dst.pf.pending_input.len()<n {dst.pf.pending_input=Vec.filled(n,0i32)}
+        fixed_multi_copy(mut dst.pf.pending_input[..n],src.pf.pending_input[..n])
+    }
 }
 
 priv fn celt_fixed_encoder_commit(mut dst:CeltFixedEncoder,mut tx:CeltFixedEncoder) {
@@ -88,6 +96,8 @@ priv fn celt_fixed_encoder_commit(mut dst:CeltFixedEncoder,mut tx:CeltFixedEncod
     celt_fixed_encoder_copy_plain(mut dst,tx)
     let mem=std.mem.take(mut tx.pf.mem)
     tx.pf.mem=std.mem.replace(mut dst.pf.mem,move mem)
+    let pending=std.mem.take(mut tx.pf.pending_input)
+    tx.pf.pending_input=std.mem.replace(mut dst.pf.pending_input,move pending)
     tx.pf.history_len=old_history
 }
 
@@ -221,8 +231,7 @@ priv fn celt_fixed_encode_input(mut e:CeltFixedEncoder,mode:CeltModeView,m:CeltF
     tone.strength=fix_min(tone.strength,536870912-(tr.estimate<<15))
     let enabled=((e.lfe && avail>3)||avail>12*ch)&&!hybrid&&!silence&&tell+16<=total&&e.prediction>1
     let tap=e.s.spread.tapset.to_u64()
-    let old=e.pf.comb
-    let code=celt_fixed_prefilter_info(mode,m,mut e.pf,mut k.pf,mut k.input,n,cc,tap,enabled,e.complexity,e.loss,tr.estimate,avail,tone,e.s.info)
+    let (old,code)=celt_fixed_prefilter_lazy(mode,m,mut e.pf,mut k.pf,mut k.input,n,cc,tap,enabled,e.complexity,e.loss,tr.estimate,avail,tone,e.s.info)
     let now=e.pf.comb
     let pitch_change=(now.gain>13107||old.gain>13107)&&(!e.s.info.valid||e.s.info.tonality>0.3)&&(now.period.to_f64()>1.26*old.period.to_f64()||now.period.to_f64()<0.79*old.period.to_f64())
     if code==0 {

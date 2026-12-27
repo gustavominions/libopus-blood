@@ -1149,3 +1149,27 @@ test "parallel encoders preserve deferred pitch across loss changes" {
         }
     }
 }
+test "fixed parallel encoders preserve deferred pitch across loss changes" {
+    provide {std.tasks.PoolTasks} {
+        let ch=16u64
+        let map=Vec.filled(ch,0u8)
+        for k in 0..ch {map[k]=k.to_u8()}
+        let seed=0x71362ad5u32
+        for rate in [48000u64,96000] {
+            let a=match OpusFixedMultiEncoder.new_res24(rate,ch,ch,0,map,.LowDelay) {.Some(v)=>v,_=>{assert false;return}}
+            let b=match OpusFixedMultiEncoder.new_res24(rate,ch,ch,0,map,.LowDelay) {.Some(v)=>v,_=>{assert false;return}}
+            let pcm=Vec.filled(ch*rate/50,0i16)
+            for frame in 0..16u64 {
+                let loss=[20i32,20,20,0,20,10,20,0][frame%8]
+                let cfg=OpusConfig {bitrate:64000*ch.to_i32(),complexity:9,loss,signal:.Music,vbr:false}
+                assert a.configure_checked(cfg)&&b.configure_checked(cfg)
+                let n=rate/[50u64,50,100,50][frame%4]
+                for j in 0..n*ch {seed=celt_rand(seed);pcm[j]=seed.to_i16()>>3}
+                let p=match a.encode(pcm[..n*ch]) {.Some(v)=>v,_=>{assert false;return}}
+                let q=match b.encode_parallel(pcm[..n*ch]) {.Some(v)=>v,_=>{assert false;return}}
+                assert p==q&&a.final_range()==b.final_range()
+            }
+            if std.tasks.Tasks.width()>=4 {assert !b.parallel.is_empty()}
+        }
+    }
+}

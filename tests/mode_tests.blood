@@ -4308,3 +4308,45 @@ test "deferred zero gain pitch preserves subsequent prefilter decisions" {
         }
     }
 }
+
+test "fixed deferred pitch preserves prefilter decisions" {
+    let a=[0i32;4320]
+    let b=[0i32;4320]
+    let k=CeltFixedPrefilterScratch {}
+    let seed=0x3ad17729u32
+    for rate in [48000u64,96000] {
+        let mode=match celt_mode_new_qext(rate,rate/50) {.Some(v)=>v,_=>{assert false;return}}
+        let view=celt_mode_view(mode,CELT_STATIC_MODE_TABLES)
+        let m=match celt_fixed_mdct_new_mode(view,true) {.Some(v)=>v,_=>{assert false;return}}
+        let scale=celt_view_qscale(view)
+        for ch in [1u64,2] {
+            let p=CeltFixedPrefilter {}
+            let q=CeltFixedPrefilter {}
+            for frame in 0..32u64 {
+                let n=[120u64,240,480,960][frame%4]*scale
+                let stride=n+view.overlap
+                let loss=[20i32,20,20,0,20,0,10,20][frame%8]
+                let on=frame%11!=8
+                let tone=CeltFixedTone {frequency:505,strength:if frame%9==5 {536870912} else {0}}
+                let estimate=if frame%5==4 {32440} else {0}
+                let complexity=if frame%13==9 {4} else {9}
+                for i in 0..stride*ch {
+                    seed=celt_rand(seed)
+                    a[i]=if frame%3==0 {(i%97).to_i32()*32768-1572864} else {seed.to_i16().to_i32()<<8}
+                    b[i]=a[i]
+                }
+                let old=p.comb
+                let c1=celt_fixed_prefilter_info(view,m,mut p,mut k,mut a,n,ch,frame%3,on,complexity,loss,estimate,100,tone,OpusInfo {})
+                let (prior,c2)=celt_fixed_prefilter_lazy(view,m,mut q,mut k,mut b,n,ch,frame%3,on,complexity,loss,estimate,100,tone,OpusInfo {})
+                assert c1==c2&&p.comb.gain==q.comb.gain&&p.comb.tapset==q.comb.tapset
+                if p.comb.gain>13107||old.gain>13107 {assert prior.period==old.period}
+                let resolved=q.clone()
+                celt_fixed_pitch_resolve(mut resolved,mut k)
+                assert resolved.comb.period==p.comb.period
+                for i in 0..stride*ch {assert a[i]==b[i]}
+                assert p.mem.len()==q.mem.len()
+                for i in 0..p.mem.len() {assert p.mem[i]==q.mem[i]}
+            }
+        }
+    }
+}

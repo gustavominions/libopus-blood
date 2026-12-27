@@ -423,6 +423,10 @@ priv fn celt_fixed_tone_detect(x:[i32],len:u64,chans:u64,rate:u64,mut t:[i16]) -
 priv struct CeltFixedPrefilter {
     mem:Vec<i32>=Vec.new<i32>()
     history_len:u64=0
+    pending_input:Vec<i32>=Vec.new<i32>()
+    pending_n:u64=0
+    pending_scale:u64=1
+    pending_chans:u64=1
     comb:CeltFixedComb=CeltFixedComb {period:0}
 }
 
@@ -441,6 +445,7 @@ priv fn celt_fixed_prefilter_prepare(mut s:CeltFixedPrefilter,mode:CeltModeView,
 
 priv fn celt_fixed_prefilter_reset(mut s:CeltFixedPrefilter) {
     s.mem.items.fill(0)
+    s.pending_n=0
     s.comb=CeltFixedComb {period:0}
 }
 
@@ -487,8 +492,45 @@ priv fn celt_fixed_prefilter_gather(s:CeltFixedPrefilter,mut k:CeltFixedPrefilte
 }
 
 @overflow(wrap)
+priv fn celt_fixed_pitch_resolve(mut s:CeltFixedPrefilter,mut k:CeltFixedPrefilterScratch) {
+    let n=s.pending_n
+    if n==0 {return}
+    let scale=s.pending_scale
+    let chans=s.pending_chans
+    let history=1024*scale
+    let span=history+n
+    for c in 0..chans {
+        fixed_multi_copy(mut k.pre[c*span..c*span+n],s.pending_input[c*n..(c+1)*n])
+        fixed_multi_copy(mut k.pre[c*span+n..(c+1)*span],s.mem[c*history..(c+1)*history])
+    }
+    let right=if chans==2 {k.pre[span..2*span]} else {k.pre[..0]}
+    celt_fixed_pitch_downsample(k.pre[..span],right,mut k.lp[..span/2])
+    let p=history-celt_fixed_pitch_search(k.lp[history/2..span/2],k.lp[..span/2],n,979*scale)
+    let (lag,_)=celt_fixed_pitch_undouble(k.lp[..span/2],history,15*scale,n,p,15,0)
+    s.comb.period=std.num.min(1022,lag/scale)
+    s.pending_n=0
+}
+
+@overflow(wrap)
 priv fn celt_fixed_prefilter_info(mode:CeltModeView,m:CeltFixedMdct,mut s:CeltFixedPrefilter,mut k:CeltFixedPrefilterScratch,mut input:[i32],n:u64,chans:u64,tapset:u64,
     enabled:bool,complexity:i32,loss:i32,estimate:i32,bytes:i32,tone:CeltFixedTone,info:OpusInfo) -> i32 {
+    celt_fixed_pitch_resolve(mut s,mut k)
+    celt_fixed_prefilter_impl(mode,m,mut s,mut k,mut input,n,chans,tapset,enabled,complexity,loss,estimate,bytes,tone,info,false)
+}
+
+@overflow(wrap)
+priv fn celt_fixed_prefilter_lazy(mode:CeltModeView,m:CeltFixedMdct,mut s:CeltFixedPrefilter,mut k:CeltFixedPrefilterScratch,mut input:[i32],n:u64,chans:u64,tapset:u64,
+    enabled:bool,complexity:i32,loss:i32,estimate:i32,bytes:i32,tone:CeltFixedTone,info:OpusInfo) -> (CeltFixedComb,i32) {
+    let deferred=enabled&&tone.strength<=531502208&&complexity>=5&&loss>8&&s.comb.gain==0
+    if !deferred {celt_fixed_pitch_resolve(mut s,mut k)}
+    let old=s.comb
+    let code=celt_fixed_prefilter_impl(mode,m,mut s,mut k,mut input,n,chans,tapset,enabled,complexity,loss,estimate,bytes,tone,info,deferred)
+    (old,code)
+}
+
+@overflow(wrap)
+priv fn celt_fixed_prefilter_impl(mode:CeltModeView,m:CeltFixedMdct,mut s:CeltFixedPrefilter,mut k:CeltFixedPrefilterScratch,mut input:[i32],n:u64,chans:u64,tapset:u64,
+    enabled:bool,complexity:i32,loss:i32,estimate:i32,bytes:i32,tone:CeltFixedTone,info:OpusInfo,deferred:bool) -> i32 {
     let scale=celt_view_qscale(mode)
     celt_fixed_prefilter_prepare(mut s,mode,chans)
     let history=1024*scale
@@ -502,16 +544,30 @@ priv fn celt_fixed_prefilter_info(mode:CeltModeView,m:CeltFixedMdct,mut s:CeltFi
         period=celt_fixed_tone_period(CeltFixedTone {frequency:tone.frequency*scale.to_i32(),strength:tone.strength})
         gain=24576
     } else if gathered {
-        celt_fixed_prefilter_gather(s,mut k,input,history,span,stride,overlap,chans)
-        let right=if chans==2 {k.pre[span..2*span]} else {k.pre[..0]}
-        celt_fixed_pitch_downsample(k.pre[..span],right,mut k.lp[..span/2])
-        let p=history-celt_fixed_pitch_search(k.lp[history/2..span/2],k.lp[..span/2],n,979*scale)
-        let (lag,g)=celt_fixed_pitch_undouble(k.lp[..span/2],history,15*scale,n,p,s.comb.period,s.comb.gain)
-        period=std.num.min(1022,lag/scale)
-        gain=celt_fix_q15(22938,g)
-        if loss>2 {gain>>=1}
-        if loss>4 {gain>>=1}
-        if loss>8 {gain=0}
+        if deferred {
+            let len=chans*n
+            if s.pending_input.len()<len {s.pending_input=Vec.filled(len,0i32)}
+            let first=std.num.min(n,history)
+            for c in 0..chans {
+                let at=c*n
+                fixed_multi_copy(mut s.pending_input[at..at+first],s.mem[c*history..c*history+first])
+                if n>history {fixed_multi_copy(mut s.pending_input[at+first..at+n],input[c*stride+overlap..c*stride+overlap+n-first])}
+            }
+            s.pending_n=n
+            s.pending_scale=scale
+            s.pending_chans=chans
+        } else {
+            celt_fixed_prefilter_gather(s,mut k,input,history,span,stride,overlap,chans)
+            let right=if chans==2 {k.pre[span..2*span]} else {k.pre[..0]}
+            celt_fixed_pitch_downsample(k.pre[..span],right,mut k.lp[..span/2])
+            let p=history-celt_fixed_pitch_search(k.lp[history/2..span/2],k.lp[..span/2],n,979*scale)
+            let (lag,g)=celt_fixed_pitch_undouble(k.lp[..span/2],history,15*scale,n,p,s.comb.period,s.comb.gain)
+            period=std.num.min(1022,lag/scale)
+            gain=celt_fix_q15(22938,g)
+            if loss>2 {gain>>=1}
+            if loss>4 {gain>>=1}
+            if loss>8 {gain=0}
+        }
     }
     if info.valid {gain=(gain.to_f32()*info.pitch_ratio).to_i32()}
     let threshold:i32=6554
