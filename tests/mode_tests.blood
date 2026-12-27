@@ -5650,3 +5650,69 @@ test "fixed transient sparse blocks match full synthesis" {
         }
     }
 }
+
+@overflow(wrap)
+priv fn test_imdct_full_reference(mut f: CeltFft, freq: [f32], first: u64, stride: u64, half: u64, mut out: [f32]) {
+    let n=half/2
+    let trig=1920-2*half
+    let t=CELT_NATIVE_MDCT960[trig..trig+half]
+    let a=first
+    let b=first+stride*(half-1)
+    for i in 0..n {
+        let x1=freq[a]
+        let x2=freq[b]
+        f.im[i]=x2*t[2*i+1]+x1*t[2*i]
+        f.re[i]=x1*t[2*i+1]-x2*t[2*i]
+        a+=2*stride
+        b-=2*stride
+    }
+    celt_float_fft_standard(mut f,n)
+    for i in 0..n {
+        out[60+2*i]=f.im2[i]*t[2*i+1]+f.re2[i]*t[2*i]
+        out[60+half-1-2*i]=f.im2[i]*t[2*i]-f.re2[i]*t[2*i+1]
+    }
+    for i in 0..60u64 {
+        let x1 = out[119 - i]
+        let x2 = out[i]
+        let wa = CELT_WINDOW120[i]
+        let wb = CELT_WINDOW120[119 - i]
+        out[i] = wb * x2 - wa * x1
+        out[119 - i] = wa * x2 + wb * x1
+    }
+}
+
+test "float bounded imdct preserves signed zero and tails" {
+    let seed=0x83c91a5fu32
+    let f=CeltFft {}
+    let g=CeltFft {}
+    let x=[0.0f32;960]
+    let a=[0.0f32;1081]
+    let b=[0.0f32;1081]
+    for half in [120u64,240,480,960] {
+        for stride in [1u64,2,4,8] {
+            if half*stride>960 {continue}
+            for first in 0..stride {
+                for bound in [0u64,1,2,3,half/6,half/4,half/3,half/2-1,half] {
+                    for trial in 0..5u64 {
+                        for i in 0..half*stride {
+                            seed=celt_rand(seed)
+                            x[i]=seed.to_i32().to_f32()/1048576.0
+                        }
+                        for i in 0..half {
+                            seed=celt_rand(seed)
+                            x[first+stride*i]=if i>=bound {0.0} else if trial==0 {std.f32.from_bits(seed&0x80000000)} else if trial==1 {std.f32.from_bits(seed&0x807fffff)} else if trial==2 {if i%2==0 {1.0e-30} else {-1.0e-30}} else {seed.to_i32().to_f32()/1048576.0}
+                        }
+                        for i in 0..half+121 {
+                            seed=celt_rand(seed)
+                            a[i]=if trial<2 {std.f32.from_bits(seed&0x80000000)} else {seed.to_i32().to_f32()/1048576.0}
+                            b[i]=a[i]
+                        }
+                        test_imdct_full_reference(mut f,x[..half*stride],first,stride,half,mut a[..half+120])
+                        celt_imdct_bounded(mut g,x[..half*stride],first,stride,half,bound,mut b[..half+120])
+                        for i in 0..half+121 {assert a[i].to_bits()==b[i].to_bits()}
+                    }
+                }
+            }
+        }
+    }
+}

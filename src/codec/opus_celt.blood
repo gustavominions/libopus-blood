@@ -450,8 +450,10 @@ priv fn celt_synthesis(
         if chans == 2 { opus_zero(mut k.freq2[bound..n]) }
     }
     let at = CELT_HISTORY - n
+    let bound=if s.downsample>=3 {n/s.downsample} else {n}
     for b in 0..blocks {
-        celt_imdct(mut k.fft, k.freq, b, blocks, half, mut s.mem[at + b * half..at + b * half + half + 120])
+        let active=if b<bound {(bound-b+blocks-1)/blocks} else {0}
+        celt_imdct_bounded(mut k.fft, k.freq, b, blocks, half,active,mut s.mem[at + b * half..at + b * half + half + 120])
     }
     if s.chans == 1 { return }
     if chans == 1 && s.same_tail {
@@ -462,6 +464,7 @@ priv fn celt_synthesis(
     let to = CELT_MEM + at
     for b in 0..blocks {
         let freq = if chans == 1 { k.freq[..] } else { k.freq2[..] }
-        celt_imdct(mut k.fft, freq, b, blocks, half, mut s.mem[to + b * half..to + b * half + half + 120])
+        let active=if b<bound {(bound-b+blocks-1)/blocks} else {0}
+        celt_imdct_bounded(mut k.fft,freq,b,blocks,half,active,mut s.mem[to + b * half..to + b * half + half + 120])
     }
 }

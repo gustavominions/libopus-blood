@@ -12,21 +12,43 @@ priv struct CeltFft {
 /// Inverse MDCT of a block: `half` coefficients from `freq` with step `stride` overlap-add with the previous block's tail in `out`.
 /// Writes `out[60..60 + half]` and smooths the first 120 samples with the window.
 @overflow(wrap)
-priv fn celt_imdct(mut f: CeltFft, freq: [f32], first: u64, stride: u64, half: u64, mut out: [f32]) {
+priv fn celt_imdct(mut f:CeltFft,freq:[f32],first:u64,stride:u64,half:u64,mut out:[f32]) {
+    celt_imdct_bounded(mut f,freq,first,stride,half,half,mut out)
+}
+
+@overflow(wrap)
+priv fn celt_imdct_bounded(mut f: CeltFft, freq: [f32], first: u64, stride: u64, half: u64, bound:u64,mut out: [f32]) {
     let n=half/2
     let trig=1920-2*half
     let t=CELT_NATIVE_MDCT960[trig..trig+half]
-    let a=first
-    let b=first+stride*(half-1)
-    for i in 0..n {
-        let x1=freq[a]
-        let x2=freq[b]
-        f.im[i]=x2*t[2*i+1]+x1*t[2*i]
-        f.re[i]=x1*t[2*i+1]-x2*t[2*i]
-        a+=2*stride
-        b-=2*stride
+    let rev:[i16]=match n {60=>CELT_NATIVE_REV60[..],120=>CELT_NATIVE_REV120[..],240=>CELT_NATIVE_REV240[..],_=>CELT_NATIVE_REV480[..]}
+    let factors:[u64]=match n {60=>[5u64,12,3,4,4,1],120=>[5u64,24,3,8,2,4,4,1],240=>[5u64,48,3,16,4,4,4,1],_=>[5u64,96,3,32,4,8,2,4,4,1]}
+    if bound<n {
+        for i in 0..n {f.re2[i]=0.0;f.im2[i]=0.0}
+        for i in 0..(bound+1)/2 {
+            let x=freq[first+2*i*stride]
+            f.im2[rev[i].to_u64()]=0.0+x*t[2*i]
+            f.re2[rev[i].to_u64()]=x*t[2*i+1]+0.0
+        }
+        for i in 0..bound/2 {
+            let j=n-1-i
+            let x=freq[first+(2*i+1)*stride]
+            f.im2[rev[j].to_u64()]=x*t[2*j+1]+(-0.0)
+            f.re2[rev[j].to_u64()]=0.0-x*t[2*j]
+        }
+    } else {
+        let a=first
+        let b=first+stride*(half-1)
+        for i in 0..n {
+            let x1=freq[a]
+            let x2=freq[b]
+            f.im2[rev[i].to_u64()]=x2*t[2*i+1]+x1*t[2*i]
+            f.re2[rev[i].to_u64()]=x1*t[2*i+1]-x2*t[2*i]
+            a+=2*stride
+            b-=2*stride
+        }
     }
-    celt_float_fft_standard(mut f,n)
+    celt_float_fft_planar(mut f.re2,mut f.im2,n,factors)
     for i in 0..n {
         out[60+2*i]=f.im2[i]*t[2*i+1]+f.re2[i]*t[2*i]
         out[60+half-1-2*i]=f.im2[i]*t[2*i]-f.re2[i]*t[2*i+1]
