@@ -134,7 +134,7 @@ priv fn options(args:[str])->Option<Options> {
         } else {return .None}
     }
     if o.duration==0||o.payload==0||o.payload>15000||o.complexity<0||o.complexity>10||o.config.loss<0||o.config.loss>100||o.dred>104||o.osce_bwe&&o.rate!=48000||o.sweep!=0&&o.config.bitrate<=0||o.sweep== -2147483648 {return .None}
-    if (o.res24||o.analysis||o.qext_build)&&!o.fixed||o.fixed&&(o.weights!=""||o.dred!=0||o.osce_bwe||o.sim_loss>=0.0) {return .None}
+    if (o.res24||o.analysis)&&!o.fixed||o.fixed&&(o.weights!=""||o.dred!=0||o.osce_bwe||o.sim_loss>=0.0) {return .None}
     .Some(o)
 }
 
@@ -321,7 +321,7 @@ priv fn DemoDecoder.new(o:Options,w:Option<opus.NeuralWeights>)->Option<DemoDeco
         d.fixed.push(v)
         d.fixed_scratch.push(opus.OpusFixedScratch.new())
     } else {
-        let v=opus.OpusDecoder.new_rate(o.rate,o.channels)?
+        let v=if o.qext_build {opus.OpusDecoder.new_qext(o.rate,o.channels)?} else {opus.OpusDecoder.new_rate(o.rate,o.channels)?}
         if !setup_decoder(mut v,o,w,mut d.dred) {return .None}
         d.float.push(v)
         d.scratch.push(opus.OpusScratch.new())
@@ -414,7 +414,7 @@ priv fn DemoEncoder.new(o:Options,w:Option<opus.NeuralWeights>)->Option<DemoEnco
         e.fixed.push(v)
         e.fixed_scratch.push(opus.OpusFixedEncScratch.new())
     } else {
-        let v=opus.OpusEncoder.new(o.rate,o.channels,o.application)?
+        let v=if o.qext_build {opus.OpusEncoder.new_qext(o.rate,o.channels,o.application)?} else {opus.OpusEncoder.new(o.rate,o.channels,o.application)?}
         if !v.configure_checked(o.config)||!v.set_lsb_depth(depth) {return .None}
         v.set_qext(o.qext)
         if o.dred>0 {

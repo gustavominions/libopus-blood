@@ -21,7 +21,11 @@ fi
 make -s -C "$tmp/opus" -f Makefile.unix -j"${JOBS:-4}" CDEFINES="$defs" libopus.a
 cc -O2 $flags -I"$tmp/opus/include" -I"$tmp/opus/celt" -I"$tmp/opus/silk" -I"$tmp/opus/src" -I"$tmp/opus/dnn" "$tmp/opus/src/opus_demo.c" "$tmp/opus/libopus.a" -lm -o "$tmp/oracle"
 if [ -z "${MODEL:-}" ]; then
+    mkdir "$tmp/standard"
+    git -C "$opus" archive HEAD | tar -x -C "$tmp/standard"
+    make -s -C "$tmp/standard" -f Makefile.unix -j"${JOBS:-4}" CDEFINES='CUSTOM_MODES ENABLE_OPUS_CUSTOM_API' libopus.a
     for mode in TRAINING_DATA EVAL; do
+        cc -O2 -DENABLE_OSCE_$mode -I"$tmp/standard/include" -I"$tmp/standard/celt" -I"$tmp/standard/silk" -I"$tmp/standard/src" -I"$tmp/standard/dnn" "$tmp/standard/src/opus_demo.c" "$tmp/standard/libopus.a" -lm -o "$tmp/standard_$mode"
         cc -O2 $flags -DENABLE_OSCE_$mode -I"$tmp/opus/include" -I"$tmp/opus/celt" -I"$tmp/opus/silk" -I"$tmp/opus/src" -I"$tmp/opus/dnn" "$tmp/opus/src/opus_demo.c" "$tmp/opus/libopus.a" -lm -o "$tmp/oracle_$mode"
     done
 fi
@@ -82,7 +86,7 @@ def pcm(rate,ch,fmt,frames):
 def compare(args,model=False):
     global count,exact,packet_diffs
     ap=[str(p/'oracle'),*args]
-    bp=[str(p/'port'),*args]
+    bp=[str(p/'port'),*args,'-qext_build']
     if model:
         bp+=['-weights',str(p/'weights_blob.bin')]
     c=subprocess.run(ap+[str(src),str(a)],capture_output=True,timeout=30)
@@ -116,7 +120,7 @@ def decode(args):
     x=p/'decoded-a.pcm'
     y=p/'decoded-b.pcm'
     c=subprocess.run([str(p/'oracle'),'-d',*args,str(a),str(x)],capture_output=True,timeout=30)
-    d=subprocess.run([str(p/'port'),'-d',*args,str(b),str(y)],capture_output=True,timeout=30)
+    d=subprocess.run([str(p/'port'),'-d',*args,'-qext_build',str(b),str(y)],capture_output=True,timeout=30)
     assert c.returncode==d.returncode==0,(args,c.stderr,d.stderr)
     check_pcm(x,y,'-24' if '-24' in args else '-f32' if '-f32' in args else '-16',args)
     count+=1
@@ -173,7 +177,7 @@ else:
                 y=p/'dred-b.pcm'
                 args=['-d',str(rate),str(ch),'-loss','20']
                 c=subprocess.run([str(p/'oracle'),*args,str(b),str(x)],capture_output=True,timeout=30)
-                d=subprocess.run([str(p/'port'),*args,'-weights',str(p/'weights_blob.bin'),str(b),str(y)],capture_output=True,timeout=30)
+                d=subprocess.run([str(p/'port'),*args,'-qext_build','-weights',str(p/'weights_blob.bin'),str(b),str(y)],capture_output=True,timeout=30)
                 assert c.returncode==d.returncode==0,(args,c.stderr,d.stderr)
                 check_pcm(x,y,'-16',args)
                 count+=1
@@ -207,10 +211,26 @@ if not (p/'weights_blob.bin').exists():
                      ['-osce_test_bitrate_switching','-osce_test_mode_switching']]]
             for mode,flags in opts:
                 args=['-e','audio',str(rate),str(ch),'24000','-framesize','20',*flags]
-                c=subprocess.run([str(p/('oracle_'+mode)),*args,str(src),str(a)],capture_output=True,timeout=30)
-                d=subprocess.run([str(p/'port'),*args,str(src),str(b)],capture_output=True,timeout=30)
-                assert c.returncode==d.returncode==0 and c.stdout==d.stdout,(args,c.stderr,d.stderr)
-                assert a.read_bytes()==b.read_bytes(),args
-                count+=1;exact+=1
+                for prefix,extra in [('standard_',[]),('oracle_',['-qext_build'])]:
+                    c=subprocess.run([str(p/(prefix+mode)),*args,str(src),str(a)],capture_output=True,timeout=30)
+                    d=subprocess.run([str(p/'port'),*args,*extra,str(src),str(b)],capture_output=True,timeout=30)
+                    assert c.returncode==d.returncode==0 and c.stdout==d.stdout,(args,prefix,c.stderr,d.stderr)
+                    assert a.read_bytes()==b.read_bytes(),(args,prefix)
+                    count+=1;exact+=1
+    r=random.Random(4)
+    pcm(8000,1,'-16',24000)
+    args=['-e','audio','8000','1','24000','-framesize','20','-osce_test_bitrate_switching']
+    for prefix,extra in [('standard_',[]),('oracle_',['-qext_build'])]:
+        c=subprocess.run([str(p/(prefix+'EVAL')),*args,str(src),str(a)],capture_output=True,timeout=30)
+        d=subprocess.run([str(p/'port'),*args,*extra,str(src),str(b)],capture_output=True,timeout=30)
+        assert c.returncode==d.returncode==0 and a.read_bytes()==b.read_bytes(),(args,prefix,c.stderr,d.stderr)
+        count+=1;exact+=1
+        x=p/'decoded-a.pcm'
+        y=p/'decoded-b.pcm'
+        c=subprocess.run([str(p/(prefix+'EVAL')),'-d','8000','1',str(a),str(x)],capture_output=True,timeout=30)
+        d=subprocess.run([str(p/'port'),'-d','8000','1',*extra,str(a),str(y)],capture_output=True,timeout=30)
+        assert c.returncode==d.returncode==0,(prefix,c.stderr,d.stderr)
+        check_pcm(x,y,'-16',prefix)
+        count+=1
 print(count,'native opus_demo outputs,',exact,'exact,',packet_diffs,'different interoperable packet streams; max pcm error',maxerr,'min snr',round(min_snr,2))
 PY
