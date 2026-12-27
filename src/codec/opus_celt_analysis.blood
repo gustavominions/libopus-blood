@@ -538,36 +538,49 @@ priv fn enc_boosts(
     info: OpusInfo,
     lfe: bool,
     surround_boost: [f32],
-    tone: CeltTone,
+    tone: CeltTone, importance:bool, spread:bool, depth:bool,
 ) -> EncBoosts {
-    enc_boosts_mode(CELT_EBAND5MS,CELT_LOGN400,log,log2,old,start,end,chans,lm,lsb,transient,vbr,constrained,bytes,info,lfe,surround_boost,tone)
+    enc_boosts_mode_selected(CELT_EBAND5MS,CELT_LOGN400,log,log2,old,start,end,chans,lm,lsb,transient,vbr,constrained,bytes,info,lfe,surround_boost,tone,importance,spread,depth)
 }
 
 @overflow(wrap)
 priv fn enc_boosts_mode(bands: [i16],logn: [i16],log: [f32],log2: [f32],old: [f32],start: u64,end: u64,chans: u64,lm: u64,lsb: i32,transient: bool,vbr: bool,constrained: bool,bytes: i32,info: OpusInfo,lfe: bool,surround_boost: [f32],tone: CeltTone) -> EncBoosts {
+    enc_boosts_mode_selected(bands,logn,log,log2,old,start,end,chans,lm,lsb,transient,vbr,constrained,bytes,info,lfe,surround_boost,tone,true,true,true)
+}
+
+@overflow(wrap)
+priv fn enc_boosts_mode_selected(bands: [i16],logn: [i16],log: [f32],log2: [f32],old: [f32],start: u64,end: u64,chans: u64,lm: u64,lsb: i32,transient: bool,vbr: bool,constrained: bool,bytes: i32,info: OpusInfo,lfe: bool,surround_boost: [f32],tone: CeltTone,importance:bool,spread:bool,depth:bool) -> EncBoosts {
     let stride=bands.len()-1
     let out = EncBoosts {}
+    if !spread&&!depth&&(lfe||end<3||bytes<30+5*lm.to_i32()) {
+        if importance {for i in start..end {out.importance[i]=13}}
+        return out
+    }
     let floor = [0.0f32;25]
     for i in 0..end {
         let k = (i.to_i32() + 5).to_f32()
         floor[i] = 0.0625 * logn[i].to_f32() + 0.5 + (9 - lsb).to_f32() - CELT_EMEANS[i] + 0.0062 * (k * k)
     }
-    let mask = [0.0f32;25]
-    for i in 0..end {
-        mask[i] = log[i] - floor[i]
-        if chans == 2 { mask[i] = std.f32.max(mask[i], log[stride + i] - floor[i]) }
-        out.depth = std.f32.max(out.depth, mask[i])
-    }
-    let sig = mask
-    for i in 1..end { mask[i] = std.f32.max(mask[i], mask[i - 1] - 2.0) }
-    let i = end - 1
-    while i > 0 {
-        i -= 1
-        mask[i] = std.f32.max(mask[i], mask[i + 1] - 3.0)
-    }
-    for i in 0..end {
-        let smr = sig[i] - std.f32.max(std.f32.max(0.0, out.depth - 12.0), mask[i])
-        out.spread_weight[i] = 32 >> fix_min(5, fix_max(0, -(0.5 + smr).floor().to_i32()))
+    if spread||depth {
+        let mask = [0.0f32;25]
+        for i in 0..end {
+            mask[i] = log[i] - floor[i]
+            if chans == 2 { mask[i] = std.f32.max(mask[i], log[stride + i] - floor[i]) }
+            out.depth = std.f32.max(out.depth, mask[i])
+        }
+        if spread {
+            let sig = mask
+            for i in 1..end { mask[i] = std.f32.max(mask[i], mask[i - 1] - 2.0) }
+            let i = end - 1
+            while i > 0 {
+                i -= 1
+                mask[i] = std.f32.max(mask[i], mask[i + 1] - 3.0)
+            }
+            for i in 0..end {
+                let smr = sig[i] - std.f32.max(std.f32.max(0.0, out.depth - 12.0), mask[i])
+                out.spread_weight[i] = 32 >> fix_min(5, fix_max(0, -(0.5 + smr).floor().to_i32()))
+            }
+        }
     }
     if lfe || end<3 || bytes < 30 + 5 * lm.to_i32() {
         for i in start..end { out.importance[i] = 13 }
@@ -611,7 +624,7 @@ priv fn enc_boosts_mode(bands: [i16],logn: [i16],log: [f32],log2: [f32],old: [f3
             v = std.f32.max(0.0, log[i] - v)
         }
         v = std.f32.max(v,surround_boost[i])
-        out.importance[i] = (0.5 + 13.0 * celt_exp2(std.f32.min(v, 4.0))).floor().to_i32()
+        if importance {out.importance[i]=(0.5+13.0*celt_exp2(std.f32.min(v,4.0))).floor().to_i32()}
         if (!vbr || constrained) && !transient { v *= 0.5 }
         if i < 8 { v *= 2.0 }
         if i >= 12 { v *= 0.5 }

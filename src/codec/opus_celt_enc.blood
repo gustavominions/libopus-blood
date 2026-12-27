@@ -770,10 +770,12 @@ pub fn CeltEncoder.frame(
         }
     }
     let surround = surround_coding_mode(s,CELT_EBAND5MS,chans,hybrid)
-    let boosts = enc_boosts(log, log2, s.s.energy.old, start, end, chans, lm, s.lsb, short, s.vbr, s.constrained, effective, s.s.info, s.lfe, surround.boost[..21],tone)
+    let use_importance=effective>=15*ch&&!hybrid&&s.complexity>=2&&!s.lfe&&tone.strength<0.98
+    let use_spread=!s.lfe&&!hybrid&&!short&&s.complexity>=3&&avail>=10*ch
+    let boosts = enc_boosts(log, log2, s.s.energy.old, start, end, chans, lm, s.lsb, short, s.vbr, s.constrained, effective, s.s.info, s.lfe, surround.boost[..21],tone,use_importance,use_spread,s.vbr&&!hybrid)
     let tf = [0i32; 21]
     let select = false
-    if effective >= 15 * ch && !hybrid && s.complexity >= 2 && !s.lfe && tone.strength<0.98 {
+    if use_importance {
         let price = fix_max(80, 20480 / effective + 2)
         let from = attack.channel * CELT_RIGHT
         select = enc_resolution(k.shape.w[from..from + 960], end, short, price, lm, estimate, boosts.importance, mut tf, mut k.t, mut k.t1)

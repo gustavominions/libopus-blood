@@ -209,10 +209,12 @@ priv fn celt_dynamic_encode_frame(
         }
     }
     let surround=surround_coding_mode(s,mode.bands,chans,hybrid)
-    let boosts = enc_boosts_mode(mode.bands,mode.logn,log,log2,s.s.energy.old,start,end,chans,lm,s.lsb,short,s.vbr,s.constrained,effective,s.s.info,s.lfe,surround.boost,CeltTone {frequency:tone.frequency*scale.to_f32(),strength:tone.strength})
+    let use_importance=effective>=15*ch&&!hybrid&&s.complexity>=2&&!s.lfe&&tone.strength<0.98
+    let use_spread=!s.lfe&&!hybrid&&!short&&s.complexity>=3&&avail>=10*ch
+    let boosts = enc_boosts_mode_selected(mode.bands,mode.logn,log,log2,s.s.energy.old,start,end,chans,lm,s.lsb,short,s.vbr,s.constrained,effective,s.s.info,s.lfe,surround.boost,CeltTone {frequency:tone.frequency*scale.to_f32(),strength:tone.strength},use_importance,use_spread,s.vbr&&!hybrid)
     let tf = [0i32;25]
     let select = false
-    if effective >= 15 * ch && !hybrid && s.complexity >= 2 && !s.lfe && tone.strength<0.98 {
+    if use_importance {
         let price = fix_max(80, 20480 / effective + 2)
         let from = attack.channel * layout
         select = enc_resolution_mode(mode.bands,k.shape.w[from..from+n],end,short,price,lm,estimate,boosts.importance,mut tf,mut k.t,mut k.t1)

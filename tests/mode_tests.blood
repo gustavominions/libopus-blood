@@ -5899,3 +5899,55 @@ test "float peak blocks preserve scalar maxima" {
         }
     }
 }
+
+test "unused boost fields do not affect selected fields" {
+    let seed=0x436b9c2du32
+    let log=[0.0f32;50]
+    let log2=[0.0f32;50]
+    let old=[0.0f32;50]
+    let mask=[0.0f32;25]
+    for rate in [48000u64,96000] {
+        let m=if rate==96000 {celt_mode_new_qext(rate,1920)} else {celt_mode_new(rate,960)}
+        if m is .Some(mode) {
+            let v=celt_mode_view(mode,CELT_STATIC_MODE_TABLES)
+            for lm in 0..mode.max_lm+1 {
+                for chans in [1u64,2] {
+                    for trial in 0..128u64 {
+                        for i in 0..50u64 {
+                            seed=celt_rand(seed)
+                            log[i]=seed.to_i32().to_f32()/67108864.0
+                            seed=celt_rand(seed)
+                            log2[i]=log[i]+seed.to_i32().to_f32()/536870912.0
+                            seed=celt_rand(seed)
+                            old[i]=seed.to_i32().to_f32()/67108864.0
+                        }
+                        for i in 0..25u64 {seed=celt_rand(seed);mask[i]=seed.to_i32().to_f32()/536870912.0}
+                        let info=OpusInfo {valid:trial%2==0,leak:[37u8;19]}
+                        let start=if trial%4==0 {1u64} else {0}
+                        let end=if trial%8==0 {2u64} else {mode.effective}
+                        let tone=CeltTone {frequency:0.09+trial.to_f32()/64.0,strength:if trial%2==0 {0.995} else {0.2}}
+                        let bytes=[10i32,29,45,100,480][trial%5]
+                        let vbr=trial%3==0
+                        let transient=trial%4==0
+                        let lfe=trial%7==0
+                        let lsb=8+(trial%17).to_i32()
+                        let a=enc_boosts_mode(v.bands,v.logn,log,log2,old,start,end,chans,lm,lsb,transient,vbr,true,bytes,info,lfe,mask,tone)
+                        for flags in 0..8u64 {
+                            let imp=flags&1!=0
+                            let spread=flags&2!=0
+                            let depth=flags&4!=0
+                            let b=enc_boosts_mode_selected(v.bands,v.logn,log,log2,old,start,end,chans,lm,lsb,transient,vbr,true,bytes,info,lfe,mask,tone,imp,spread,depth)
+                            assert a.total==b.total
+                            if spread||depth {assert a.depth.to_bits()==b.depth.to_bits()}
+                            for i in 0..25u64 {
+                                assert a.offsets[i]==b.offsets[i]
+                                if imp {assert a.importance[i]==b.importance[i]}
+                                if spread {assert a.spread_weight[i]==b.spread_weight[i]}
+                            }
+                        }
+                    }
+                }
+            }
+        } else {assert false}
+    }
+}
