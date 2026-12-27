@@ -2223,6 +2223,10 @@ priv fn fixed_surround_reuse_test()->bool {
             let before=std.perf.heap_allocs()
             let n=if i%2==0 {e.encode_float_into(f,mut out)} else {e.encode24_into(r,mut out)}
             if n.is_none() {return false}
+            if i%2==0 {
+                if res24 {for j in 0..f.len() {if e.mixed[j]!=opus_to_i24(f[j]) {return false}}}
+                else {for j in 0..f.len() {if e.surround16[j]!=opus_to_i16(f[j]).to_i16() {return false}}}
+            }
             if i>=4&&std.perf.heap_allocs()!=before {return false}
         }
     }

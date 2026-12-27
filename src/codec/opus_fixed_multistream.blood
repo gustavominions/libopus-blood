@@ -741,7 +741,8 @@ priv fn fixed_project_mix_input(projection:[i16],dimension:u64,channels:u64,pcm:
         while i+4<=samples {
             let at=i*channels
             project_mix_float4(projection,dimension,fp[at..at+4*channels],mut f[..4*channels],1.0,1.0/32768.0)
-            for j in 0..4*channels {out[at+j]=if res24 {opus_to_i24(f[j])} else {opus_to_i16(f[j])}}
+            if res24 {opus_convert24(f[..4*channels],mut out[at..at+4*channels])}
+            else {for j in 0..4*channels {out[at+j]=opus_to_i16(f[j])}}
             i+=4
         }
     } else if !res.is_empty() {
@@ -755,7 +756,8 @@ priv fn fixed_project_mix_input(projection:[i16],dimension:u64,channels:u64,pcm:
         let at=i*channels
         if !fp.is_empty() {
             project_mix_float(projection,dimension,fp[at..at+channels],mut f[..channels],1.0,1.0/32768.0)
-            for col in 0..channels {out[at+col]=if res24 {opus_to_i24(f[col])} else {opus_to_i16(f[col])}}
+            if res24 {opus_convert24(f[..channels],mut out[at..at+channels])}
+            else {for col in 0..channels {out[at+col]=opus_to_i16(f[col])}}
         } else if !res.is_empty() {
             fixed_project_mix_encode24(projection,dimension,res[at..at+channels],mut out[at..at+channels],res24)
         } else {
@@ -802,7 +804,16 @@ priv fn fixed_multi_encode_parallel_into(mut e:OpusFixedMultiEncoder,pcm:[i16],r
     if samples<64||e.streams<minimum {return fixed_multi_encode_mixed_into(mut e,pcm,res,fp,projection,dimension,false,mut out)}
     for i in 0..std.num.min(fp.len(),samples*channels) {if !fp[i].is_finite() {return .None}}
     fixed_multi_prepare_surround_parallel(mut e,samples,pcm,res,fp)
-    if dimension==0 {return fixed_multi_encode_streams_parallel_into(mut e,pcm,res,fp,length,samples,false,mut out)}
+    if dimension==0 {
+        let converted=e.family==1&&e.channels>2&&e.application!=.SilkOnly&&!fp.is_empty()
+        if converted&&!e.res24 {
+            let cached=std.mem.take(mut e.surround16)
+            let result=fixed_multi_encode_streams_parallel_into(mut e,cached[..samples*channels],res,fp,length,samples,false,mut out)
+            e.surround16=cached
+            return result
+        }
+        return fixed_multi_encode_streams_parallel_into(mut e,pcm,res,fp,length,samples,converted,mut out)
+    }
     if e.mixed.len()<samples*channels {e.mixed=Vec.filled(samples*channels,0i32)}
     if channels<64 {
         fixed_project_mix_input(projection,dimension,channels,pcm,res,fp,e.res24,mut e.mixed[..samples*channels])
@@ -839,7 +850,7 @@ priv fn fixed_multi_prepare_stream(mut k:OpusFixedEncScratch,enc:OpusFixedEncode
         for i in 0..samples {
             let at=i*channels+source
             k.input[i*coded+channel]=if projected {mixed[at]}
-                else if !fp.is_empty() {if res24 {opus_to_i24(fp[at])} else {opus_to_i16(fp[at])}}
+                else if !fp.is_empty() {if res24 {opus_to_i24(fp[at])} else if !pcm.is_empty() {pcm[at].to_i32()} else {opus_to_i16(fp[at])}}
                 else if !res.is_empty() {if res24 {fix_limit(res[at],-16777216,16777216)} else {opus_fixed_res16(fix_limit(res[at],-16777216,16777216),true).to_i32()}}
                 else {pcm[at].to_i32()<<if res24 {8} else {0}}
         }
@@ -1058,11 +1069,11 @@ priv fn fixed_surround_convert(mut e:OpusFixedMultiEncoder,samples:u64,res:[i32]
     if !fp.is_empty() {
         if e.res24 {
             if e.mixed.len()<n {e.mixed=Vec.filled(n,0i32)}
-            for i in 0..n {e.mixed[i]=opus_to_i24(fp[i])}
+            opus_convert24(fp[..n],mut e.mixed[..n])
             return 2
         }
         if e.surround16.len()<n {e.surround16=Vec.filled(n,0i16)}
-        for i in 0..n {e.surround16[i]=opus_to_i16(fp[i]).to_i16()}
+        opus_convert16(fp[..n],mut e.surround16[..n])
         return 3
     }
     if res.is_empty() {return 0}
@@ -1118,8 +1129,11 @@ priv fn fixed_multi_encode_mixed_into(mut e:OpusFixedMultiEncoder,pcm:[i16],res:
         let bytes = (target.to_i64() * samples.to_i64() + 4 * e.rate.to_i64()) / (8 * e.rate.to_i64())
         budget = std.num.min(budget, std.num.max(minimum, bytes.to_u64()))
     }
-    let mixed=dimension!=0&&e.channels>=8
-    if mixed&&!ready {
+    let projected=dimension!=0&&e.channels>=8
+    let converted=dimension==0&&e.family==1&&e.channels>2&&e.application!=.SilkOnly&&!fp.is_empty()
+    let mixed=projected||(converted&&e.res24)
+    let prepared=mixed||converted
+    if projected&&!ready {
         if e.mixed.len()<samples*e.channels {e.mixed=Vec.filled(samples*e.channels,0i32)}
         fixed_project_mix_input(projection,dimension,e.channels,pcm,res,fp,e.res24,mut e.mixed[..samples*e.channels])
     }
@@ -1133,8 +1147,9 @@ priv fn fixed_multi_encode_mixed_into(mut e:OpusFixedMultiEncoder,pcm:[i16],res:
     for stream in 0..e.streams {
         let coded: u64 = if stream < e.coupled { 2 } else { 1 }
         let first = if stream < e.coupled { 2 * stream } else { stream + e.coupled }
-        if mixed {
-            if !fixed_multi_prepare_stream(mut e.scratch[0],e.encoders[stream].state,samples,e.channels,e.sources,first,coded,e.mixed,pcm,res,fp,length,e.rate,e.res24,true) {return .None}
+        if prepared {
+            let input=if converted&&!e.res24 {e.surround16[..samples*e.channels]} else {pcm}
+            if !fixed_multi_prepare_stream(mut e.scratch[0],e.encoders[stream].state,samples,e.channels,e.sources,first,coded,e.mixed,input,res,fp,length,e.rate,e.res24,mixed) {return .None}
         } else {
             fixed_enc_input_prepare(mut e.scratch[0],samples*coded)
             for channel in 0..coded {
@@ -1167,8 +1182,8 @@ priv fn fixed_multi_encode_mixed_into(mut e:OpusFixedMultiEncoder,pcm:[i16],res:
                 }
             }
         }
-        if !mixed {e.scratch[0].analysis_input.clear()}
-        if !mixed&&fixed_enc_analysis_active(e.encoders[stream]) {
+        if !prepared {e.scratch[0].analysis_input.clear()}
+        if !prepared&&fixed_enc_analysis_active(e.encoders[stream]) {
             let count=std.num.min(length/e.channels,95*e.rate/50)
             for i in 0..count {
                 for channel in 0..coded {

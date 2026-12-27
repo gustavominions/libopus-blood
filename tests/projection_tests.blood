@@ -779,3 +779,26 @@ test "float projection qext constructors retain per-stream precision" {
         for j in 0..3840u64 {assert x[j]==y[j]}
     }
 }
+
+test "fixed projection float conversion preserves scalar rounding" {
+    let seed:u32=0x7319c421
+    for rows in [1u64,4,9,16,36,169,255] {
+        let dim=rows+2
+        let coeff=Vec.filled(dim*rows,0i16)
+        let fp=Vec.filled(9*rows,0.0f32)
+        let result=Vec.filled(9*rows,0i32)
+        let mixed=Vec.filled(rows,0.0f32)
+        for j in 0..coeff.len() {seed=celt_rand(seed);coeff[j]=seed.to_i16()}
+        for j in 0..fp.len() {seed=celt_rand(seed);fp[j]=seed.to_i32().to_f32()/536870912.0}
+        for res24 in [false,true] {
+            fixed_project_mix_input(coeff,dim,rows,[],[],fp,res24,mut result)
+            for i in 0..9u64 {
+                let at=i*rows
+                project_mix_float(coeff,dim,fp[at..at+rows],mut mixed,1.0,1.0/32768.0)
+                for j in 0..rows {
+                    assert result[at+j]==if res24 {opus_to_i24(mixed[j])} else {opus_to_i16(mixed[j])}
+                }
+            }
+        }
+    }
+}
