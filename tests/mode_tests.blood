@@ -2332,6 +2332,31 @@ priv fn fixed_fine_correlation_test()->bool {
     true
 }
 
+test "fixed coarse pitch ranking matches scalar energy" {
+    let seed=0x2a4b9c17u32
+    let y=[0i16;1280]
+    let xcorr=[0i32;1024]
+    for n in [9u64,30,60,120] {
+        for m in [7u64,8,31,244,489,979] {
+            for trial in 0..32u64 {
+                for j in 0..n+m {
+                    seed=celt_rand(seed)
+                    y[j]=(seed.to_i16().to_i32()>>4).to_i16()
+                }
+                let top=1i32
+                for j in 0..m {
+                    seed=celt_rand(seed)
+                    xcorr[j]=seed.to_i32()>>(trial%17).to_i32()
+                    top=fix_max(top,xcorr[j])
+                }
+                let (a,b)=celt_fixed_pitch_best(xcorr[..m],y[..n+m],n,0,top)
+                let (c,d)=celt_fixed_pitch_coarse_best(xcorr[..m],y[..n+m],n,top)
+                assert a==c&&b==d
+            }
+        }
+    }
+}
+
 test "fixed pitch fine correlation vectors match scalar" {
     assert fixed_fine_correlation_test()
 }
