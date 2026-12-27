@@ -3113,6 +3113,47 @@ test "float celt caps energy prediction after loss" {
 }
 
 @overflow(wrap)
+priv fn fixed_comb_sample(x:[i32],at:u64,i:u64,a:CeltFixedComb,b:CeltFixedComb,w:[i16])->i32 {
+    if a.gain==0&&b.gain==0 {return x[at]}
+    let t0=std.num.max(a.period,15)
+    let t1=std.num.max(b.period,15)
+    let g0=celt_fixed_comb_gains(a)
+    let g1=celt_fixed_comb_gains(b)
+    if i<w.len() {return celt_fixed_comb_fade(x,at,t0,t1,g0,g1,w[i].to_i32())}
+    if b.gain==0 {return x[at]}
+    celt_fixed_sig_sat(x[at]+celt_fixed_comb_tap(x,at,t1,g1)-1)
+}
+
+test "fixed comb blocks match scalar samples" {
+    let seed=0x4d28731au32
+    let x=[0i32;2048]
+    let ref=[0i32;2048]
+    let y=[0i32;400]
+    let win=CELT_FIX_WINDOW120[..]
+    for trial in 0..256u64 {
+        let at=1024u64
+        let n=win.len()+trial
+        let a=CeltFixedComb {period:15+trial%61,gain:if trial%4==0 {0} else {(trial%9).to_i32()*4096-16384},tapset:trial%3}
+        let b=if trial%7==0 {a} else {CeltFixedComb {period:15+trial*11%721,gain:if trial%5==0 {0} else {(trial%9).to_i32()*4096-16384},tapset:trial/3%3}}
+        for i in 0..at+n {
+            seed=celt_rand(seed)
+            x[i]=if trial%2==0 {seed.to_i32()} else {seed.to_i32()>>6}
+            ref[i]=x[i]
+        }
+        let same=a.period==b.period&&a.gain==b.gain&&a.tapset==b.tapset
+        for len in [0u64,7,13,120] {
+            let w=if same {win[..0]} else {win[..len]}
+            celt_fixed_comb_copy(mut y,x,at,n,a,b,win[..len])
+            for i in 0..n {assert y[i]==fixed_comb_sample(x,at+i,i,a,b,w)}
+        }
+        let w=if same {win[..0]} else {win}
+        for i in 0..n {ref[at+i]=fixed_comb_sample(ref,at+i,i,a,b,w)}
+        celt_fixed_comb(mut x,at,n,a,b,win)
+        for i in 0..n {assert x[at+i]==ref[at+i]}
+    }
+}
+
+@overflow(wrap)
 priv fn qext_comb_reference(x:[i32],at:u64,t:u64,g:[i32;3],scale:u64)->i32 {
     let p=at-t*scale
     celt_qext_p31(g[0],x[p])+celt_qext_p31(g[1],x[p-scale]+x[p+scale])+celt_qext_p31(g[2],x[p-2*scale]+x[p+2*scale])
