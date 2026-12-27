@@ -291,6 +291,36 @@ priv fn dred_laplace_encode(mut r:OpusRangeEnc,value:i32,p0:i32,decay:i32) {
 }
 
 @overflow(wrap)
+priv fn dred_decode_magnitude(mut r:OpusRange,t:[u16])->i32 {
+    let q=r.rng>>15
+    let d=r.val
+    let a=q*t[0].to_u32()
+    if d>=a {
+        r.val=d-a
+        r.rng-=a
+        range_normalize(mut r)
+        return 0
+    }
+    let b=q*t[1].to_u32()
+    if d>=b {
+        r.val=d-b
+        r.rng=a-b
+        range_normalize(mut r)
+        return 1
+    }
+    let v=if d>=q*t[3].to_u32() {
+        if d>=q*t[2].to_u32() {2u64} else {3u64}
+    } else if d>=q*t[5].to_u32() {
+        if d>=q*t[4].to_u32() {4u64} else {5u64}
+    } else {if d>=q*t[6].to_u32() {6u64} else {7u64}}
+    let low=q*t[v].to_u32()
+    r.val=d-low
+    r.rng=q*t[v-1].to_u32()-low
+    range_normalize(mut r)
+    v.to_i32()
+}
+
+@overflow(wrap)
 priv fn dred_laplace_decode(mut r:OpusRange,p0:i32,decay:i32) -> i32 {
     let p=32768-p0
     let s=r.icdf16([p.to_u16(),(p>>1).to_u16(),0u16],0,15)
@@ -298,7 +328,7 @@ priv fn dred_laplace_decode(mut r:OpusRange,p0:i32,decay:i32) -> i32 {
     let t=dred_laplace_table(decay)
     let value:i32=1
     loop {
-        let v=r.icdf16(t,0,15)
+        let v=dred_decode_magnitude(mut r,t)
         value=fix_min(1024,value+v)
         if v!=7 {break}
     }

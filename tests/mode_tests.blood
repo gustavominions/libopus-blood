@@ -4462,3 +4462,57 @@ test "dred laplace q8 table matches recurrence" {
         assert dred_laplace_table(decay)==ref
     }
 }
+
+@overflow(wrap)
+priv fn dred_laplace_encode_ref(mut r:OpusRangeEnc,value:i32,p0:i32,decay:i32) {
+    let p=32768-p0
+    r.icdf16(if value==0 {0} else if value>0 {1} else {2},[p.to_u16(),(p>>1).to_u16(),0u16],0,15)
+    let q=fix_abs(value)
+    if q==0 {return}
+    let t=dred_laplace_table(decay)
+    q-=1
+    while q>=0 {r.icdf16(fix_min(q,7),t,0,15);q-=7}
+}
+
+@overflow(wrap)
+priv fn dred_laplace_decode_ref(mut r:OpusRange,p0:i32,decay:i32)->i32 {
+    let p=32768-p0
+    let s=r.icdf16([p.to_u16(),(p>>1).to_u16(),0u16],0,15)
+    if s==0 {return 0}
+    let t=dred_laplace_table(decay)
+    let value:i32=1
+    loop {
+        let v=r.icdf16(t,0,15)
+        value=fix_min(1024,value+v)
+        if v!=7 {break}
+    }
+    if s==1 {value} else {-value}
+}
+
+test "dred laplace branches preserve range state" {
+    let seed=0x1c6e3da9u32
+    let q=[0i32;24]
+    let p0=[0i32;24]
+    let decay=[0i32;24]
+    for trial in 0..256u64 {
+        let a=OpusRangeEnc.new(512)
+        let b=OpusRangeEnc.new(512)
+        for i in 0..24u64 {
+            seed=celt_rand(seed);q[i]=if i%3==0 {0} else {(seed%129).to_i32()-64}
+            seed=celt_rand(seed);p0[i]=128*(1+(seed%254).to_i32())
+            seed=celt_rand(seed);decay[i]=128*(1+(seed%255).to_i32())
+            dred_laplace_encode(mut a,q[i],p0[i],decay[i])
+            dred_laplace_encode_ref(mut b,q[i],p0[i],decay[i])
+            assert a.s.rng==b.s.rng&&a.s.val==b.s.val&&a.s.offs==b.s.offs&&a.s.rem==b.s.rem&&a.s.total_bits==b.s.total_bits
+        }
+        a.finish();b.finish()
+        assert !a.s.error&&!b.s.error&&a.buf[..512]==b.buf[..512]
+        let d=OpusRange.new(a.buf[..512])
+        let e=OpusRange.new(b.buf[..512])
+        for i in 0..24u64 {
+            let x=dred_laplace_decode(mut d,p0[i],decay[i])
+            let y=dred_laplace_decode_ref(mut e,p0[i],decay[i])
+            assert x==q[i]&&x==y&&d.rng==e.rng&&d.val==e.val&&d.offs==e.offs&&d.total_bits==e.total_bits
+        }
+    }
+}
