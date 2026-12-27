@@ -5203,3 +5203,87 @@ priv fn float_undouble_energy_test()->bool {
 test "float undouble energy blocks preserve scalar order" {
     assert float_undouble_energy_test()
 }
+
+@overflow(wrap)
+priv fn fixed_pitch_reference(a:[i16],b:[i16])->i32 {
+    let v=0i32
+    for j in 0..a.len() {v+=a[j].to_i32()*b[j].to_i32()}
+    v
+}
+
+test "fixed pitch dot and coarse correlations wrap exactly" {
+    let seed=0x9a7c56efu32
+    let a=[0i16;512]
+    let b=[0i16;1024]
+    let corr=[0i32;512]
+    for n in [1u64,15,16,17,30,60,120,240,480,512] {
+        for lags in [1u64,3,4,5,9,37,128,511] {
+            for trial in 0..16u64 {
+                for i in 0..n {
+                    seed=celt_rand(seed)
+                    a[i]=if trial==0 {-32768} else {seed.to_i16()}
+                }
+                for i in 0..n+lags {
+                    seed=celt_rand(seed)
+                    b[i]=if trial==0 {-32768} else {seed.to_i16()}
+                }
+                let maxcorr=celt_fixed_pitch_coarse4(a[..n],b,mut corr[..lags])
+                let max_ref=1i32
+                for i in 0..lags {
+                    let v=fixed_pitch_reference(a[..n],b[i..i+n])
+                    assert corr[i]==v
+                    assert celt_fixed_pitch_dot(a[..n],b[i..i+n])==v
+                    max_ref=fix_max(max_ref,v)
+                }
+                assert maxcorr==max_ref
+            }
+        }
+    }
+}
+
+@overflow(wrap)
+priv fn fixed_pitch_rank_reference(xcorr:[i32],y:[i16],n:u64,sh:i32,maxcorr:i32) -> (u64,u64) {
+    let xshift=celt_fix_logi(maxcorr)-14
+    let num=[-1i32;2]
+    let den=[0i32;2]
+    let best=[0u64,1]
+    let sy:i32=1
+    for j in 0..n { sy+=(y[j].to_i32()*y[j].to_i32())>>sh }
+    for i in 0..xcorr.len() {
+        if xcorr[i]>0 {
+            let v=celt_fix_shift(xcorr[i],xshift).to_i16().to_i32()
+            let q=celt_fix_q15(v,v)
+            if celt_fix_mul16(q,den[1])>celt_fix_mul16(num[1],sy) {
+                if celt_fix_mul16(q,den[0])>celt_fix_mul16(num[0],sy) {
+                    num[1]=num[0]; den[1]=den[0]; best[1]=best[0]
+                    num[0]=q; den[0]=sy; best[0]=i
+                } else { num[1]=q; den[1]=sy; best[1]=i }
+            }
+        }
+        sy+=((y[i+n].to_i32()*y[i+n].to_i32())>>sh)-((y[i].to_i32()*y[i].to_i32())>>sh)
+        sy=fix_max(1,sy)
+    }
+    (best[0],best[1])
+}
+
+test "fixed pitch rank preserves clamped rolling energy" {
+    let seed=0xd19ac27bu32
+    let y=[0i16;1024]
+    let corr=[0i32;512]
+    for n in [1u64,15,16,17,30,60,120,240,480,512] {
+        for lags in [2u64,7,8,9,17,37,128,511] {
+            for sh in [0i32,1,3,7,15,30] {
+                for trial in 0..16u64 {
+                    for i in 0..n+lags {seed=celt_rand(seed);y[i]=if trial==0 {-32768} else {seed.to_i16()}}
+                    let maxcorr=1i32
+                    for i in 0..lags {
+                        seed=celt_rand(seed)
+                        corr[i]=if trial%4==0&&i%9!=0 {0} else {seed.to_i32()}
+                        maxcorr=fix_max(maxcorr,corr[i])
+                    }
+                    assert celt_fixed_pitch_best(corr[..lags],y,n,sh,maxcorr)==fixed_pitch_rank_reference(corr[..lags],y,n,sh,maxcorr)
+                }
+            }
+        }
+    }
+}
