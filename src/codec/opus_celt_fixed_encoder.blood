@@ -78,6 +78,14 @@ priv fn celt_fixed_encoder_copy_plain(mut dst:CeltFixedEncoder,src:CeltFixedEnco
     dst.pf.pending_n=src.pf.pending_n
     dst.pf.pending_scale=src.pf.pending_scale
     dst.pf.pending_chans=src.pf.pending_chans
+    dst.pf.pitch_cache_len=src.pf.pitch_cache_len
+    dst.pf.pitch_cache_shift=src.pf.pitch_cache_shift
+    dst.pf.pitch_cache_chans=src.pf.pitch_cache_chans
+    if src.pf.pitch_cache_len!=0 {
+        celt_fixed_pitch_copy16(mut dst.pf.pitch_cache[..src.pf.pitch_cache_len],src.pf.pitch_cache[..src.pf.pitch_cache_len])
+        let blocks=src.pf.pitch_cache_len/4
+        fixed_multi_copy(mut dst.pf.pitch_peaks[..blocks],src.pf.pitch_peaks[..blocks])
+    }
 }
 
 priv fn celt_fixed_encoder_snapshot(mut dst:CeltFixedEncoder,src:CeltFixedEncoder) {
@@ -99,6 +107,7 @@ priv fn celt_fixed_encoder_commit(mut dst:CeltFixedEncoder,mut tx:CeltFixedEncod
     let pending=std.mem.take(mut tx.pf.pending_input)
     tx.pf.pending_input=std.mem.replace(mut dst.pf.pending_input,move pending)
     tx.pf.history_len=old_history
+    tx.pf.pitch_cache_len=0
 }
 
 priv struct CeltFixedEncScratch {

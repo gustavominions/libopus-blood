@@ -152,26 +152,37 @@ priv fn celt_fixed_pitch_peak(x:[i32])->i32 {
 
 @inline(always)
 @overflow(wrap)
-priv fn celt_fixed_pitch_downsample_mode(left:[i32],right:[i32],mut lp:[i16],factor:u64) {
+priv fn celt_fixed_pitch_shift(left:[i32],right:[i32],n:u64)->i32 {
+    let peak=celt_fixed_pitch_peak(left[..n])
+    if right.len()!=0 {peak=fix_max(peak,celt_fixed_pitch_peak(right[..n]))}
+    fix_max(0,celt_fix_logi(peak)-10)+if right.len()!=0 {1} else {0}
+}
+
+@inline(always)
+@overflow(wrap)
+priv fn celt_fixed_pitch_raw(left:[i32],right:[i32],mut lp:[i16],factor:u64,start:u64,sh:i32) {
     let offset=factor/2
     let n=lp.len()
-    let peak=celt_fixed_pitch_peak(left[..factor*n])
-    if right.len()!=0 {peak=fix_max(peak,celt_fixed_pitch_peak(right[..factor*n]))}
-    let sh=fix_max(0,celt_fix_logi(peak)-10)+if right.len()!=0 {1} else {0}
-    if n>0 {
-        lp[0]=((left[0]>>(sh+1))+(left[offset]>>(sh+2))).to_i16()
-        for i in 1..n {
+    if n==0 {return}
+    lp[0]=((left[0]>>(sh+1))+(left[offset]>>(sh+2))).to_i16()
+    if right.len()!=0 {
+        lp[0]=(lp[0].to_i32()+(right[0]>>(sh+1))+(right[offset]>>(sh+2))).to_i16()
+        for i in std.num.max(1,start)..n {
+            let k=factor*i
+            lp[i]=((left[k]>>(sh+1))+(left[k-offset]>>(sh+2))+(left[k+offset]>>(sh+2))+(right[k]>>(sh+1))+(right[k-offset]>>(sh+2))+(right[k+offset]>>(sh+2))).to_i16()
+        }
+    } else {
+        for i in std.num.max(1,start)..n {
             let k=factor*i
             lp[i]=((left[k]>>(sh+1))+(left[k-offset]>>(sh+2))+(left[k+offset]>>(sh+2))).to_i16()
         }
-        if right.len()!=0 {
-            lp[0]=(lp[0].to_i32()+(right[0]>>(sh+1))+(right[offset]>>(sh+2))).to_i16()
-            for i in 1..n {
-                let k=factor*i
-                lp[i]=(lp[i].to_i32()+(right[k]>>(sh+1))+(right[k-offset]>>(sh+2))+(right[k+offset]>>(sh+2))).to_i16()
-            }
-        }
     }
+}
+
+@inline(always)
+@overflow(wrap)
+priv fn celt_fixed_pitch_whiten(mut lp:[i16]) {
+    let n=lp.len()
     let ac=[0i32;5]
     let _=celt_fixed_autocorr(lp,[],mut ac)
     celt_fixed_lpc_window(mut ac)
@@ -201,6 +212,15 @@ priv fn celt_fixed_pitch_downsample_mode(left:[i32],right:[i32],mut lp:[i16],fac
         for j in 0..i {v+=coef[j]*lp[i-j-1].to_i32()}
         lp[i]=celt_fix_pshr(v,12).to_i16()
     }
+}
+
+
+@inline(always)
+@overflow(wrap)
+priv fn celt_fixed_pitch_downsample_mode(left:[i32],right:[i32],mut lp:[i16],factor:u64) {
+    let sh=celt_fixed_pitch_shift(left,right,factor*lp.len())
+    celt_fixed_pitch_raw(left,right,mut lp,factor,0,sh)
+    celt_fixed_pitch_whiten(mut lp)
 }
 
 @inline(always)

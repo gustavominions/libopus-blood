@@ -4943,3 +4943,28 @@ test "silk nearest scalar preserves binary tie rounding" {
         if x>=-16777216.0&&x<=16777216.0 {assert fix_nearest(x)==silk_round_scalar_ref(x)}
     }
 }
+
+test "fixed pitch cache preserves every sliding window" {
+    let seed=0x9143a67du32
+    for scale in [1u64,2] {for chans in [1u64,2] {
+        let history=1024*scale
+        let x=[0i32;3968];let y=[0i32;3968]
+        let a=[0i16;1984];let b=[0i16;1984]
+        let st=CeltFixedPrefilter {}
+        for i in 0..history {seed=celt_rand(seed);x[i]=seed.to_i32()>>6;seed=celt_rand(seed);y[i]=seed.to_i32()>>6}
+        for t in 0..96u64 {
+            let n=scale*[120u64,240,480,960,60,61][t%6]
+            let span=history+n
+            for i in history..span {
+                seed=celt_rand(seed);x[i]=seed.to_i32()>>((t/7)%12+3).to_i32()
+                seed=celt_rand(seed);y[i]=seed.to_i32()>>((t/7)%12+3).to_i32()
+            }
+            let right=if chans==2 {y[..span]} else {y[..0]}
+            if t%13==0 {st.pitch_cache_len=0}
+            celt_fixed_pitch_cached(mut st,x[..span],right,mut a[..span/2],history,n,chans)
+            celt_fixed_pitch_downsample(x[..span],right,mut b[..span/2])
+            for i in 0..span/2 {assert a[i]==b[i]}
+            for i in 0..history {x[i]=x[n+i];y[i]=y[n+i]}
+        }
+    }}
+}

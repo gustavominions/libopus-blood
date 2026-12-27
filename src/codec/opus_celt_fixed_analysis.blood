@@ -427,6 +427,11 @@ priv struct CeltFixedPrefilter {
     pending_n:u64=0
     pending_scale:u64=1
     pending_chans:u64=1
+    pitch_cache:[i16;1024]=[0;1024]
+    pitch_peaks:[i32;256]=[0;256]
+    pitch_cache_len:u64=0
+    pitch_cache_shift:i32=0
+    pitch_cache_chans:u64=0
     comb:CeltFixedComb=CeltFixedComb {period:0}
 }
 
@@ -440,12 +445,14 @@ priv fn celt_fixed_prefilter_prepare(mut s:CeltFixedPrefilter,mode:CeltModeView,
         fixed_multi_copy(mut next[history..history+old_overlap],s.mem[s.history_len..])
         s.mem=next
         s.history_len=history
+        s.pitch_cache_len=0
     }
 }
 
 priv fn celt_fixed_prefilter_reset(mut s:CeltFixedPrefilter) {
     s.mem.items.fill(0)
     s.pending_n=0
+    s.pitch_cache_len=0
     s.comb=CeltFixedComb {period:0}
 }
 
@@ -489,6 +496,51 @@ priv fn celt_fixed_prefilter_gather(s:CeltFixedPrefilter,mut k:CeltFixedPrefilte
         fixed_multi_copy(mut k.pre[c*span..c*span+history],s.mem[c*history..(c+1)*history])
         fixed_multi_copy(mut k.pre[c*span+history..(c+1)*span],input[c*stride+overlap..(c+1)*stride])
     }
+}
+
+priv fn celt_fixed_pitch_copy16(mut to:[i16],from:[i16]) {let _=to.copy_from(from)}
+
+@overflow(wrap)
+priv fn celt_fixed_pitch_cached_peak(mut s:CeltFixedPrefilter,left:[i32],right:[i32],history:u64,n:u64,valid:bool)->i32 {
+    let hb=history/8;let nb=n/8
+    let peak=1i32
+    let start=0u64
+    if valid {
+        for j in 0..hb {peak=fix_max(peak,s.pitch_peaks[j])}
+        if nb<hb {for j in 0..hb-nb {s.pitch_peaks[j]=s.pitch_peaks[j+nb]}}
+        start=hb
+    }
+    for j in start..hb+nb {
+        let at=8*j
+        let v=fixed_abs8(std.simd.i32x8.load_slice(left,at))
+        if right.len()!=0 {v=std.simd.i32x8.max(v,fixed_abs8(std.simd.i32x8.load_slice(right,at)))}
+        let a=std.simd.i32x8.to_array(v)
+        let p=1i32
+        for x in a {p=fix_max(p,x)}
+        peak=fix_max(peak,p)
+        if j>=nb {s.pitch_peaks[j-nb]=p}
+    }
+    peak
+}
+
+@overflow(wrap)
+priv fn celt_fixed_pitch_cached(mut s:CeltFixedPrefilter,left:[i32],right:[i32],mut lp:[i16],history:u64,n:u64,chans:u64) {
+    if n%8!=0 {s.pitch_cache_len=0;celt_fixed_pitch_downsample(left,right,mut lp);return}
+    let len=history/2
+    let valid=s.pitch_cache_len==len&&s.pitch_cache_chans==chans
+    let peak=celt_fixed_pitch_cached_peak(mut s,left,right,history,n,valid)
+    let sh=fix_max(0,celt_fix_logi(peak)-10)+if chans==2 {1} else {0}
+    let start=0u64
+    if valid&&s.pitch_cache_shift==sh {
+        celt_fixed_pitch_copy16(mut lp[..len],s.pitch_cache[..len])
+        start=len
+    }
+    celt_fixed_pitch_raw(left,right,mut lp,2,start,sh)
+    celt_fixed_pitch_copy16(mut s.pitch_cache[..len],lp[n/2..n/2+len])
+    s.pitch_cache_len=len
+    s.pitch_cache_shift=sh
+    s.pitch_cache_chans=chans
+    celt_fixed_pitch_whiten(mut lp)
 }
 
 @overflow(wrap)
@@ -538,6 +590,7 @@ priv fn celt_fixed_prefilter_impl(mode:CeltModeView,m:CeltFixedMdct,mut s:CeltFi
     let stride=n+mode.overlap
     let overlap=mode.overlap
     let gathered=enabled&&tone.strength<=531502208&&complexity>=5
+    if !gathered||deferred {s.pitch_cache_len=0}
     let period:u64=15
     let gain:i32=0
     if enabled && tone.strength>531502208 {
@@ -559,7 +612,7 @@ priv fn celt_fixed_prefilter_impl(mode:CeltModeView,m:CeltFixedMdct,mut s:CeltFi
         } else {
             celt_fixed_prefilter_gather(s,mut k,input,history,span,stride,overlap,chans)
             let right=if chans==2 {k.pre[span..2*span]} else {k.pre[..0]}
-            celt_fixed_pitch_downsample(k.pre[..span],right,mut k.lp[..span/2])
+            celt_fixed_pitch_cached(mut s,k.pre[..span],right,mut k.lp[..span/2],history,n,chans)
             let p=history-celt_fixed_pitch_search(k.lp[history/2..span/2],k.lp[..span/2],n,979*scale)
             let (lag,g)=celt_fixed_pitch_undouble(k.lp[..span/2],history,15*scale,n,p,s.comb.period,s.comb.gain)
             period=std.num.min(1022,lag/scale)
