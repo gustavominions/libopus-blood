@@ -336,7 +336,15 @@ pub fn OpusFixedEncoder.encode(mut e: OpusFixedEncoder, mut k: OpusFixedEncScrat
     let n = fixed_enc_frame_size(e, pcm.len(), out.len())?
     fixed_enc_input_prepare(mut k,n*e.state.channels)
     k.depth=16
-    for i in 0..n*e.state.channels {k.input[i]=pcm[i].to_i32()<<if e.state.res24 {8} else {0}}
+    let sh=std.simd.i32x8.splat(if e.state.res24 {8} else {0})
+    let i=0u64
+    let samples=n*e.state.channels
+    while i+8<=samples {
+        let v=std.simd.i32x8.widen_i16(std.simd.i16x8.load_slice(pcm,i))
+        std.simd.i32x8.store_slice(v<<sh,mut k.input,i)
+        i+=8
+    }
+    while i<samples {k.input[i]=pcm[i].to_i32()<<if e.state.res24 {8} else {0};i+=1}
     if fixed_enc_analysis_active(e) {
         k.analysis_input.clear()
         for i in 0..std.num.min(pcm.len(),95*e.state.rate/50*e.state.channels) {k.analysis_input.push(pcm[i].to_i32()<<12)}
@@ -1071,7 +1079,7 @@ priv fn fixed_enc_silent(x:[i32]) -> bool {
     true
 }
 
-priv fn fixed_enc_copy(mut out:[i32],x:[i32]) {for i in 0..x.len() {out[i]=x[i]}}
+priv fn fixed_enc_copy(mut out:[i32],x:[i32]) {let _=out.copy_from(x)}
 
 @overflow(wrap)
 priv fn fixed_enc_dc(x:[i16],mut y:[i16],mut mem:[i32;4],chans:u64,rate:u64) {
