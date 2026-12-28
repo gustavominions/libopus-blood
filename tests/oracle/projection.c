@@ -10,9 +10,9 @@ static void check(int status) { if(status!=OPUS_OK) abort(); }
 
 static void emit(int rate, int channels, int format)
 {
-    int err, samples=rate/50, streams=2, coupled=1, coded=3;
-    unsigned char mapping[]={0,1,2};
-    unsigned char matrix[18];
+    int err, samples=rate/50, streams=2, coupled=channels==4?2:1, coded=streams+coupled;
+    unsigned char mapping[]={0,1,2,3};
+    unsigned char matrix[32];
     for(int col=0;col<coded;col++) for(int row=0;row<channels;row++) {
         int v=row==col?16384:(row+col)%2? -8192:4096;
         unsigned value=(unsigned)v&65535;
@@ -29,18 +29,18 @@ static void emit(int rate, int channels, int format)
         check(opus_encoder_ctl(enc,OPUS_SET_INBAND_FEC(1)));
         check(opus_encoder_ctl(enc,OPUS_SET_PACKET_LOSS_PERC(30)));
     }
-    check(opus_multistream_encoder_ctl(e,OPUS_SET_BITRATE(112000)));
+    check(opus_multistream_encoder_ctl(e,OPUS_SET_BITRATE(112000*coded/3)));
     check(opus_multistream_encoder_ctl(e,OPUS_SET_VBR(0)));
     OpusProjectionDecoder *d=opus_projection_decoder_create(rate,channels,streams,coupled,matrix,coded*channels*2,&err);
     check(err);
     unsigned char packets[8][4096];
-    int lengths[8], filtered[3]={0};
+    int lengths[8], filtered[4]={0};
     uint32_t rng=0x42a32f5b;
     for(int f=0;f<8;f++) {
-        opus_int16 pcm[2880];
-        for(int i=0;i<2880;i++) {
+        opus_int16 pcm[3840];
+        for(int i=0;i<960*coded;i++) {
             rng^=rng<<13; rng^=rng>>17; rng^=rng<<5;
-            int x=(int)(rng&65535)-32768,c=i%3;
+            int x=(int)(rng&65535)-32768,c=i%coded;
             filtered[c]=(3*filtered[c]+x)/4;
             pcm[i]=filtered[c]/2;
         }
@@ -64,7 +64,7 @@ static void emit(int rate, int channels, int format)
 #else
     const char *decoder="OpusProjectionDecoder.new_rate";
 #endif
-    printf("]\n    let d = match %s(%d,%d,2,1,matrix) { .Some(d) => d, .None => { assert false\n        return } }\n",decoder,rate,channels);
+    printf("]\n    let d = match %s(%d,%d,%d,%d,matrix) { .Some(d) => d, .None => { assert false\n        return } }\n",decoder,rate,channels,streams,coupled);
     printf("    let output = [%s; %d]\n",format==0?"0i16":format==1?"0i32":"0.0f32",samples*channels);
     int order[]={0,2,2,3,-1,5,6};
     for(int f=0;f<7;f++) {
@@ -75,7 +75,7 @@ static void emit(int rate, int channels, int format)
             check(opus_projection_decoder_ctl(d,OPUS_SET_GAIN(-1536)));
             puts("    assert d.set_gain(-1536)");
         }
-        opus_int16 short_pcm[2880]; opus_int32 pcm24[2880]; float fp[2880];
+        opus_int16 short_pcm[3840]; opus_int32 pcm24[3840]; float fp[3840];
         int n=format==0?opus_projection_decode(d,p,len,short_pcm,samples,lost):
 #if defined(FIXED_POINT)
             opus_projection_decode24(d,p,len,pcm24,samples,lost);
@@ -127,7 +127,7 @@ int main(void)
 #else
     int formats=3;
 #endif
-    for(int r=0;r<5;r++) for(int channels=2;channels<=3;channels++) for(int format=0;format<formats;format++)
+    for(int r=0;r<5;r++) for(int channels=2;channels<=4;channels++) for(int format=0;format<formats;format++)
         emit(rates[r],channels,format);
     return 0;
 }

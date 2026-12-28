@@ -905,3 +905,43 @@ test "fixed four channel projection float preserves rounding" {
         }
     }
 }
+
+test "four channel float projection preserves rounded output" {
+    let seed:u32=0x813cb15b
+    let coeff=[0i16;16]
+    let signal=[0.0f32;212]
+    let a16=[0i16;188]
+    let b16=[0i16;188]
+    let a24=[0i32;188]
+    let b24=[0i32;188]
+    let af=[0.0f32;188]
+    let bf=[0.0f32;188]
+    for trial in 0..128u64 {
+        for i in 0..16u64 {seed=celt_rand(seed);coeff[i]=if trial==0 {-32768} else if trial==1 {32767} else {seed.to_i16()}}
+        for i in 0..signal.len() {
+            seed=celt_rand(seed)
+            signal[i]=if trial<2 {if i%3==0 {-2.0} else if i%3==1 {2.0} else {0.0}} else if trial<64 {seed.to_i32().to_f32()/1073741824.0} else {std.f32.from_bits(seed)}
+        }
+        for n in [1u64,7,8,9,16,21,47] {
+            project_write16x4_channels(coeff,signal,53,3,mut a16[..n*4])
+            project_write24x4_channels(coeff,signal,53,3,mut a24[..n*4])
+            project_write_float4_channels(coeff,signal,53,3,mut af[..n*4])
+            for i in 0..n {
+                let s16=[0i32;4]
+                let s24=[0i32;4]
+                let sf=[0.0f32;4]
+                for col in 0..4u64 {
+                    let v=signal[col*53+3+i]
+                    s16[col]=opus_to_i16(v)
+                    s24[col]=opus_to_i24(v)
+                    sf[col]=v
+                }
+                project_mix16(coeff,s16,mut b16[i*4..(i+1)*4])
+                project_mix24(coeff,s24,mut b24[i*4..(i+1)*4])
+                project_mix_float(coeff,4,sf,mut bf[i*4..(i+1)*4],1.0/32768.0,1.0)
+            }
+            assert a16[..n*4]==b16[..n*4]&&a24[..n*4]==b24[..n*4]
+            for q in 0..n*4 {assert af[q].to_bits()==bf[q].to_bits()||(af[q]!=af[q]&&bf[q]!=bf[q])}
+        }
+    }
+}
