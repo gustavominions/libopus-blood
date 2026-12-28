@@ -159,6 +159,7 @@ python3 - "$tmp" "$native" "$bench" <<'PY'
 import os
 from pathlib import Path
 import statistics
+import struct
 import subprocess
 import sys
 import time
@@ -249,8 +250,20 @@ elif bench == "surround":
 elif bench == "bundled":
     cases = [(p, a, "24") for p in ("8", "12", "16", "32") for a in ("10", "20", "40")]
 elif bench == "projection_shared":
-    cases = [("large", "decode", f) for f in ("16", "24", "float")]
-    shared_corpus = subprocess.check_output(prefix + [f"{root}/native", "large", "packet", "16"])
+    profile = "sequence" if os.environ.get("PROJECTION_SEQUENCE") == "1" else "large"
+    cases = [(profile, "decode", f) for f in ("16", "24", "float")]
+    shared_corpus = subprocess.check_output(prefix + [f"{root}/native", profile, "packet", "16"])
+    _, _, size, packets = struct.unpack_from("<4I", shared_corpus)
+    pos = 16 + size
+    unique = set()
+    for _ in range(packets):
+        length, = struct.unpack_from("<I", shared_corpus, pos)
+        pos += 4
+        unique.add(shared_corpus[pos:pos + length])
+        pos += length
+    if packets != (32 if profile == "sequence" else 1) or len(unique) != packets or pos != len(shared_corpus):
+        raise SystemExit("invalid shared corpus")
+    print(f"shared corpus: {packets} distinct packets", flush=True)
 elif bench == "codec":
     cases = [(p, a, "-") for p in ("silk", "hybrid", "celt") for a in ("encode", "decode")]
 else:
@@ -269,7 +282,7 @@ for profile, action, fmt in cases:
         checks = [subprocess.check_output(prefix + [f"{root}/{impl}"] + verify, input=packet_data) for impl in ("native", "port")]
         if checks[0] != checks[1]:
             raise SystemExit(f"full pcm mismatch: {profile} {fmt}")
-        print(f"verified full pcm: {profile} {fmt} 32 frames", flush=True)
+        print(f"verified full pcm/range digest: {profile} {fmt} 32 frames", flush=True)
     if bench in ("surround", "surround_decode"):
         args = profile.split("/") + action.split("/") + [fmt]
         if bench == "surround_decode":

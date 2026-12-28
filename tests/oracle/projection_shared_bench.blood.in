@@ -9,29 +9,44 @@ priv fn bench_u32(x:[u8],at:u64)->u64 {
 @overflow(wrap)
 pub fn main()->u8 needs {std.sys.Stdio,std.sys.Env} fails {std.sys.IoError} {
     let args=std.os.args()
-    if args.len()!=3||args[0]!="large" {return 1}
+    if args.len()!=3 {return 1}
+    let packets=if args[0]=="large" {1u64} else if args[0]=="sequence" {32u64} else {return 1}
     let verify=args[1]=="verify"
     if !verify&&args[1]!="decode" {return 1}
     let fmt=args[2]
     if fmt!="16"&&fmt!="24"&&fmt!="float" {return 1}
     let ch=169u64
     let n=960u64
-    let blob=std.sys.Stdio.read_all_bytes(16+ch*ch*2+ch*1276)?
+    let cap=ch*1276
+    let blob=std.sys.Stdio.read_all_bytes(16+ch*ch*2+packets*(4+cap))?
     let b=blob.view_of()
     if b.len()<16 {return 3}
     let streams=bench_u32(b,0)
     let coupled=bench_u32(b,4)
     let size=bench_u32(b,8)
-    let len=bench_u32(b,12)
-    if streams+coupled!=ch||coupled>streams||size!=ch*ch*2||len==0||len>ch*1276||b.len()!=16+size+len {return 3}
+    if streams+coupled!=ch||coupled>streams||size!=ch*ch*2||bench_u32(b,12)!=packets||b.len()<16+size {return 3}
     let dec=match OpusProjectionDecoder.new_rate(48000,ch,streams,coupled,b[16..16+size]) {.Some(v)=>v,_=>return 2}
-    let packet=b[16+size..]
+    let starts=Vec.filled(packets,0u64)
+    let ends=Vec.filled(packets,0u64)
+    let at=16+size
+    for i in 0..packets {
+        if b.len()-at<4 {return 3}
+        let len=bench_u32(b,at)
+        at=at+4
+        if len==0||len>cap||len>b.len()-at {return 3}
+        starts[i]=at
+        at=at+len
+        ends[i]=at
+    }
+    if at!=b.len() {return 3}
     let pcm=Vec.filled(ch*n,0i16)
     let r=Vec.filled(ch*n,0i32)
     let f=Vec.filled(ch*n,0.0f32)
     let h:u64=14695981039346656037
     let reps=if verify {32u64} else {128u64}
     for i in 0..reps {
+        let index=i%packets
+        let packet=b[starts[index]..ends[index]]
         let used=if fmt=="16" {dec.decode(packet,mut pcm)} else if fmt=="24" {dec.decode24(packet,mut r)} else {dec.decode_float(packet,mut f)}
         if used!=.Some(n) {return 4}
         h=(h^dec.final_range().to_u64())*1099511628211
