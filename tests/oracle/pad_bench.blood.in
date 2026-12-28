@@ -1,0 +1,38 @@
+namespace opus
+@overflow(wrap)
+pub fn main()->u8 needs {std.sys.Stdio,std.sys.Env} fails {std.sys.IoError} {
+    let args=std.os.args()
+    if args.len()!=5 {return 1}
+    let payload=std.num.parse_u64(args[0]) ?? 0
+    let padding=std.num.parse_u64(args[1]) ?? 0
+    let count=std.num.parse_u64(args[2]) ?? 0
+    let streams=std.num.parse_u64(args[3]) ?? 0
+    let vbr=args[4]=="vbr"
+    let rp=opus.packet.Repacketizer.new()
+    for j in 0..count {
+        let n=payload-if vbr {j%3} else {0}
+        let data=Vec.filled(n+1,0u8)
+        data[0]=128
+        for i in 1..data.len() {data[i]=((i*73+j*17+11)&255).to_u8()}
+        try {rp.cat_bytes(data)?} catch {_=>return 2}
+    }
+    let tail=try {rp.out()?} catch {_=>return 3}
+    let data=Vec.new<u8>()
+    if streams>1 {
+        let first=try {rp.out_range_framed(0,count,100000,true,false)?} catch {_=>return 4}
+        for _ in 1..streams {data.push_bytes(first)}
+    }
+    data.push_bytes(tail)
+    let h=14695981039346656037u64
+    let cycles=if data.len()>4096 {65536u64} else {1048576}
+    let start=std.perf.heap_allocs()
+    for k in 0..cycles {
+        let padded=try {if streams==1 {opus.packet.pad_packet(data,data.len()+padding)?} else {opus.packet.pad_multistream(data,streams,data.len()+padding)?}} catch {_=>return 5}
+        if padded.len()!=data.len()+padding {return 6}
+        h=(h^padded.len())*1099511628211
+        h=(h^padded[k%padded.len()].to_u64())*1099511628211
+    }
+    let allocs=std.perf.heap_allocs()-start
+    std.sys.Stdio.write_out(std.bytes.of_str("$h $allocs\n"))?
+    0
+}

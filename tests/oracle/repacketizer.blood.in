@@ -16,6 +16,18 @@ priv fn rp_write(kind:u64,a:u64,b:u64,c:u64,d:u64,e:u64,data:[u8],h:u64) needs {
 
 @overflow(wrap)
 pub fn main() -> u8 needs {std.sys.Stdio} fails {std.sys.IoError} {
+    for toc in [0u8,4,40,128,252] {
+        for n in [0u64,1,127,252,1275] {
+            let packet=Vec.filled(n+1,0u8)
+            packet[0]=toc
+            for i in 1..packet.len() {packet[i]=(i%251).to_u8()}
+            for extra in [1u64,2,3,254,255,256,257,510,511,512,1024] {
+                let cap=packet.len()+extra
+                let h=try {rp_hash(opus.packet.pad_packet(packet,cap)?)} catch {_=>0u64}
+                rp_write(1,cap,0,0,0,0,packet,h)?
+            }
+        }
+    }
     let seed:u32=0x17ae32c1
     for trial in 0..256u64 {
         let count=1+trial%8
@@ -28,6 +40,14 @@ pub fn main() -> u8 needs {std.sys.Stdio} fails {std.sys.IoError} {
             try {rp.cat_bytes(source)?} catch {_=>return 1}
         }
         let raw=try {rp.out()?} catch {_=>return 2}
+        let target=raw.len()+1+trial%7*127
+        let h=try {rp_hash(opus.packet.pad_packet(raw,target)?)} catch {_=>0u64}
+        rp_write(1,target,0,0,0,0,raw,h)?
+        let first=try {rp.out_range_framed(0,count,raw.len()+2,true,false)?} catch {_=>return 12}
+        first.push_bytes(raw)
+        let multi_target=first.len()+1+trial%7*127
+        let mh=try {rp_hash(opus.packet.pad_multistream(first,2,multi_target)?)} catch {_=>0u64}
+        rp_write(3,multi_target,2,0,0,0,first,mh)?
         let info=try {opus.packet.parse(raw.clone())?} catch {_=>return 3}
         let padding=Vec.new<u8>()
         let exts=Vec.new<opus.packet.PacketExtension>()

@@ -41,5 +41,5 @@ int main(void)
         count++;
     }
     printf("%d repacketizer and padding cases match native exactly\n",count);
-    return count!=6144;
+    return count!=6931;
 }

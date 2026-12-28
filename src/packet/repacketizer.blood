@@ -181,12 +181,69 @@ pub fn Repacketizer.discard_extensions(mut r:Repacketizer) {
 }
 
 pub fn pad_packet(data:[u8],size:u64) -> Vec<u8> fails {PacketError} {
+    pad_packet_prefix(data,size,[])?
+}
+
+@inline(always)
+fn pad_header(mut out:Vec<u8>,toc:u8,count:u64,cbr:bool,amount:u64) {
+    out.push((toc&252)|3)
+    out.push(count.to_u8()|if cbr {0u8} else {128u8}|if amount==0 {0u8} else {64u8})
+    if amount!=0 {
+        let hdr=1+(amount-1)/255
+        for _ in 1..hdr {out.push(255)}
+        out.push(((amount-1)%255).to_u8())
+    }
+}
+
+@inline(always)
+fn pad_packet_prefix(data:[u8],size:u64,prefix:[u8])->Vec<u8> fails {PacketError} {
     if data.is_empty() {fail .Empty}
     if size<data.len() {fail .BufferTooSmall}
-    if size==data.len() {return data.to_vec()}
+    let end=prefix.len()+size
+    if size==data.len() {
+        let out=Vec.with_capacity<u8>(end)
+        out.push_bytes(prefix)
+        out.push_bytes(data)
+        return out
+    }
+    if data[0]&3==0 {
+        if data.len()>1276 {fail .BadFrameSize}
+        let out=Vec.with_capacity<u8>(end)
+        out.push_bytes(prefix)
+        pad_header(mut out,data[0],1,true,size-data.len()-1)
+        out.push_bytes(data[1..])
+        out.resize_u8(end,0)
+        return out
+    }
+    let layout=parse_layout(data,false)?
+    if layout.padding==0 {
+        let cbr=true
+        let lengths=0u64
+        for i in 0..layout.count-1 {
+            let n=layout.sizes[i].to_u64()
+            if n!=layout.sizes[layout.count-1].to_u64() {cbr=false}
+            lengths+=if n<252 {1} else {2}
+        }
+        let base=2+layout.consumed-layout.offset+if cbr {0} else {lengths}
+        if base>size {fail .BufferTooSmall}
+        let out=Vec.with_capacity<u8>(end)
+        out.push_bytes(prefix)
+        pad_header(mut out,data[0],layout.count,cbr,size-base)
+        if !cbr {
+            for i in 0..layout.count-1 {write_size(mut out,layout.sizes[i].to_u64())?}
+        }
+        out.push_bytes(data[layout.offset..layout.consumed])
+        out.resize_u8(end,0)
+        return out
+    }
     let r=Repacketizer.new()
-    r.cat_bytes(data)?
-    r.out_range_framed(0,r.frame_count(),size,false,true)?
+    rp_cat(mut r,data,layout)?
+    let tail=r.out_range_framed(0,r.frame_count(),size,false,true)?
+    if prefix.is_empty() {return tail}
+    let out=Vec.with_capacity<u8>(end)
+    out.push_bytes(prefix)
+    out.push_bytes(tail)
+    out
 }
 
 fn unpad_framed(data:[u8],layout:FrameLayout,self_delimited:bool,mut out:Vec<u8>) fails {PacketError} {
@@ -237,11 +294,7 @@ pub fn pad_multistream(data:[u8],streams:u64,size:u64) -> Vec<u8> fails {PacketE
         let p=parse_layout(data[at..],true)?
         at+=p.consumed
     }
-    let tail=pad_packet(data[at..],size-at)?
-    let out=Vec.with_capacity<u8>(size)
-    out.push_bytes(data[..at])
-    out.push_bytes(tail)
-    out
+    pad_packet_prefix(data[at..],size-at,data[..at])?
 }
 
 pub fn unpad_multistream(data:[u8],streams:u64)->Vec<u8> fails {PacketError} {
