@@ -254,12 +254,15 @@ priv fn opus_fixed_multi_sample24(d:OpusFixedMultiDecoder,map:u64,i:u64) -> i32 
 
 priv fn opus_fixed_multi_write24(d:OpusFixedMultiDecoder,n:u64,mut pcm:[i32]) {
     if d.channels>=4 {
+        let wide=[false;255]
+        let offsets=[0u64;255]
+        fixed_multi_output_plan(d,mut offsets,mut wide)
         let i=0u64
         while i+8<=n {
             let c=0u64
             while c+8<=d.channels {
                 let v=[[0i32;8];8]
-                for j in 0..8u64 {v[j]=fixed_multi_lanes(d,d.mapping[c+j].to_u64(),i,false)}
+                for j in 0..8u64 {v[j]=fixed_multi_lanes(d,offsets[c+j],i,false,wide[c+j])}
                 for q in 0..8u64 {
                     let row=std.simd.i32x8.from_array([v[0][q], v[1][q], v[2][q], v[3][q], v[4][q], v[5][q], v[6][q], v[7][q]])
                     std.simd.i32x8.store_slice(row,mut pcm,(i+q)*d.channels+c)
@@ -267,7 +270,7 @@ priv fn opus_fixed_multi_write24(d:OpusFixedMultiDecoder,n:u64,mut pcm:[i32]) {
                 c+=8
             }
             while c<d.channels {
-                let v=fixed_multi_lanes(d,d.mapping[c].to_u64(),i,false)
+                let v=fixed_multi_lanes(d,offsets[c],i,false,wide[c])
                 for q in 0..8u64 {pcm[(i+q)*d.channels+c]=v[q]}
                 c+=1
             }
@@ -349,12 +352,15 @@ pub fn OpusFixedMultiDecoder.conceal24(mut d:OpusFixedMultiDecoder,samples:u64,m
 
 priv fn opus_fixed_multi_write_float(d:OpusFixedMultiDecoder,n:u64,mut pcm:[f32]) {
     if d.channels>=8 {
+        let wide=[false;255]
+        let offsets=[0u64;255]
+        fixed_multi_output_plan(d,mut offsets,mut wide)
         let i=0u64
         while i+8<=n {
             let c=0u64
             while c+8<=d.channels {
                 let v=[[0i32;8];8]
-                for j in 0..8u64 {v[j]=fixed_multi_lanes(d,d.mapping[c+j].to_u64(),i,false)}
+                for j in 0..8u64 {v[j]=fixed_multi_lanes(d,offsets[c+j],i,false,wide[c+j])}
                 for q in 0..8u64 {
                     let row=std.simd.f32x8.from_array([v[0][q].to_f32()/8388608.0, v[1][q].to_f32()/8388608.0, v[2][q].to_f32()/8388608.0, v[3][q].to_f32()/8388608.0, v[4][q].to_f32()/8388608.0, v[5][q].to_f32()/8388608.0, v[6][q].to_f32()/8388608.0, v[7][q].to_f32()/8388608.0])
                     std.simd.f32x8.store_slice(row,mut pcm,(i+q)*d.channels+c)
@@ -362,7 +368,7 @@ priv fn opus_fixed_multi_write_float(d:OpusFixedMultiDecoder,n:u64,mut pcm:[f32]
                 c+=8
             }
             while c<d.channels {
-                let v=fixed_multi_lanes(d,d.mapping[c].to_u64(),i,false)
+                let v=fixed_multi_lanes(d,offsets[c],i,false,wide[c])
                 for q in 0..8u64 {pcm[(i+q)*d.channels+c]=v[q].to_f32()/8388608.0}
                 c+=1
             }

@@ -155,7 +155,7 @@ priv fn fixed_multi_pcm_store(mut d:OpusFixedMultiDecoder,stream:u64,n:u64) {
     let ch=if stream<d.coupled {2*stream} else {stream+d.coupled}
     if stream<d.coupled {
         for i in 0..n {d.pcm[ch*n+i]=d.scratch.pcm[2*i];d.pcm[(ch+1)*n+i]=d.scratch.pcm[2*i+1]}
-    } else {for i in 0..n {d.pcm[ch*n+i]=d.scratch.pcm[i]}}
+    } else {fixed_multi_copy(mut d.pcm[ch*n..(ch+1)*n],d.scratch.pcm[..n])}
 }
 
 @overflow(wrap)
@@ -377,13 +377,23 @@ priv fn opus_fixed_multi_sample(d:OpusFixedMultiDecoder,map:u64,i:u64) -> i16 {
     opus_fixed_res16(d.pcm[map*d.pcm_stride+i],d.decoders[stream].state.res24)
 }
 
+priv fn fixed_multi_output_plan(d:OpusFixedMultiDecoder,mut offsets:[u64],mut wide:[bool]) {
+    for c in 0..d.channels {
+        let map=d.mapping[c].to_u64()
+        if map==255 {offsets[c]=0xffffffffffffffffu64}
+        else {
+            offsets[c]=map*d.pcm_stride
+            let stream=if map<2*d.coupled {map/2} else {map-d.coupled}
+            wide[c]=d.decoders[stream].state.res24
+        }
+    }
+}
+
 @inline(always)
 @overflow(wrap)
-priv fn fixed_multi_lanes(d:OpusFixedMultiDecoder,map:u64,i:u64,depth16:bool)->[i32;8] {
-    if map==255 {return [0i32;8]}
-    let stream=if map<2*d.coupled {map/2} else {map-d.coupled}
-    let res24=d.decoders[stream].state.res24
-    let v=std.simd.i32x8.load_slice(d.pcm,map*d.pcm_stride+i)
+priv fn fixed_multi_lanes(d:OpusFixedMultiDecoder,at:u64,i:u64,depth16:bool,res24:bool)->[i32;8] {
+    if at==0xffffffffffffffffu64 {return [0i32;8]}
+    let v=std.simd.i32x8.load_slice(d.pcm,at+i)
     if depth16 {
         if res24 {v=std.simd.i32x8.clamp((v+std.simd.i32x8.splat(128))>>std.simd.i32x8.splat(8),-32768,32767)}
     } else if !res24 {v=v<<std.simd.i32x8.splat(8)}
@@ -392,12 +402,15 @@ priv fn fixed_multi_lanes(d:OpusFixedMultiDecoder,map:u64,i:u64,depth16:bool)->[
 
 priv fn opus_fixed_multi_write(d:OpusFixedMultiDecoder,samples:u64,mut pcm:[i16]) {
     if d.channels>=4 {
+        let wide=[false;255]
+        let offsets=[0u64;255]
+        fixed_multi_output_plan(d,mut offsets,mut wide)
         let i=0u64
         while i+8<=samples {
             let c=0u64
             while c+8<=d.channels {
                 let v=[[0i32;8];8]
-                for j in 0..8u64 {v[j]=fixed_multi_lanes(d,d.mapping[c+j].to_u64(),i,true)}
+                for j in 0..8u64 {v[j]=fixed_multi_lanes(d,offsets[c+j],i,true,wide[c+j])}
                 for q in 0..8u64 {
                     let row=std.simd.i16x8.from_array([v[0][q].to_i16(), v[1][q].to_i16(), v[2][q].to_i16(), v[3][q].to_i16(), v[4][q].to_i16(), v[5][q].to_i16(), v[6][q].to_i16(), v[7][q].to_i16()])
                     std.simd.i16x8.store_slice(row,mut pcm,(i+q)*d.channels+c)
@@ -405,7 +418,7 @@ priv fn opus_fixed_multi_write(d:OpusFixedMultiDecoder,samples:u64,mut pcm:[i16]
                 c+=8
             }
             while c<d.channels {
-                let v=fixed_multi_lanes(d,d.mapping[c].to_u64(),i,true)
+                let v=fixed_multi_lanes(d,offsets[c],i,true,wide[c])
                 for q in 0..8u64 {pcm[(i+q)*d.channels+c]=v[q].to_i16()}
                 c+=1
             }

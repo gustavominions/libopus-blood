@@ -2,7 +2,7 @@ namespace opus
 @overflow(wrap)
 pub fn main()->u8 needs {std.sys.Stdio,std.sys.Env} fails {std.sys.IoError} {
     let args=std.os.args()
-    if args.len()!=3 {return 1}
+    if args.len()!=3&&args.len()!=4 {return 1}
     let ch=std.num.parse_u64(args[0])??0
     let n=std.num.parse_u64(args[1])??0
     let fmt=args[2]
@@ -10,12 +10,13 @@ pub fn main()->u8 needs {std.sys.Stdio,std.sys.Env} fails {std.sys.IoError} {
     let map=Vec.filled(ch,0u8)
     for c in 0..ch {map[c]=if c%11==0 {255} else {(ch-1-c).to_u8()}}
     let d=match OpusFixedMultiDecoder.new_res24(48000,ch,ch,0,map) {.Some(v)=>v,_=>return 2}
+    if args.len()==4&&args[3]=="mixed" {for j in 0..d.streams {d.decoders[j].state.res24=j%2==0}}
     d.pcm=Vec.filled(n*ch,0i32);d.pcm_stride=n
     let seed=0x36ea81c7u32
-    for i in 0..d.pcm.len() {seed=celt_rand(seed);d.pcm[i]=((seed>>8).to_i32()-8388608)}
+    for i in 0..d.pcm.len() {seed=celt_rand(seed);d.pcm[i]=if d.decoders[i/n].state.res24 {((seed>>8).to_i32()-8388608)} else {seed.to_i16().to_i32()}}
     let a=Vec.filled(n*ch,0i16);let b=Vec.filled(n*ch,0i32);let c=Vec.filled(n*ch,0f32)
     let h=0u64
-    let reps=if ch>=100 {192u64} else if ch>=32 {512u64} else {2048u64}
+    let reps=8*(if ch>=100 {192u64} else if ch>=32 {512u64} else {2048u64})
     for t in 0..reps {
         let at=t%d.pcm.len()
         d.pcm[at]= -d.pcm[at]

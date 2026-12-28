@@ -1033,11 +1033,11 @@ test "fixed surround parallel decoding and concealment preserve mapped pcm" {
 
 test "fixed mapped output tiles match scalar conversion" {
     let seed=0x42b1e863u32
-    for ch in [4u64,6,8,15,16,36,169] {
+    for ch in [4u64,6,8,15,16,36,169,255] {
         let map=Vec.filled(ch,0u8)
         for c in 0..ch {map[c]=if c%11==0 {255} else {(ch-1-c).to_u8()}}
         let d=match OpusFixedMultiDecoder.new_res24(48000,ch,ch,0,map) {.Some(v)=>v,_=>{assert false;return}}
-        for n in [17u64,120,960] {
+        for n in [1u64,8,9,17,120,960] {
             d.pcm=Vec.filled(ch*n,0i32)
             d.pcm_stride=n
             for c in 0..ch {
