@@ -2,15 +2,17 @@ namespace opus
 @overflow(wrap)
 pub fn main()->u8 needs {std.sys.Stdio,std.sys.Env} fails {std.sys.IoError} {
     let args=std.os.args()
-    if args.len()!=4 {return 1}
+    if args.len()!=4&&args.len()!=5 {return 1}
+    let hybrid=args.len()==5&&args[4]=="hybrid"
+    if args.len()==5&&!hybrid {return 1}
     let rate=std.num.parse_u64(args[0])??0
     let ch=std.num.parse_u64(args[1])??0
     let ms=std.num.parse_u64(args[2])??0
     let level=(std.num.parse_u64(args[3])??11).to_i32()
-    if (rate!=8000&&rate!=12000&&rate!=16000&&rate!=24000&&rate!=48000)||(ch!=1&&ch!=2)||(ms!=10&&ms!=20)||level<0||level>10 {return 2}
+    if (rate!=8000&&rate!=12000&&rate!=16000&&rate!=24000&&rate!=48000)||(ch!=1&&ch!=2)||(ms!=10&&ms!=20&&ms!=40&&ms!=60)||(hybrid&&rate!=48000)||level<0||level>10 {return 2}
     let n=rate*ms/1000
     let e=match OpusEncoder.new(rate,ch,.Voip) {.Some(v)=>v,_=>return 3}
-    e.configure(OpusConfig {bitrate:24000*ch.to_i32(),channels:ch,complexity:level,signal:.Voice,vbr:true,constrained:false,force_mode:.Silk,bandwidth:if rate==8000 {.Narrow} else if rate==12000 {.Medium} else {.Wide}})
+    e.configure(OpusConfig {bitrate:(if hybrid {32000} else {24000})*ch.to_i32(),channels:ch,complexity:level,signal:.Voice,vbr:true,constrained:false,force_mode:if hybrid {.Hybrid} else {.Silk},bandwidth:if hybrid {.Full} else if rate==8000 {.Narrow} else if rate==12000 {.Medium} else {.Wide}})
     let k=OpusEncScratch.new()
     let pcm=Vec.filled(n*ch,0i16)
     let packet=[0u8;1276]
@@ -27,6 +29,8 @@ pub fn main()->u8 needs {std.sys.Stdio,std.sys.Env} fails {std.sys.IoError} {
             pcm[i*ch+c]=(v+((seed>>16).to_i16().to_i32()>>6)/(c+1).to_i32()).to_i16()
         }}
         let got=match e.encode(mut k,pcm,mut packet) {.Some(v)=>v,_=>return 4}
+        let cfg=packet[0]>>3
+        if if hybrid {cfg<12||cfg>=16} else {cfg>=12} {return 5}
         if f>=64 {
             h=(h^e.final_range().to_u64())*1099511628211
             for i in 0..got {h=(h^packet[i].to_u64())*1099511628211}

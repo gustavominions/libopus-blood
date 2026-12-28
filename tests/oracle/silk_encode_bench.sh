@@ -62,26 +62,37 @@ if repeats < 3:
 names = ["c", "port"]
 if os.path.exists(f"{root}/base.bin"):
     names.insert(1, "base")
-for rate in (8000,16000,48000):
-    for ms in (10,20):
-        for level in (2,5,7,9):
-            times = {name: [] for name in names}
-            hashes = {}
-            for i in range(repeats):
-                for name in names[i%len(names):]+names[:i%len(names)]:
-                    exe=f"{root}/c" if name=="c" else f"{root}/{name}.bin"
-                    before=resource.getrusage(resource.RUSAGE_CHILDREN)
-                    out=subprocess.check_output([exe,str(rate),"2",str(ms),str(level)],text=True).strip()
-                    after=resource.getrusage(resource.RUSAGE_CHILDREN)
-                    if name in hashes and out!=hashes[name]:
-                        raise SystemExit("unstable checksum")
-                    hashes[name]=out
-                    times[name].append(1000*(after.ru_utime+after.ru_stime-before.ru_utime-before.ru_stime))
-            if "base" in hashes and hashes["base"]!=hashes["port"]:
-                raise SystemExit("baseline checksum mismatch")
-            exact=len(set(hashes.values()))==1
-            if native=="scalar" and not exact:
-                raise SystemExit("native checksum mismatch")
-            med={name:statistics.median(times[name]) for name in names}
-            print(rate,ms,level,med,"native_speed",round(med["c"]/med["port"],3),"native_exact",exact,flush=True)
+cpu=os.environ.get("CPU")
+prefix=["taskset","-c",cpu] if cpu else []
+hybrid=os.environ.get("HYBRID")=="1"
+long=os.environ.get("LONG")=="1"
+rates=(48000,) if hybrid else (8000,16000,48000)
+channels=(1,2) if long or hybrid else (2,)
+durations=(10,20,40,60) if hybrid else (40,60) if long else (10,20)
+levels=(0,9) if long or hybrid else (2,5,7,9)
+for rate in rates:
+    for ch in channels:
+        for ms in durations:
+            for level in levels:
+                times = {name: [] for name in names}
+                hashes = {}
+                for i in range(repeats):
+                    for name in names[i%len(names):]+names[:i%len(names)]:
+                        exe=f"{root}/c" if name=="c" else f"{root}/{name}.bin"
+                        before=resource.getrusage(resource.RUSAGE_CHILDREN)
+                        args=[exe,str(rate),str(ch),str(ms),str(level)]
+                        if hybrid: args.append("hybrid")
+                        out=subprocess.check_output(prefix+args,text=True).strip()
+                        after=resource.getrusage(resource.RUSAGE_CHILDREN)
+                        if name in hashes and out!=hashes[name]:
+                            raise SystemExit("unstable checksum")
+                        hashes[name]=out
+                        times[name].append(1000*(after.ru_utime+after.ru_stime-before.ru_utime-before.ru_stime))
+                if "base" in hashes and hashes["base"]!=hashes["port"]:
+                    raise SystemExit("baseline checksum mismatch")
+                exact=len(set(hashes.values()))==1
+                if native=="scalar" and not exact:
+                    raise SystemExit("native checksum mismatch")
+                med={name:statistics.median(times[name]) for name in names}
+                print(*( (rate,ch,ms,level) if long or hybrid else (rate,ms,level) ),med,"native_speed",round(med["c"]/med["port"],3),"native_exact",exact,flush=True)
 PY
