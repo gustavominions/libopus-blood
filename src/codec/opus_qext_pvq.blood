@@ -45,12 +45,36 @@ priv fn qext_refine_decode(mut r:OpusRange,up:i32,bits:u32,entropy:bool) -> i32 
 priv fn qext_round_float(x:[f32],mut y:[i32],base:[i32],k:i32,up:i32,margin:i32,first:bool) -> bool {
     let round=[0.0f32;208]
     let sum:i32=0
-    for i in 0..x.len() {
+    let i=0u64
+    let acc=std.simd.i32x8.splat(0)
+    let scale=std.simd.f32x8.splat(k.to_f32())
+    let u=std.simd.i32x8.splat(up)
+    let one=std.simd.i32x8.splat(1)
+    while i+8<=x.len() {
+        let v=scale*std.simd.f32x8.load_slice(x,i)
+        let iy=if (v>=std.simd.f32x8.splat(0.0)).all()&&(v<=std.simd.f32x8.splat(1048576.0)).all() {
+            let q=std.simd.f32x8.to_i32(v)
+            let frac=v-std.simd.i32x8.to_f32(q)
+            q+std.simd.i32x8.select(frac>=std.simd.f32x8.splat(0.5),one,std.simd.i32x8.splat(0))
+        } else {opus_round_half_up8(v)}
+        let q=iy
+        if !first {
+            let c=u*std.simd.i32x8.load_slice(base,i)
+            q=std.simd.i32x8.max(c-u+one,std.simd.i32x8.min(c+u-one,iy))
+        }
+        std.simd.i32x8.store_slice(q,mut y,i)
+        std.simd.f32x8.store_slice(v-std.simd.i32x8.to_f32(iy),mut round,i)
+        acc+=q
+        i+=8
+    }
+    sum=std.simd.i32x8.reduce_add(acc)
+    while i<x.len() {
         let v=k.to_f32()*x[i]
         let iy=(v.to_f64()+0.5).floor().to_i32()
         y[i]=if first {iy} else {fix_limit(iy,up*base[i]-up+1,up*base[i]+up-1)}
         round[i]=v-iy.to_f32()
         sum+=y[i]
+        i+=1
     }
     if fix_abs(sum-k)>32 {return false}
     let dir:i32=if sum<k {1} else {-1}
@@ -280,15 +304,13 @@ priv fn qext_pvq_read(mut r:OpusRange,mut ext:OpusRange,mut iy:[i32],k:u64,bits:
         return
     }
     let entropy=(ext.storage*8).to_i32()-ext.tell()>(n.to_i32()-1)*(bits.to_i32()+3)+1
-    let refine=[0i32;208]
-    for i in 0..n-1 {refine[i]=qext_refine_decode(mut ext,up,bits,entropy)}
-    let sign=if iy[n-1]==0 {ext.bits(1)!=0} else {iy[n-1]<0}
-    iy[n-1]=up*k.to_i32()
+    let left=up*k.to_i32()
     for i in 0..n-1 {
-        iy[i]=iy[i]*up+refine[i]
-        iy[n-1]-=fix_abs(iy[i])
+        iy[i]=iy[i]*up+qext_refine_decode(mut ext,up,bits,entropy)
+        left-=fix_abs(iy[i])
     }
-    if sign {iy[n-1]=-iy[n-1]}
+    let sign=if iy[n-1]==0 {ext.bits(1)!=0} else {iy[n-1]<0}
+    iy[n-1]=if sign {-left} else {left}
 }
 
 @overflow(wrap)

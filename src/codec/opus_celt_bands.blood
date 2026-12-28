@@ -1095,3 +1095,22 @@ priv fn celt_all_bands_mode_ext(
 priv fn opus_zero(mut x: [f32]) { x.fill(0.0) }
 
 priv fn opus_copy(mut to: [f32], from: [f32]) { let _ = to.copy_from(from) }
+
+@inline(always)
+@overflow(wrap)
+priv fn opus_round_half_up8(p:simd<f32,8>)->simd<i32,8> {
+    let limit=std.simd.f32x8.splat(1048576.0)
+    if (p<=limit).all()&&(p>=-limit).all() {
+        let magic=std.simd.f32x8.splat(12582912.0)
+        let v=p+magic
+        let f=std.simd.f32x8.to_array(v)
+        let bits=std.simd.i32x8.from_array([f[0].to_bits().to_i32(),f[1].to_bits().to_i32(),f[2].to_bits().to_i32(),f[3].to_bits().to_i32(),f[4].to_bits().to_i32(),f[5].to_bits().to_i32(),f[6].to_bits().to_i32(),f[7].to_bits().to_i32()])
+        let r=bits-std.simd.i32x8.splat(0x4b400000)
+        let tie=p-(v-magic)==std.simd.f32x8.splat(0.5)
+        return r+std.simd.i32x8.select(tie,std.simd.i32x8.splat(1),std.simd.i32x8.splat(0))
+    }
+    let a=std.simd.f32x8.to_array(p)
+    let q=[0i32;8]
+    for i in 0..8u64 {q[i]=(0.5f64+a[i].to_f64()).floor().to_i32()}
+    std.simd.i32x8.from_array(q)
+}
