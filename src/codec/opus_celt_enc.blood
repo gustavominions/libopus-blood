@@ -97,6 +97,33 @@ pub fn CeltEncoder.reset(mut s: CeltEncoder) {
     s.past.items.fill(0.0)
 }
 
+@overflow(wrap)
+priv fn enc_preemphasis_stereo48(pcm:[f32],mut out:[f32],n:u64,mem:[f32;2])->[f32;2] {
+    out[120]=32768.0*pcm[0]-mem[0]
+    out[ENC_IN+120]=32768.0*pcm[1]-mem[1]
+    let scale=std.simd.f32x8.splat(32768.0)
+    let coef=std.simd.f32x8.splat(0.85000610)
+    let i=1u64
+    while i+4<=n {
+        let x=scale*std.simd.f32x8.load_slice(pcm,2*i)
+        let prev=scale*std.simd.f32x8.load_slice(pcm,2*i-2)
+        let y=std.simd.f32x8.to_array(x-coef*prev)
+        std.simd.f32x4.store_slice(std.simd.f32x4.from_array([y[0],y[2],y[4],y[6]]),mut out,120+i)
+        std.simd.f32x4.store_slice(std.simd.f32x4.from_array([y[1],y[3],y[5],y[7]]),mut out,ENC_IN+120+i)
+        i+=4
+    }
+    while i<n {
+        let x0=32768.0*pcm[2*i]
+        let x1=32768.0*pcm[2*i+1]
+        let p0=32768.0*pcm[2*i-2]
+        let p1=32768.0*pcm[2*i-1]
+        out[120+i]=x0-0.85000610*p0
+        out[ENC_IN+120+i]=x1-0.85000610*p1
+        i+=1
+    }
+    [0.85000610*(32768.0*pcm[2*n-2]),0.85000610*(32768.0*pcm[2*n-1])]
+}
+
 /// Forward MDCT: `half + 120` samples of `x` to `half` coefficients written to `out` from `first` with step `stride`.
 @overflow(wrap)
 priv fn celt_mdct(mut f: CeltFft, x: [f32], half: u64, mut out: [f32], first: u64, stride: u64) {
@@ -696,18 +723,22 @@ pub fn CeltEncoder.frame(
         r.s.total_bits += (tell - r.tell()).to_u32()
     }
 
-    for c in 0..s.chans {
-        let m = s.s.preemph[c]
-        let at = c * ENC_IN + 120
-        if s.upsample != 1 { opus_zero(mut k.x[at..at + n]) }
-        for i in 0..count { k.x[at + i * s.upsample] = 32768.0 * pcm[c + i * s.chans] }
-        if s.clip&&peak > 65536.0 { for i in at..at + n { k.x[i] = std.f32.max(-65536.0, std.f32.min(65536.0, k.x[i])) } }
-        for i in at..at + n {
-            let v = k.x[i]
-            k.x[i] = v - m
-            m = 0.85000610 * v
+    if s.chans==2&&s.upsample==1&&!(s.clip&&peak>65536.0) {
+        s.s.preemph=enc_preemphasis_stereo48(pcm,mut k.x,n,s.s.preemph)
+    } else {
+        for c in 0..s.chans {
+            let m = s.s.preemph[c]
+            let at = c * ENC_IN + 120
+            if s.upsample != 1 { opus_zero(mut k.x[at..at + n]) }
+            for i in 0..count { k.x[at + i * s.upsample] = 32768.0 * pcm[c + i * s.chans] }
+            if s.clip&&peak > 65536.0 { for i in at..at + n { k.x[i] = std.f32.max(-65536.0, std.f32.min(65536.0, k.x[i])) } }
+            for i in at..at + n {
+                let v = k.x[i]
+                k.x[i] = v - m
+                m = 0.85000610 * v
+            }
+            s.s.preemph[c] = m
         }
-        s.s.preemph[c] = m
     }
 
     for c in 0..s.chans {
