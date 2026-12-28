@@ -75,6 +75,8 @@ jobs:
           FUZZ_ONLY=1 SANITIZER=asan FIXED=1 RES24=1 FEC=1 sh tests/oracle/decoder_random.sh
           FUZZ_ONLY=1 SANITIZER=ubsan CAPACITY=1 sh tests/oracle/decoder_random.sh
           FUZZ_ONLY=1 SANITIZER=ubsan FIXED=1 RES24=1 sh tests/oracle/decoder_random.sh
+          FUZZ_ONLY=1 SANITIZER=asan LARGE=1 FIXED=1 RES24=1 FEC=1 sh tests/oracle/decoder_random.sh
+          FUZZ_ONLY=1 SANITIZER=ubsan LARGE=1 CAPACITY=1 sh tests/oracle/decoder_random.sh
       - name: native reference
         if: ${{ matrix.arch == 'x86_64' && github.event_name == 'workflow_dispatch' && inputs.native_oracle }}
         shell: bash

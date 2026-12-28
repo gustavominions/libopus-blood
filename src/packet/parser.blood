@@ -187,6 +187,15 @@ pub fn bandwidth(toc: u8) -> Bandwidth {
     pub consumed: u64,
 }
 
+@inline(never)
+fn packet_pad_run(data:[u8],max:u64)->u64 {
+    let i=0u64
+    let fill=std.simd.u8x32.splat(255)
+    while max-i>=32&&std.simd.boolx32.all(std.simd.u8x32.load_slice(data,i)==fill) {i+=32}
+    if max-i>=16&&std.simd.boolx16.all(std.simd.u8x16.load_slice(data,i)==std.simd.u8x16.splat(255)) {i+=16}
+    i
+}
+
 pub fn parse_layout(data: [u8], self_delimited: bool) -> FrameLayout fails { PacketError } {
     if data.is_empty() { fail .Empty }
     let code = data[0] & 3
@@ -204,6 +213,12 @@ pub fn parse_layout(data: [u8], self_delimited: bool) -> FrameLayout fails { Pac
         count = (control & 63).to_u64()
         cbr = control & 128 == 0
         if control & 64 != 0 {
+            if end-pos>=16*255&&data[pos]==255 {
+                let run=packet_pad_run(data[pos..],(end-pos)/255)
+                pos+=run
+                end-=254*run
+                padding+=254*run
+            }
             loop {
                 if pos >= end { fail .BadPadding }
                 let n = data[pos].to_u64()

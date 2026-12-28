@@ -18,6 +18,7 @@ if [ "${FUZZ_ONLY:-0}" != 1 ]; then
     if [ "${FIXED:-0}" = 1 ]; then flags=-DFIXED_POINT; fixed=FIXED_POINT=1; fi
     if [ "${RES24:-0}" = 1 ]; then test "${FIXED:-0}" = 1; flags="$flags -DENABLE_RES24"; defs="$defs ENABLE_RES24"; fi
     make -s -C "$tmp/opus" -f Makefile.unix -j"${JOBS:-4}" $fixed CDEFINES="$defs" libopus.a
+    if [ "${LARGE:-0}" = 1 ]; then flags="$flags -DORACLE_LARGE"; fi
     if [ "${FEC:-0}" = 1 ]; then flags="$flags -DORACLE_FEC"; fi
     if [ "${CAPACITY:-0}" = 1 ]; then test "${FEC:-0}" = 0; flags="$flags -DORACLE_CAPACITY"; fi
     cc -O2 $flags -I"$tmp/opus/include" "$test_dir/decoder_random.c" "$tmp/opus/libopus.a" -lm -o "$tmp/decode"
@@ -33,6 +34,11 @@ fi
 if [ "${RES24:-0}" = 1 ]; then
     sed -i 's/OpusFixedDecoder.new_rate/OpusFixedDecoder.new_res24/;s/0i16;23040/0i32;23040/;s/\.decode_checked(/.decode24_checked(/;s/\.decode_fec_checked(/.decode_fec24_checked(/' "$tmp/blood/main.blood"
 fi
+count=30720
+if [ "${LARGE:-0}" = 1 ]; then
+    sed -i 's/0u8;128/0u8;16384/;s/1u64,2,5,17,64/1274u64,1275,1276,2550,3826,8192,16384/' "$tmp/blood/main.blood"
+    count=43008
+fi
 if [ "${FEC:-0}" = 1 ]; then sed -i 's/ORACLE_FEC:bool=false/ORACLE_FEC:bool=true/' "$tmp/blood/main.blood"; fi
 if [ "${CAPACITY:-0}" = 1 ]; then sed -i 's/ORACLE_CAPACITY:bool=false/ORACLE_CAPACITY:bool=true/' "$tmp/blood/main.blood"; fi
 cd "$tmp/blood"
@@ -44,7 +50,7 @@ case "${SANITIZER:-none}" in
         ;;
     *) echo "invalid sanitizer" >&2; exit 1 ;;
 esac
-test "$(wc -l < "$tmp/actual")" -eq 30720
+test "$(wc -l < "$tmp/actual")" -eq "$count"
 if [ "${FUZZ_ONLY:-0}" = 1 ]; then
     printf '%s random packet checks passed\n' "$(wc -l < "$tmp/actual")"
 else
