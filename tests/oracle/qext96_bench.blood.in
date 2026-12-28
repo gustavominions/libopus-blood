@@ -3,16 +3,18 @@ namespace opus
 @overflow(wrap)
 pub fn main() -> u8 needs {std.sys.Stdio,std.sys.Env} fails {std.sys.IoError} {
     let args=std.os.args()
-    if (args.len()!=4&&args.len()!=8)||args[0]!="celt96" {return 1}
+    if (args.len()!=4&&args.len()!=8&&args.len()!=9)||args[0]!="celt96" {return 1}
     let decode=args[1]=="decode"
-    let rate=if args.len()==8 {std.num.parse_u64(args[4]) ?? 0} else {96000u64}
-    let ch=if args.len()==8 {std.num.parse_u64(args[5]) ?? 0} else {2u64}
-    let bitrate=if args.len()==8 {(std.num.parse_u64(args[6]) ?? 0).to_i32()} else {256000i32}
-    let complexity=if args.len()==8 {(std.num.parse_u64(args[7]) ?? 99).to_i32()} else {9i32}
+    let rate=if args.len()>=8 {std.num.parse_u64(args[4]) ?? 0} else {96000u64}
+    let ch=if args.len()>=8 {std.num.parse_u64(args[5]) ?? 0} else {2u64}
+    let bitrate=if args.len()>=8 {(std.num.parse_u64(args[6]) ?? 0).to_i32()} else {256000i32}
+    let complexity=if args.len()>=8 {(std.num.parse_u64(args[7]) ?? 99).to_i32()} else {9i32}
+    let loss=if args.len()==9 {(std.num.parse_u64(args[8]) ?? 101).to_i32()} else {0i32}
+    if loss<0||loss>100 {return 1}
     if (rate!=48000&&rate!=96000)||(ch!=1&&ch!=2)||bitrate<=0||complexity<0||complexity>10 {return 1}
     let app=OpusApplication.LowDelay
     let e=match OpusEncoder.new_qext(rate,ch,app) {.Some(v)=>v,_=>return 2}
-    e.configure(OpusConfig {bitrate,complexity,signal:.Music,vbr:false,bandwidth:.Auto})
+    e.configure(OpusConfig {bitrate,complexity,signal:.Music,vbr:false,bandwidth:.Auto,loss})
     e.set_qext(true)
     let k=OpusEncScratch.new()
     let n=rate/(match args[2] {"2.5"=>400u64,"5"=>200,"10"=>100,_=>50})
@@ -57,7 +59,7 @@ pub fn main() -> u8 needs {std.sys.Stdio,std.sys.Env} fails {std.sys.IoError} {
         for i in 0..2048u64 {
             let j=i%64
             let used=match e.encode(mut k,all[j*n*ch..(j+1)*n*ch],mut out[..capacity]) {.Some(v)=>v,_=>return 5}
-            if args.len()==8&&i<64 {
+            if args.len()>=8&&i<64 {
                 let config=out[0]>>3
                 modes[if config<12 {0} else if config<16 {1} else {2}]+=1
             }

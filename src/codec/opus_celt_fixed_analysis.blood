@@ -593,10 +593,22 @@ priv fn celt_fixed_prefilter_info(mode:CeltModeView,m:CeltFixedMdct,mut s:CeltFi
     celt_fixed_prefilter_impl(mode,m,mut s,mut k,mut input,n,chans,tapset,enabled,complexity,loss,estimate,bytes,tone,info,false)
 }
 
+@inline(always)
+@overflow(wrap)
+priv fn celt_fixed_pitch_zero_gain(loss:i32,info:OpusInfo)->bool {
+    if loss>8 {return true}
+    if !info.valid {return loss>4}
+    if !(info.pitch_ratio>=0.0&&info.pitch_ratio<=1.0) {return false}
+    if loss>4 {return true}
+    let gain=celt_fix_q15(22938,32767)
+    if loss>2 {gain>>=1}
+    (gain.to_f32()*info.pitch_ratio).to_i32()<6554
+}
+
 @overflow(wrap)
 priv fn celt_fixed_prefilter_lazy(mode:CeltModeView,m:CeltFixedMdct,mut s:CeltFixedPrefilter,mut k:CeltFixedPrefilterScratch,mut input:[i32],n:u64,chans:u64,tapset:u64,
     enabled:bool,complexity:i32,loss:i32,estimate:i32,bytes:i32,tone:CeltFixedTone,info:OpusInfo) -> (CeltFixedComb,i32) {
-    let deferred=enabled&&tone.strength<=531502208&&complexity>=5&&loss>8&&s.comb.gain==0
+    let deferred=enabled&&tone.strength<=531502208&&complexity>=5&&s.comb.gain==0&&celt_fixed_pitch_zero_gain(loss,info)
     if !deferred {celt_fixed_pitch_resolve(mut s,mut k)}
     let old=s.comb
     let code=celt_fixed_prefilter_impl(mode,m,mut s,mut k,mut input,n,chans,tapset,enabled,complexity,loss,estimate,bytes,tone,info,deferred)

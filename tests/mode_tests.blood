@@ -4288,15 +4288,17 @@ test "deferred zero gain pitch preserves subsequent prefilter decisions" {
         for ch in [1u64,2] {
             let p=celt_encoder_new_scaled(ch,scale)
             let q=celt_encoder_new_scaled(ch,scale)
-            for frame in 0..32u64 {
+            for frame in 0..64u64 {
                 let n=[120u64,240,480,960][frame%4]*scale
                 let stride=n+overlap
-                let loss=[20i32,20,20,0,20,0,10,20][frame%8]
+                let loss=[20i32,20,20,0,20,0,10,20,5,5,6,0,8,4,9,0][frame%16]
                 let on=frame%11!=8
                 let strength=if frame%9==5 {1.0} else {0.0}
                 let tone=CeltTone {frequency:0.0617,strength}
                 let estimate=if frame%5==4 {0.99} else {0.0}
                 p.loss=loss;q.loss=loss
+                let info=OpusInfo {valid:frame%3==0,pitch_ratio:[0.0f32,0.2,0.5,0.9,1.0][frame%5]}
+                p.s.info=info;q.s.info=info
                 p.complexity=if frame%13==9 {4} else {9}
                 q.complexity=p.complexity
                 for i in 0..stride*ch {
@@ -4335,10 +4337,10 @@ test "fixed deferred pitch preserves prefilter decisions" {
         for ch in [1u64,2] {
             let p=CeltFixedPrefilter {}
             let q=CeltFixedPrefilter {}
-            for frame in 0..32u64 {
+            for frame in 0..64u64 {
                 let n=[120u64,240,480,960][frame%4]*scale
                 let stride=n+view.overlap
-                let loss=[20i32,20,20,0,20,0,10,20][frame%8]
+                let loss=[20i32,20,20,0,20,0,10,20,5,5,6,0,8,4,9,0][frame%16]
                 let on=frame%11!=8
                 let tone=CeltFixedTone {frequency:505,strength:if frame%9==5 {536870912} else {0}}
                 let estimate=if frame%5==4 {32440} else {0}
@@ -4349,8 +4351,9 @@ test "fixed deferred pitch preserves prefilter decisions" {
                     b[i]=a[i]
                 }
                 let old=p.comb
-                let c1=celt_fixed_prefilter_info(view,m,mut p,mut k,mut a,n,ch,frame%3,on,complexity,loss,estimate,100,tone,OpusInfo {})
-                let (prior,c2)=celt_fixed_prefilter_lazy(view,m,mut q,mut k,mut b,n,ch,frame%3,on,complexity,loss,estimate,100,tone,OpusInfo {})
+                let info=OpusInfo {valid:frame%3==0,pitch_ratio:[0.0f32,0.2,0.5,0.9,1.0][frame%5]}
+                let c1=celt_fixed_prefilter_info(view,m,mut p,mut k,mut a,n,ch,frame%3,on,complexity,loss,estimate,100,tone,info)
+                let (prior,c2)=celt_fixed_prefilter_lazy(view,m,mut q,mut k,mut b,n,ch,frame%3,on,complexity,loss,estimate,100,tone,info)
                 assert c1==c2&&p.comb.gain==q.comb.gain&&p.comb.tapset==q.comb.tapset
                 if p.comb.gain>13107||old.gain>13107 {assert prior.period==old.period}
                 let resolved=q.clone()
@@ -6245,6 +6248,28 @@ test "qext search preserves signed pulse refinement" {
             qext_search_float_reference(x[..n],mut a[..n],mut b[..n],mut c[..n],k,up)
             qext_search_float(x[..n],mut d[..n],mut e[..n],mut f[..n],k,up)
             for i in 0..n {assert a[i]==d[i]&&b[i]==e[i]&&c[i]==f[i]}
+        }
+    }
+}
+
+test "pitch deferral requires a certified zero gain" {
+    assert !enc_pitch_zero_gain(4,OpusInfo {})
+    assert enc_pitch_zero_gain(5,OpusInfo {})
+    assert !celt_fixed_pitch_zero_gain(4,OpusInfo {})
+    assert celt_fixed_pitch_zero_gain(5,OpusInfo {})
+    assert enc_pitch_zero_gain(0,OpusInfo {valid:true,pitch_ratio:0.2})
+    assert celt_fixed_pitch_zero_gain(0,OpusInfo {valid:true,pitch_ratio:0.2})
+    assert !enc_pitch_zero_gain(0,OpusInfo {valid:true,pitch_ratio:0.5})
+    assert !celt_fixed_pitch_zero_gain(0,OpusInfo {valid:true,pitch_ratio:0.5})
+    let x=[0.0f32;17]
+    for i in 0..x.len() {x[i]=if i%2==0 {131072.0} else {-131072.0}}
+    assert enc_pitch_bounded(x)
+    for i in 0..x.len() {
+        for v in [131072.015625f32,-131072.015625,std.f32.from_bits(0x7f800000),std.f32.from_bits(0x7fc00000)] {
+            let old=x[i]
+            x[i]=v
+            assert !enc_pitch_bounded(x)
+            x[i]=old
         }
     }
 }

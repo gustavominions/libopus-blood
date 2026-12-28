@@ -24,6 +24,7 @@ case "$bench" in
 esac
 if [ "${RECOVERY:-0}" = 1 ]; then test "$bench" = projection || test "$bench" = multistream; fi
 fixture="$bench"
+if [ "${QEXT_LOSS:-0}" != 0 ]; then test "${QEXT_MATRIX:-0}" = 1; fi
 if [ "${QEXT_MATRIX:-0}" = 1 ]; then test "${QEXT96:-0}" = 1; test "$bench" = codec; fi
 if [ "${QEXT96:-0}" = 1 ]; then
     test "$bench" = codec || test "$bench" = reset
@@ -156,7 +157,7 @@ repeats = int(os.environ.get("REPEATS", "5"))
 if repeats < 3:
     raise SystemExit("use at least three repeats")
 
-print(f"native build: {native_mode}, fixed: {os.environ.get('FIXED', '0')}, blood parallel: {os.environ.get('BLOOD_PARALLEL', '0')}, vbr: {os.environ.get('VBR', '0')}, qext96: {os.environ.get('QEXT96', '0')}, qext matrix: {os.environ.get('QEXT_MATRIX', '0')}, qext48: {os.environ.get('QEXT48', '0')}, qext active: {os.environ.get('QEXT_ACTIVE', '0')}, blood pgo: {os.environ.get('BLOOD_PGO', '0')}, blood cpu: {os.environ.get('BLOOD_CPU', 'default')}, recovery: {os.environ.get('RECOVERY', '0')}, mixed: {os.environ.get('MIXED', '0')}", flush=True)
+print(f"native build: {native_mode}, fixed: {os.environ.get('FIXED', '0')}, blood parallel: {os.environ.get('BLOOD_PARALLEL', '0')}, vbr: {os.environ.get('VBR', '0')}, qext96: {os.environ.get('QEXT96', '0')}, qext matrix: {os.environ.get('QEXT_MATRIX', '0')}, qext loss: {os.environ.get('QEXT_LOSS', '0')}, qext48: {os.environ.get('QEXT48', '0')}, qext active: {os.environ.get('QEXT_ACTIVE', '0')}, blood pgo: {os.environ.get('BLOOD_PGO', '0')}, blood cpu: {os.environ.get('BLOOD_CPU', 'default')}, recovery: {os.environ.get('RECOVERY', '0')}, mixed: {os.environ.get('MIXED', '0')}", flush=True)
 print("mode action format frames native_ms blood_ms blood/native checksum native_cpu_ms blood_cpu_ms cpu_ratio", flush=True)
 if bench == "codec" and os.environ.get("QEXT96") == "1":
     if os.environ.get("QEXT_MATRIX") == "1":
@@ -174,7 +175,10 @@ if bench == "codec" and os.environ.get("QEXT96") == "1":
             (96000, 2, "20", 512000, "impulse"),
             (96000, 1, "20", 256000, "noise"),
         )
-        cases = [("celt96", "encode", f"{d}/{signal}/{rate}/{ch}/{bps}/9") for rate, ch, d, bps, signal in profiles]
+        loss = int(os.environ.get("QEXT_LOSS", "0"))
+        if not 0 <= loss <= 100:
+            raise SystemExit("QEXT_LOSS must be between 0 and 100")
+        cases = [("celt96", "encode", f"{d}/{signal}/{rate}/{ch}/{bps}/9/{loss}") for rate, ch, d, bps, signal in profiles]
     else:
         cases = [("celt96", a, d + "/" + s) for a in ("encode", "decode") for d, s in (("2.5", "noise"), ("10", "impulse"), ("20", "noise"), ("20", "ramp"))]
 elif bench == "reset":

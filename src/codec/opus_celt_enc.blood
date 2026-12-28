@@ -257,9 +257,39 @@ priv fn enc_prefilter_mode(mut s:CeltEncoder,mut x:[f32],mut pre:[f32],mut t:[f3
     enc_prefilter_impl(mut s,mut x,mut pre,mut t,mut t1,n,stride,short,window,on,bytes,tone,estimate,scale,false)
 }
 
+@inline(always)
+priv fn enc_pitch_zero_gain(loss:i32,info:OpusInfo)->bool {
+    if loss>8 {return true}
+    if !info.valid {return loss>4}
+    if !(info.pitch_ratio>=0.0&&info.pitch_ratio<=1.0) {return false}
+    if loss>4 {return true}
+    let gain=if loss>2 {0.35f32} else {0.7f32}
+    gain*info.pitch_ratio<0.2
+}
+
+@inline(always)
+priv fn enc_pitch_bounded(x:[f32])->bool {
+    let i=0u64
+    let bound=std.simd.f32x8.splat(131072.0)
+    while i+8<=x.len() {
+        if !(std.simd.f32x8.abs(std.simd.f32x8.load_slice(x,i))<=bound).all() {return false}
+        i+=8
+    }
+    for j in i..x.len() {if !(x[j].abs()<=131072.0) {return false}}
+    true
+}
+
 @overflow(wrap)
 priv fn enc_prefilter_lazy(mut s:CeltEncoder,mut x:[f32],mut pre:[f32],mut t:[f32],mut t1:[f32],n:u64,stride:u64,short:u64,window:[f32],on:bool,bytes:i32,tone:CeltTone,estimate:f32,scale:u64)->(CeltComb,CeltComb,u32) {
-    let deferred=on&&s.complexity>=5&&s.loss>8&&tone.strength<=0.99&&s.s.comb.gain==0.0
+    let defer=on&&s.complexity>=5&&tone.strength<=0.99&&s.s.comb.gain==0.0
+    let deferred=defer&&s.loss>8
+    if defer&&!deferred&&(enc_pitch_zero_gain(s.loss,s.s.info)) {
+        deferred=enc_pitch_bounded(s.past[..s.past.len()])
+        for c in 0..s.chans {
+            let at=c*stride+window.len()
+            deferred=deferred&&enc_pitch_bounded(x[at..at+n])
+        }
+    }
     if !deferred {enc_pitch_resolve(mut s,mut pre,mut t,mut t1)}
     let old=s.s.comb
     let (new,code)=enc_prefilter_impl(mut s,mut x,mut pre,mut t,mut t1,n,stride,short,window,on,bytes,tone,estimate,scale,deferred)
