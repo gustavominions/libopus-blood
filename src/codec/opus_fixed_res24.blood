@@ -591,7 +591,38 @@ priv fn fixed_project_write_float(d:OpusFixedProjectionDecoder,n:u64,mut pcm:[f3
 }
 
 @overflow(wrap)
+priv fn fixed_project_write_float4_channels(coeff:[i16],signal:[i32],flags:[bool],stride:u64,first:u64,mut pcm:[f32]) {
+    let n=pcm.len()/4
+    let i=0u64
+    let scale=std.simd.f32x8.splat(1.0/8388608.0)
+    while i+8<=n {
+        let sums=[std.simd.f32x8.splat(0.0);4]
+        for col in 0..4u64 {
+            let x=std.simd.i32x8.load_slice(signal,col*stride+first+i)
+            if !flags[col] {x=x<<std.simd.i32x8.splat(8)}
+            let v=std.simd.i32x8.to_f32(x)*scale
+            for row in 0..4u64 {sums[row]+=std.simd.f32x8.splat(coeff[col*4+row].to_f32()*(1.0/32768.0))*v}
+        }
+        let a=std.simd.f32x8.to_array(sums[0])
+        let b=std.simd.f32x8.to_array(sums[1])
+        let c=std.simd.f32x8.to_array(sums[2])
+        let d=std.simd.f32x8.to_array(sums[3])
+        for j in 0..8u64 {
+            std.simd.f32x4.store_slice(std.simd.f32x4.from_array([a[j],b[j],c[j],d[j]]),mut pcm,(i+j)*4)
+        }
+        i+=8
+    }
+    while i<n {
+        let samples=[0.0f32;4]
+        for col in 0..4u64 {samples[col]=opus_fixed_res24(signal[col*stride+first+i],flags[col]).to_f32()/8388608.0}
+        project_mix_float(coeff,4,samples,mut pcm[i*4..(i+1)*4],1.0/32768.0,1.0)
+        i+=1
+    }
+}
+
+@overflow(wrap)
 priv fn fixed_project_write_float_range(coeff:[i16],signal:[i32],flags:[bool],stride:u64,rows:u64,first:u64,mut pcm:[f32]) {
+    if rows==4 {fixed_project_write_float4_channels(coeff,signal,flags,stride,first,mut pcm);return}
     let n=pcm.len()/rows
     let values=[0f32;1020]
     let i=0u64
