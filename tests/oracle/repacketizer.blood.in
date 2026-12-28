@@ -21,10 +21,24 @@ pub fn main() -> u8 needs {std.sys.Stdio} fails {std.sys.IoError} {
             let packet=Vec.filled(n+1,0u8)
             packet[0]=toc
             for i in 1..packet.len() {packet[i]=(i%251).to_u8()}
+            let h=try {rp_hash(opus.packet.unpad_packet(packet)?)} catch {_=>0u64}
+            rp_write(2,0,0,0,0,0,packet,h)?
+            let r=opus.packet.Repacketizer.new()
+            try {r.cat_bytes(packet)?} catch {_=>return 13}
+            let first=try {r.out_range_framed(0,1,packet.len()+2,true,false)?} catch {_=>return 14}
+            let multi=first.clone()
+            multi.push_bytes(packet)
+            let mh=try {rp_hash(opus.packet.unpad_multistream(multi,2)?)} catch {_=>0u64}
+            rp_write(4,0,2,0,0,0,multi,mh)?
             for extra in [1u64,2,3,254,255,256,257,510,511,512,1024] {
                 let cap=packet.len()+extra
                 let h=try {rp_hash(opus.packet.pad_packet(packet,cap)?)} catch {_=>0u64}
                 rp_write(1,cap,0,0,0,0,packet,h)?
+                let tail=try {opus.packet.pad_packet(packet,cap)?} catch {_=>return 15}
+                let mixed=first.clone()
+                mixed.push_bytes(tail)
+                let uh=try {rp_hash(opus.packet.unpad_multistream(mixed,2)?)} catch {_=>0u64}
+                rp_write(4,0,2,0,0,0,mixed,uh)?
             }
         }
     }
@@ -48,6 +62,10 @@ pub fn main() -> u8 needs {std.sys.Stdio} fails {std.sys.IoError} {
         let multi_target=first.len()+1+trial%7*127
         let mh=try {rp_hash(opus.packet.pad_multistream(first,2,multi_target)?)} catch {_=>0u64}
         rp_write(3,multi_target,2,0,0,0,first,mh)?
+        let uh=try {rp_hash(opus.packet.unpad_packet(raw)?)} catch {_=>0u64}
+        rp_write(2,0,0,0,0,0,raw,uh)?
+        let umh=try {rp_hash(opus.packet.unpad_multistream(first,2)?)} catch {_=>0u64}
+        rp_write(4,0,2,0,0,0,first,umh)?
         let info=try {opus.packet.parse(raw.clone())?} catch {_=>return 3}
         let padding=Vec.new<u8>()
         let exts=Vec.new<opus.packet.PacketExtension>()

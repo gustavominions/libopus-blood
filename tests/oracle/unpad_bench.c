@@ -6,14 +6,20 @@
 
 int main(int argc,char **argv) {
     if(argc!=2)return 1;
-    int streams=!strcmp(argv[1],"single")?1:!strcmp(argv[1],"multi")?16:169;
-    int pad=!strcmp(argv[1],"single")||!strcmp(argv[1],"huge")?4096:!strcmp(argv[1],"multi")?0:64;
+    int streams=!strcmp(argv[1],"single")||!strcmp(argv[1],"mono")?1:!strcmp(argv[1],"multi")||!strcmp(argv[1],"mono16")?16:169;
+    int pad=!strcmp(argv[1],"single")||!strcmp(argv[1],"huge")?4096:!strcmp(argv[1],"multi")||!strncmp(argv[1],"mono",4)?0:64;
     int variable=!strcmp(argv[1],"vbr");
     int cycles=streams==169?20480:327680;
     unsigned char *src=malloc(1u<<20),*out=malloc(1u<<20);
     if(!src||!out)return 1;
     int len=0;
     for(int stream=0;stream<streams;stream++) {
+        if(!strncmp(argv[1],"mono",4)||(!strcmp(argv[1],"mixed")&&stream+1<streams)) {
+            src[len++]=128;
+            if(stream+1<streams)src[len++]=127;
+            for(int j=0;j<127;j++)src[len++]=(stream*73+j*17)&255;
+            continue;
+        }
         src[len++]=0x83;
         src[len++]=6|(pad?64:0)|(variable?128:0);
         if(pad) {

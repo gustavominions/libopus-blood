@@ -440,3 +440,30 @@ test "pad unpadded frame layouts" {
         }
     }
 }
+
+test "unpad single frame stream prefixes" {
+    let first=Vec.new<u8>()
+    let out=Vec.new<u8>()
+    for n in [0u64,1,251,252,1275] {
+        let data=Vec.filled(n+1,0u8)
+        data[0]=128
+        for i in 1..data.len() {data[i]=(i%251).to_u8()}
+        let r=opus.packet.Repacketizer.new()
+        r.cat_bytes(data)?
+        first.push_bytes(r.out_range_framed(0,1,data.len()+2,true,false)?)
+    }
+    let raw=first.clone()
+    raw.push(128)
+    assert opus.packet.unpad_multistream_into(raw,6,mut out)?==raw.len()
+    assert out==raw
+    let mixed=first.clone()
+    mixed.push_bytes(opus.packet.pad_packet([128u8],257)?)
+    assert opus.packet.unpad_multistream_into(mixed,6,mut out)?==raw.len()
+    assert out==raw
+    assert opus.packet.unpad_multistream_into([128u8],1,mut out)?==1
+    assert out==[128u8].to_vec()
+    assert try {let _=opus.packet.unpad_multistream_into([128u8,252],2,mut out)?;false} catch {opus.packet.PacketError.Truncated=>true,_=>false}
+    assert out==[128u8].to_vec()
+    assert try {let _=opus.packet.unpad_multistream_into([128u8,20,0],2,mut out)?;false} catch {opus.packet.PacketError.BadFrameSize=>true,_=>false}
+    assert out==[128u8].to_vec()
+}

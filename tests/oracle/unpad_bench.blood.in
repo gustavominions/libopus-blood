@@ -4,12 +4,18 @@ namespace opus
 pub fn main()->u8 needs {std.sys.Stdio,std.sys.Env} fails {std.sys.IoError} {
     let args=std.os.args()
     if args.len()!=1 {return 1}
-    let streams=match args[0] {"single"=>1u64,"multi"=>16,_=>169}
-    let pad=match args[0] {"single"=>4096u64,"multi"=>0,"huge"=>4096,_=>64}
+    let streams=match args[0] {"single"=>1u64,"mono"=>1,"mono16"=>16,"mono169"=>169,"multi"=>16,_=>169}
+    let pad=match args[0] {"single"=>4096u64,"multi"=>0,"mono"=>0,"mono16"=>0,"mono169"=>0,"huge"=>4096,_=>64}
     let variable=args[0]=="vbr"
     let cycles=if streams==169 {20480u64} else {327680}
     let src=Vec.new<u8>()
     for stream in 0..streams {
+        if args[0]=="mono"||args[0]=="mono16"||args[0]=="mono169"||args[0]=="mixed"&&stream+1<streams {
+            src.push(128)
+            if stream+1<streams {src.push(127)}
+            for j in 0..127u64 {src.push(((stream*73+j*17)&255).to_u8())}
+            continue
+        }
         src.push(0x83)
         src.push(6u8|(if pad!=0 {64u8} else {0u8})|(if variable {128u8} else {0u8}))
         if pad!=0 {

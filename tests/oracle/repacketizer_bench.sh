@@ -38,7 +38,7 @@ unpad = os.environ.get("UNPAD") == "1"
 pad = os.environ.get("PAD") == "1"
 label = "native_copy_cpu_ms" if unpad or pad else "native_cpu_ms"
 print(f"case {label} blood_cpu_ms blood/native blood_allocations", flush=True)
-cases = [("single",), ("multi",), ("vbr",), ("huge",)] if unpad else [("mono",), ("small",), ("vbr",), ("large",)]
+cases = [("mono",), ("mono16",), ("mono169",), ("single",), ("multi",), ("vbr",), ("huge",), ("mixed",)] if unpad else [("mono",), ("small",), ("vbr",), ("large",)]
 if pad:
     cases = [(16, 16, 1, 1, "cbr"), (127, 129, 1, 1, "cbr"), (1275, 512, 1, 1, "cbr"),
              (127, 129, 2, 1, "cbr"), (252, 256, 2, 1, "vbr"), (127, 512, 8, 1, "cbr"),

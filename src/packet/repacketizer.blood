@@ -279,6 +279,12 @@ pub fn unpad_packet(data:[u8])->Vec<u8> fails {PacketError} {
 }
 
 pub fn unpad_packet_into(data:[u8],mut out:Vec<u8>)->u64 fails {PacketError} {
+    if !data.is_empty()&&data[0]&3==0 {
+        if data.len()>1276 {fail .BadFrameSize}
+        out.clear()
+        out.push_bytes(data)
+        return out.len()
+    }
     let layout=parse_layout(data,false)?
     out.clear()
     unpad_framed(data,layout,false,mut out)?
@@ -303,11 +309,44 @@ pub fn unpad_multistream(data:[u8],streams:u64)->Vec<u8> fails {PacketError} {
     out
 }
 
+@inline(never)
+fn unpad_single_prefix(data:[u8],streams:u64)->(u64,u64) fails {PacketError} {
+    let at=0u64
+    for i in 0..streams {
+        if at>=data.len() {fail .Empty}
+        if data[at]&3!=0 {return (at,i)}
+        if i+1==streams {
+            if data.len()-at>1276 {fail .BadFrameSize}
+            return (data.len(),streams)
+        }
+        let (size,used)=parse_size(data,at+1,data.len())?
+        at+=1+used
+        if size>data.len()-at {fail .BadFrameSize}
+        at+=size
+    }
+    (at,streams)
+}
+
 pub fn unpad_multistream_into(data:[u8],streams:u64,mut out:Vec<u8>)->u64 fails {PacketError} {
     if data.is_empty()||streams==0||streams>255 {fail .BadLayout}
+    if streams==1 {return unpad_packet_into(data,mut out)?}
+    if data[0]&3==0 {
+        let (at,count)=unpad_single_prefix(data,streams)?
+        if count==streams {
+            out.clear()
+            out.push_bytes(data)
+            return out.len()
+        }
+        return unpad_multistream_suffix(data[at..],streams-count,data[..at],mut out)?
+    }
+    unpad_multistream_suffix(data,streams,[],mut out)?
+}
+
+@inline(always)
+fn unpad_multistream_suffix(data:[u8],streams:u64,prefix:[u8],mut out:Vec<u8>)->u64 fails {PacketError} {
     let layouts=[FrameLayout {count:0,offset:0,sizes:[0u16;48],padding:0,consumed:0};255]
     let at=0u64
-    let capacity=0u64
+    let capacity=prefix.len()
     for i in 0..streams {
         let layout=parse_layout(data[at..],i+1<streams)?
         at+=layout.consumed
@@ -316,6 +355,7 @@ pub fn unpad_multistream_into(data:[u8],streams:u64,mut out:Vec<u8>)->u64 fails 
     }
     out.clear()
     if out.cap()<capacity {out.reserve_u8(capacity)}
+    if !prefix.is_empty() {out.push_bytes(prefix)}
     at=0
     for i in 0..streams {
         let layout=layouts[i]
