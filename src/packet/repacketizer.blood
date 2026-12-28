@@ -296,7 +296,13 @@ pub fn pad_multistream(data:[u8],streams:u64,size:u64) -> Vec<u8> fails {PacketE
     if size<data.len() {fail .BufferTooSmall}
     if size==data.len() {return data.to_vec()}
     let at:u64=0
-    for _ in 1..streams {
+    let count=0u64
+    if streams>1&&data[0]&3==0 {
+        let (end,used)=single_frame_prefix(data,streams-1,true)?
+        at=end
+        count=used
+    }
+    for _ in count+1..streams {
         let p=parse_layout(data[at..],true)?
         at+=p.consumed
     }
@@ -310,12 +316,12 @@ pub fn unpad_multistream(data:[u8],streams:u64)->Vec<u8> fails {PacketError} {
 }
 
 @inline(never)
-fn unpad_single_prefix(data:[u8],streams:u64)->(u64,u64) fails {PacketError} {
+fn single_frame_prefix(data:[u8],streams:u64,self_delimited:bool)->(u64,u64) fails {PacketError} {
     let at=0u64
     for i in 0..streams {
         if at>=data.len() {fail .Empty}
         if data[at]&3!=0 {return (at,i)}
-        if i+1==streams {
+        if i+1==streams&&!self_delimited {
             if data.len()-at>1276 {fail .BadFrameSize}
             return (data.len(),streams)
         }
@@ -331,7 +337,7 @@ pub fn unpad_multistream_into(data:[u8],streams:u64,mut out:Vec<u8>)->u64 fails 
     if data.is_empty()||streams==0||streams>255 {fail .BadLayout}
     if streams==1 {return unpad_packet_into(data,mut out)?}
     if data[0]&3==0 {
-        let (at,count)=unpad_single_prefix(data,streams)?
+        let (at,count)=single_frame_prefix(data,streams,false)?
         if count==streams {
             out.clear()
             out.push_bytes(data)

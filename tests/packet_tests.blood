@@ -530,6 +530,44 @@ test "unpad single frame stream prefixes" {
     assert out==[128u8].to_vec()
 }
 
+test "pad single frame stream prefixes" {
+    let prefix=Vec.new<u8>()
+    for n in [0u64,1,251,252,1275] {
+        let data=Vec.filled(n+1,0u8)
+        data[0]=128
+        for i in 1..data.len() {data[i]=(i%251).to_u8()}
+        let r=opus.packet.Repacketizer.new()
+        r.cat_bytes(data)?
+        prefix.push_bytes(r.out_range_framed(0,1,data.len()+2,true,false)?)
+    }
+    let tail=[128u8,42,43]
+    let raw=prefix.clone()
+    raw.push_bytes(tail)
+    for extra in [1u64,2,255,256,257,4096] {
+        let expected=prefix.clone()
+        expected.push_bytes(opus.packet.pad_packet(tail,tail.len()+extra)?)
+        let padded=opus.packet.pad_multistream(raw,6,raw.len()+extra)?
+        assert padded==expected
+        assert opus.packet.unpad_multistream(padded,6)?==raw
+    }
+    prefix.push_bytes([129u8,2,10,11,12,13])
+    prefix.push_bytes([128u8,1,77])
+    let mixed=prefix.clone()
+    mixed.push_bytes(tail)
+    let expected=prefix.clone()
+    expected.push_bytes(opus.packet.pad_packet(tail,tail.len()+511)?)
+    assert opus.packet.pad_multistream(mixed,8,mixed.len()+511)?==expected
+    assert opus.packet.unpad_multistream(expected,8)?==mixed
+    let many=Vec.new<u8>()
+    for _ in 0..254u64 {many.push_bytes([128u8,0])}
+    many.push_bytes(tail)
+    assert opus.packet.unpad_multistream(opus.packet.pad_multistream(many,255,many.len()+4096)?,255)?==many
+    assert try {let _=opus.packet.pad_multistream([128u8,252],2,100)?;false} catch {opus.packet.PacketError.Truncated=>true,_=>false}
+    assert try {let _=opus.packet.pad_multistream([128u8,20,0],2,100)?;false} catch {opus.packet.PacketError.BadFrameSize=>true,_=>false}
+    assert try {let _=opus.packet.pad_multistream([128u8,0],2,100)?;false} catch {opus.packet.PacketError.Empty=>true,_=>false}
+    assert try {let _=opus.packet.pad_multistream([128u8,0,131],3,100)?;false} catch {opus.packet.PacketError.Truncated=>true,_=>false}
+}
+
 test "single frame extension size and padding" {
     let payload=Vec.filled(512,0u8)
     for i in 0..payload.len() {payload[i]=(i%251).to_u8()}

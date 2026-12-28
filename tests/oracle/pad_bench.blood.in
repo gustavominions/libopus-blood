@@ -24,7 +24,7 @@ pub fn main()->u8 needs {std.sys.Stdio,std.sys.Env} fails {std.sys.IoError} {
     }
     data.push_bytes(tail)
     let h=14695981039346656037u64
-    let cycles=if data.len()>4096 {65536u64} else {1048576}
+    let cycles=std.num.min(if data.len()>4096 {65536u64} else {1048576},268435456/(data.len()+padding))
     let start=std.perf.heap_allocs()
     for k in 0..cycles {
         let padded=try {if streams==1 {opus.packet.pad_packet(data,data.len()+padding)?} else {opus.packet.pad_multistream(data,streams,data.len()+padding)?}} catch {_=>return 5}

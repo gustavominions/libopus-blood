@@ -30,7 +30,7 @@ int main(int argc, char **argv)
     for (int j=0;j<streams-1;j++) memcpy(data+j*first_len,first,first_len);
     memcpy(data+(streams-1)*first_len,tail,tail_len);
     uint64_t h=UINT64_C(14695981039346656037);
-    uint64_t cycles=len>4096?65536:1048576;
+    uint64_t cycles=len>4096?65536:1048576; if(cycles>268435456/(len+pad))cycles=268435456/(len+pad);
     for (uint64_t k=0;k<cycles;k++) {
         unsigned char *p=malloc(len+pad);
         if (!p) return 6;
