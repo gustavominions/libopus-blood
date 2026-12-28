@@ -1,6 +1,29 @@
 namespace opus
 
 @overflow(wrap)
+priv fn bench_decode(rate:u64,ch:u64,qext:bool,n:u64,packets:[u8],offsets:[u64],lengths:[u64])->u8 needs {std.sys.Stdio} fails {std.sys.IoError} {
+    let d=match if qext {OpusDecoder.new_qext(rate,ch)} else {OpusDecoder.new_rate(rate,ch)} {.Some(v)=>v,_=>return 2}
+    let dk=OpusScratch.new()
+    let pcm=[0i16;3840]
+    let modes=[0u64;3]
+    for off in offsets {
+        let cfg=packets[off]>>3
+        modes[if cfg<12 {0} else if cfg<16 {1} else {2}]+=1
+    }
+    let h:u64=14695981039346656037u64
+    for i in 0..16384u64 {
+        let j=i%64
+        let off=offsets[j]
+        let used=match d.decode(mut dk,packets[off..off+lengths[j]],mut pcm[..n*ch]) {.Some(v)=>v,_=>return 4}
+        h=(h^used)*1099511628211
+        h=(h^d.final_range().to_u64())*1099511628211
+        for v in pcm[..n*ch] {h=(h^v.to_i32().to_u32().to_u64())*1099511628211}
+    }
+    std.sys.Stdio.write_out(std.bytes.of_str("$h ${modes[0]} ${modes[1]} ${modes[2]}\n"))?
+    0
+}
+
+@overflow(wrap)
 pub fn main() -> u8 needs {std.sys.Stdio,std.sys.Env} fails {std.sys.IoError} {
     let args=std.os.args()
     if (args.len()!=4&&args.len()!=8&&args.len()!=9)||(args[0]!="celt96"&&args[0]!="celt48") {return 1}
@@ -13,15 +36,33 @@ pub fn main() -> u8 needs {std.sys.Stdio,std.sys.Env} fails {std.sys.IoError} {
     let loss=if args.len()==9 {(std.num.parse_u64(args[8]) ?? 101).to_i32()} else {0i32}
     if loss<0||loss>100 {return 1}
     if (rate!=48000&&(!qext||rate!=96000))||(ch!=1&&ch!=2)||bitrate<=0||complexity<0||complexity>10 {return 1}
+    let n=rate/(match args[2] {"2.5"=>400u64,"5"=>200,"10"=>100,_=>50})
+    let capacity=3826u64
+    if args[1]=="decode_packet" {
+        let data=std.sys.Stdio.read_all_bytes(64*(capacity+2))?
+        let bytes=data.view_of()
+        let offsets=[0u64;64]
+        let lengths=[0u64;64]
+        let at=0u64
+        for i in 0..64u64 {
+            if at+2>bytes.len() {return 3}
+            let len=bytes[at].to_u64()|(bytes[at+1].to_u64()<<8)
+            at+=2
+            if len==0||len>capacity||len>bytes.len()-at {return 3}
+            offsets[i]=at
+            lengths[i]=len
+            at+=len
+        }
+        if at!=bytes.len() {return 3}
+        return bench_decode(rate,ch,qext,n,bytes,offsets,lengths)?
+    }
     let app=OpusApplication.LowDelay
     let e=match if qext {OpusEncoder.new_qext(rate,ch,app)} else {OpusEncoder.new(rate,ch,app)} {.Some(v)=>v,_=>return 2}
     e.configure(OpusConfig {bitrate,complexity,signal:.Music,vbr:false,bandwidth:.Auto,loss})
     if qext {e.set_qext(true)}
     let k=OpusEncScratch.new()
-    let n=rate/(match args[2] {"2.5"=>400u64,"5"=>200,"10"=>100,_=>50})
     let impulse=args[3]=="impulse"
     let ramp=args[3]=="ramp"
-    let capacity=3826u64
     let all=Vec.filled(64*n*ch,0i16)
     let seed:u32=0x418bd721
     for i in 0..all.len() {
@@ -33,21 +74,12 @@ pub fn main() -> u8 needs {std.sys.Stdio,std.sys.Env} fails {std.sys.IoError} {
     if decode {
         let packets=Vec.filled(64*capacity,0u8)
         let lengths=[0u64;64]
-        let pcm=[0i16;3840]
-        let d=match if qext {OpusDecoder.new_qext(rate,ch)} else {OpusDecoder.new_rate(rate,ch)} {.Some(v)=>v,_=>return 2}
-        let dk=OpusScratch.new()
+        let offsets=[0u64;64]
         for i in 0..64u64 {
+            offsets[i]=i*capacity
             lengths[i]=match e.encode(mut k,all[i*n*ch..(i+1)*n*ch],mut packets[i*capacity..(i+1)*capacity]) {.Some(v)=>v,_=>return 3}
-            let config=packets[i*capacity]>>3
-            modes[if config<12 {0} else if config<16 {1} else {2}]+=1
         }
-        for i in 0..16384u64 {
-            let j=i%64
-            let used=match d.decode(mut dk,packets[j*capacity..j*capacity+lengths[j]],mut pcm[..n*ch]) {.Some(v)=>v,_=>return 4}
-            h=(h^used)*1099511628211
-            h=(h^d.final_range().to_u64())*1099511628211
-            for v in pcm[..n*ch] {h=(h^v.to_i32().to_u32().to_u64())*1099511628211}
-        }
+        return bench_decode(rate,ch,qext,n,packets,offsets,lengths)?
     } else {
         let out=[0u8;3826]
         if args.len()==4 {
