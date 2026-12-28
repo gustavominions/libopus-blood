@@ -1,0 +1,46 @@
+namespace opus
+
+@inline(always)
+@overflow(wrap)
+priv fn bench_u32(x:[u8],at:u64)->u64 {
+    x[at].to_u64()|(x[at+1].to_u64()<<8)|(x[at+2].to_u64()<<16)|(x[at+3].to_u64()<<24)
+}
+
+@overflow(wrap)
+pub fn main()->u8 needs {std.sys.Stdio,std.sys.Env} fails {std.sys.IoError} {
+    let args=std.os.args()
+    if args.len()!=3||args[0]!="large" {return 1}
+    let verify=args[1]=="verify"
+    if !verify&&args[1]!="decode" {return 1}
+    let fmt=args[2]
+    if fmt!="16"&&fmt!="24"&&fmt!="float" {return 1}
+    let ch=169u64
+    let n=960u64
+    let blob=std.sys.Stdio.read_all_bytes(16+ch*ch*2+ch*1276)?
+    let b=blob.view_of()
+    if b.len()<16 {return 3}
+    let streams=bench_u32(b,0)
+    let coupled=bench_u32(b,4)
+    let size=bench_u32(b,8)
+    let len=bench_u32(b,12)
+    if streams+coupled!=ch||coupled>streams||size!=ch*ch*2||len==0||len>ch*1276||b.len()!=16+size+len {return 3}
+    let dec=match OpusProjectionDecoder.new_rate(48000,ch,streams,coupled,b[16..16+size]) {.Some(v)=>v,_=>return 2}
+    let packet=b[16+size..]
+    let pcm=Vec.filled(ch*n,0i16)
+    let r=Vec.filled(ch*n,0i32)
+    let f=Vec.filled(ch*n,0.0f32)
+    let h:u64=14695981039346656037
+    let reps=if verify {32u64} else {128u64}
+    for i in 0..reps {
+        let used=if fmt=="16" {dec.decode(packet,mut pcm)} else if fmt=="24" {dec.decode24(packet,mut r)} else {dec.decode_float(packet,mut f)}
+        if used!=.Some(n) {return 4}
+        h=(h^dec.final_range().to_u64())*1099511628211
+        let count=if verify||i==reps-1 {ch*n} else {ch}
+        for j in 0..count {
+            let v=if fmt=="16" {pcm[j].to_u16().to_u64()} else if fmt=="24" {r[j].to_u32().to_u64()} else {f[j].to_bits().to_u64()}
+            h=(h^v)*1099511628211
+        }
+    }
+    std.sys.Stdio.write_out(std.bytes.of_str("$h\n"))?
+    0
+}

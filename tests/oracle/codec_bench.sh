@@ -19,10 +19,14 @@ case "$bench" in
     surround|surround_decode) defs=ENABLE_QEXT ;;
     bundled) test "${FIXED:-0}" = 1 ;;
     reset) ;;
-    projection) defs=OPUS_AMBISONICS_MAX_ORDER=12 ;;
-    *) echo "bench must be codec, projection, multistream, surround, surround_decode, bundled or reset" >&2; exit 1 ;;
+    projection|projection_shared) defs=OPUS_AMBISONICS_MAX_ORDER=12 ;;
+    *) echo "bench must be codec, projection, projection_shared, multistream, surround, surround_decode, bundled or reset" >&2; exit 1 ;;
 esac
 if [ "${RECOVERY:-0}" = 1 ]; then test "$bench" = projection || test "$bench" = multistream; fi
+if [ "$bench" = projection_shared ]; then
+    test "${FIXED:-0}" = 0
+    test "$native" != avx2
+fi
 fixture="$bench"
 if [ "${QEXT_LOSS:-0}" != 0 ]; then test "${QEXT_MATRIX:-0}" = 1; fi
 if [ "${DECODE_MATRIX:-0}" = 1 ]; then
@@ -78,7 +82,7 @@ else
 fi
 source="$test_dir/${fixture}_bench.c"
 if [ "${VBR:-0}" = 1 ]; then
-    test "$bench" = projection || test "$bench" = multistream
+    test "$bench" = projection || test "$bench" = projection_shared || test "$bench" = multistream
     sed 's/OPUS_SET_VBR(0)/OPUS_SET_VBR(1)/' "$source" >"$tmp/vbr_bench.c"
     source="$tmp/vbr_bench.c"
 fi
@@ -119,7 +123,7 @@ if [ "${QEXT48:-0}" = 1 ]; then
     if [ "${QEXT_ACTIVE:-0}" = 1 ]; then sed -i 's/channels\*32000/channels*128000/' "$tmp/blood/main.blood"; fi
 fi
 if [ "${BLOOD_PARALLEL:-0}" = 1 ]; then
-    test "$bench" = projection || test "$bench" = multistream || test "$bench" = bundled || test "$bench" = surround || test "$bench" = surround_decode
+    test "$bench" = projection || test "$bench" = projection_shared || test "$bench" = multistream || test "$bench" = bundled || test "$bench" = surround || test "$bench" = surround_decode
     sed -i 's/pub fn main()/priv fn run()/;s/std.sys.Env}/std.sys.Env,std.tasks.Tasks}/;s/dec.decode_float(/dec.decode_float_parallel(/;s/dec.decode24(/dec.decode24_parallel(/;s/dec.decode(/dec.decode_parallel(/;s/dec.decode_fec_float(/dec.decode_fec_float_parallel(/;s/dec.decode_fec24(/dec.decode_fec24_parallel(/;s/dec.decode_fec(/dec.decode_fec_parallel(/;s/enc.encode_float(/enc.encode_float_parallel(/;s/enc.encode24(/enc.encode24_parallel(/;s/enc.encode(/enc.encode_parallel(/;s/enc.encode_into(/enc.encode_parallel_into(/;s/enc.encode24_into(/enc.encode24_parallel_into(/;s/enc.encode_float_into(/enc.encode_float_parallel_into(/' "$tmp/blood/main.blood"
     printf '\npub fn main()->u8 needs {std.sys.Stdio,std.sys.Env} fails {std.sys.IoError} {provide {std.tasks.PoolTasks} {run()?}}\n' >> "$tmp/blood/main.blood"
 fi
@@ -244,6 +248,9 @@ elif bench == "surround":
     ]
 elif bench == "bundled":
     cases = [(p, a, "24") for p in ("8", "12", "16", "32") for a in ("10", "20", "40")]
+elif bench == "projection_shared":
+    cases = [("large", "decode", f) for f in ("16", "24", "float")]
+    shared_corpus = subprocess.check_output(prefix + [f"{root}/native", "large", "packet", "16"])
 elif bench == "codec":
     cases = [(p, a, "-") for p in ("silk", "hybrid", "celt") for a in ("encode", "decode")]
 else:
@@ -256,6 +263,13 @@ for profile, action, fmt in cases:
     digest = {}
     args = [profile, action] if bench in ("codec", "bundled", "reset") else [profile, action, fmt]
     packet_data = None
+    if bench == "projection_shared":
+        packet_data = shared_corpus
+        verify = [profile, "verify", fmt]
+        checks = [subprocess.check_output(prefix + [f"{root}/{impl}"] + verify, input=packet_data) for impl in ("native", "port")]
+        if checks[0] != checks[1]:
+            raise SystemExit(f"full pcm mismatch: {profile} {fmt}")
+        print(f"verified full pcm: {profile} {fmt} 32 frames", flush=True)
     if bench in ("surround", "surround_decode"):
         args = profile.split("/") + action.split("/") + [fmt]
         if bench == "surround_decode":
@@ -303,6 +317,8 @@ for profile, action, fmt in cases:
     elif bench == "surround":
         duration = float(action.split("/")[0])
         frames = 2048 if duration <= 5 else 1024 if duration <= 20 else 160
+    elif bench == "projection_shared":
+        frames = 128
     elif bench == "bundled":
         frames = 512
     elif bench == "reset":
