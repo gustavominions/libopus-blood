@@ -1826,6 +1826,53 @@ test "direct fixed preemphasis matches scalar rounding" {
     }
 }
 
+@overflow(wrap)
+priv fn fixed_mdct_post_reference(a:i32,b:i32,v:CeltFixedComplex,head:i32)->(i32,i32) {
+    (celt_fix_pshr(celt_fix_mul16(a,v.i)-celt_fix_mul16(b,v.r),head),celt_fix_pshr(celt_fix_mul16(a,v.r)+celt_fix_mul16(b,v.i),head))
+}
+
+test "fixed forward mdct vector scale and rotation match scalar" {
+    let seed=0x42bce919u32
+    let x=[0i32;8]
+    for trial in 0..8192u64 {
+        seed=celt_rand(seed)
+        let scale=if trial%7==0 {-32768} else if trial%11==0 {32767} else {seed.to_i16().to_i32()}
+        for i in 0..8u64 {
+            seed=celt_rand(seed)
+            x[i]=if trial%5==0 {if i%2==0 {-2147483648i32} else {2147483647i32}} else {seed.to_i32()}
+        }
+        let got=std.simd.i32x8.to_array(mdct_scale16x8(std.simd.i32x8.from_array(x),std.simd.i32x8.splat(scale)))
+        for i in 0..8u64 {assert got[i]==((x[i].to_i64()*scale.to_i64())>>16).to_i32()}
+    }
+    let k=CeltFixedMdctScratch {}
+    for lm in 0..4u64 {
+        let n=120u64<<lm
+        let t=1920-2*n
+        for trial in 0..32u64 {
+            for i in 0..n/2 {
+                seed=celt_rand(seed)
+                let re=seed.to_i32()
+                seed=celt_rand(seed)
+                k.fft[i]=CeltFixedComplex {r:re,i:seed.to_i32()}
+            }
+            let head=(trial%16).to_i32()
+            let i=0u64
+            while i+8<=n/2 {
+                let got=mdct_forward_npost8(k,CELT_FIX_MDCT960,t,i,head)
+                let even=std.simd.i32x8.to_array(got[0])
+                let odd=std.simd.i32x8.to_array(got[1])
+                for j in 0..8u64 {
+                    let a=CELT_FIX_MDCT960[t+2*(i+j)].to_i32()
+                    let b=CELT_FIX_MDCT960[t+2*(i+j)+1].to_i32()
+                    let (x,y)=fixed_mdct_post_reference(a,b,k.fft[i+j],head)
+                    assert even[j]==x&&odd[j]==y
+                }
+                i+=8
+            }
+        }
+    }
+}
+
 test "fixed mdct vector headroom matches scalar" {
     let x=[0i32;1920]
     let seed:u32=0x71b23cc8
