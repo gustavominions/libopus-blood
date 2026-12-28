@@ -82,7 +82,7 @@ jobs:
           git init -q "$RUNNER_TEMP/opus"
           git -C "$RUNNER_TEMP/opus" fetch --depth=1 https://github.com/xiph/opus.git 02ba31e11009478dfde4a0604f2e56a8cefd7548
           git -C "$RUNNER_TEMP/opus" checkout --detach FETCH_HEAD
-          for test in packet_header repacketizer extensions decoder_random fixed_encoder opus_demo qext_mutation multi_mutation silk_resample96 fixed_silk_nsq fixed_silk_lpc encoder_control_random vector_smoke; do
+          for test in packet_header repacketizer extensions decoder_random fixed_encoder fixed_rate opus_demo qext_mutation multi_mutation silk_resample96 fixed_silk_nsq fixed_silk_lpc encoder_control_random vector_smoke; do
             JOBS=4 BLOOD_THREADS=4 sh "tests/oracle/$test.sh" "$RUNNER_TEMP/opus"
           done
           JOBS=4 BLOOD_THREADS=4 RATE96=1 FIXED=1 RES24=1 sh tests/oracle/encoder_control_random.sh "$RUNNER_TEMP/opus"

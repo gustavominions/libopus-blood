@@ -295,10 +295,15 @@ priv fn celt_fixed_encode_input(mut e:CeltFixedEncoder,mode:CeltModeView,m:CeltF
     if lm>0 && r.tell()+3<=total {r.bit_logp(tr.on,3)}
     celt_fixed_normalise(mode,k.freq,mut k.norm,amp,effective_end,chans,lm)
     let surround=if !hybrid&&e.has_mask&&!e.lfe {fixed_surround_rate(mode,e.mask,chans,e.s.coded)} else {FixedSurroundRate {}}
-    let b=celt_fixed_boosts_info(mode,log,log2,e.s.energy.old,start,end,chans,lm,e.lsb,tr.on,e.vbr,e.constrained,effective,e.lfe,surround.dynalloc,tone,m.qext,e.s.info)
+    let use_importance=effective>=15*ch&&!hybrid&&e.complexity>=2&&!e.lfe&&tone.strength<526133504
+    let b=if e.complexity<=1 {
+        celt_fixed_boosts_selected(mode,log,log2,e.s.energy.old,start,end,chans,lm,e.lsb,tr.on,e.vbr,e.constrained,effective,e.lfe,surround.dynalloc,tone,m.qext,e.s.info,false,false,rate>0&&!hybrid)
+    } else {
+        celt_fixed_boosts_info(mode,log,log2,e.s.energy.old,start,end,chans,lm,e.lsb,tr.on,e.vbr,e.constrained,effective,e.lfe,surround.dynalloc,tone,m.qext,e.s.info)
+    }
     let tf=[0i32;25]
     let select=false
-    if effective>=15*ch && !hybrid && e.complexity>=2 && !e.lfe && tone.strength<526133504 {
+    if use_importance {
         let channel=if cc==2 && chans==1 {0u64} else {tr.channel}
         select=celt_fixed_resolution(mode.bands,k.norm[channel*n..(channel+1)*n],effective_end,tr.on,fix_max(80,20480/effective+2),lm,tr.estimate,b.importance,mut tf,mut k.tf_temp,mut k.tf_temp2)
         for i in effective_end..end {tf[i]=tf[effective_end-1]}

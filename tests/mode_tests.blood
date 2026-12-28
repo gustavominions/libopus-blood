@@ -6359,3 +6359,80 @@ test "celt short normalization preserves scalar products" {
         }
     }
 }
+
+test "fixed median networks preserve integer ordering" {
+    let seed=0x3a5d971bu32
+    let x=[0i32;12]
+    for trial in 0..8192u64 {
+        for i in 0..x.len() {
+            seed=celt_rand(seed)
+            x[i]=if trial%4==0 {[(-2147483647i32-1),-1,0,1,2147483647][seed.to_u64()%5]} else {seed.to_i32()}
+        }
+        let lanes=std.simd.i32x8.to_array(celt_fixed_median5x8(x,0))
+        for j in 0..8u64 {
+            let a=[x[j],x[j+1],x[j+2],x[j+3],x[j+4]]
+            for i in 1..5u64 {
+                let k=i
+                while k>0&&a[k-1]>a[k] {let v=a[k];a[k]=a[k-1];a[k-1]=v;k-=1}
+            }
+            assert celt_fixed_median5(x,j)==a[2]
+            assert lanes[j]==a[2]
+            let b=[x[j],x[j+1],x[j+2]]
+            for i in 1..3u64 {
+                let k=i
+                while k>0&&b[k-1]>b[k] {let v=b[k];b[k]=b[k-1];b[k-1]=v;k-=1}
+            }
+            assert celt_fixed_median3(x,j)==b[1]
+        }
+    }
+}
+
+test "fixed boost selection preserves consumed fields" {
+    let seed=0x716dfb31u32
+    let log=[0i32;50]
+    let log2=[0i32;50]
+    let old=[0i32;50]
+    let mask=[0i32;25]
+    for rate in [48000u64,96000] {
+        let m=if rate==96000 {celt_mode_new_qext(rate,1920)} else {celt_mode_new(rate,960)}
+        if m is .Some(mode) {
+            let v=celt_mode_view(mode,CELT_STATIC_MODE_TABLES)
+            for lm in 0..mode.max_lm+1 {
+                for chans in [1u64,2] {
+                    for trial in 0..64u64 {
+                        for i in 0..50u64 {
+                            seed=celt_rand(seed);log[i]=((seed&65535).to_i32()-32768)<<12
+                            seed=celt_rand(seed);log2[i]=((seed&65535).to_i32()-32768)<<12
+                            seed=celt_rand(seed);old[i]=((seed&65535).to_i32()-32768)<<12
+                        }
+                        for i in 0..25u64 {seed=celt_rand(seed);mask[i]=(seed&65535).to_i32()<<9}
+                        let start=if trial%4==0 {1u64} else {0}
+                        let end=if trial%8==0 {2u64} else {mode.effective}
+                        let tone=CeltFixedTone {frequency:trial.to_i32()*871,strength:if trial%4==0 {530000000} else {0}}
+                        let bytes=[10i32,29,45,100,480][trial%5]
+                        let vbr=trial%3==0
+                        let transient=trial%4==0
+                        let lfe=trial%7==0
+                        let lsb=8+(trial%17).to_i32()
+                        let info=OpusInfo {valid:trial%2==0,leak:[37u8;19]}
+                        let qext=rate==96000
+                        let a=celt_fixed_boosts_info(v,log,log2,old,start,end,chans,lm,lsb,transient,vbr,true,bytes,lfe,mask,tone,qext,info)
+                        for flags in 0..8u64 {
+                            let imp=flags&1!=0
+                            let spread=flags&2!=0
+                            let depth=flags&4!=0
+                            let b=celt_fixed_boosts_selected(v,log,log2,old,start,end,chans,lm,lsb,transient,vbr,true,bytes,lfe,mask,tone,qext,info,imp,spread,depth)
+                            assert a.total==b.total
+                            if spread||depth {assert a.depth==b.depth}
+                            for i in 0..25u64 {
+                                assert a.offsets[i]==b.offsets[i]
+                                if imp {assert a.importance[i]==b.importance[i]}
+                                if spread {assert a.spread_weight[i]==b.spread_weight[i]}
+                            }
+                        }
+                    }
+                }
+            }
+        } else {assert false}
+    }
+}
