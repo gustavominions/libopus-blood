@@ -43,19 +43,22 @@ pub fn main()->u8 needs {std.sys.Stdio,std.sys.Env} fails {std.sys.IoError} {
     let r=Vec.filled(ch*n,0i32)
     let f=Vec.filled(ch*n,0.0f32)
     let h:u64=14695981039346656037
+    let rh=h
     let reps=if verify {32u64} else {128u64}
     for i in 0..reps {
         let index=i%packets
         let packet=b[starts[index]..ends[index]]
         let used=if fmt=="16" {dec.decode(packet,mut pcm)} else if fmt=="24" {dec.decode24(packet,mut r)} else {dec.decode_float(packet,mut f)}
         if used!=.Some(n) {return 4}
-        h=(h^dec.final_range().to_u64())*1099511628211
+        let range=dec.final_range().to_u64()
+        h=(h^range)*1099511628211
+        rh=(rh^range)*1099511628211
         let count=if verify||i==reps-1 {ch*n} else {ch}
         for j in 0..count {
             let v=if fmt=="16" {pcm[j].to_u16().to_u64()} else if fmt=="24" {r[j].to_u32().to_u64()} else {f[j].to_bits().to_u64()}
             h=(h^v)*1099511628211
         }
     }
-    std.sys.Stdio.write_out(std.bytes.of_str("$h\n"))?
+    std.sys.Stdio.write_out(std.bytes.of_str("$h $rh\n"))?
     0
 }

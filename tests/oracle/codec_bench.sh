@@ -25,7 +25,6 @@ esac
 if [ "${RECOVERY:-0}" = 1 ]; then test "$bench" = projection || test "$bench" = multistream; fi
 if [ "$bench" = projection_shared ]; then
     test "${FIXED:-0}" = 0
-    test "$native" != avx2
 fi
 fixture="$bench"
 if [ "${QEXT_LOSS:-0}" != 0 ]; then test "${QEXT_MATRIX:-0}" = 1; fi
@@ -92,6 +91,13 @@ if [ "${MIXED:-0}" = 1 ]; then
 fi
 if [ "${QEXT_ACTIVE:-0}" = 1 ]; then flags="$flags -DORACLE_QEXT_ACTIVE"; fi
 cc $flags -I"$tmp/opus/include" -I"$tmp/opus/src" -I"$tmp/opus/celt" -I"$tmp/opus/silk" "$source" "$tmp/opus/libopus.a" -lm -o "$tmp/native"
+if [ "$bench" = projection_shared ] && [ "$native" = avx2 ]; then
+    mkdir "$tmp/ref"
+    git -C "$opus" archive HEAD | tar -x -C "$tmp/ref"
+    sed -i "s/CFLAGS  += -O2 -g/CFLAGS  += $flags -g/" "$tmp/ref/Makefile.unix"
+    make -s -C "$tmp/ref" -f Makefile.unix -j"${JOBS:-4}" CDEFINES=OPUS_AMBISONICS_MAX_ORDER=12 libopus.a
+    cc $flags -I"$tmp/ref/include" -I"$tmp/ref/src" -I"$tmp/ref/celt" -I"$tmp/ref/silk" "$source" "$tmp/ref/libopus.a" -lm -o "$tmp/reference"
+fi
 cp "$root/package.blood" "$tmp/blood/"
 cp -R "$root/src" "$tmp/blood/"
 cp "$test_dir/${fixture}_bench.blood.in" "$tmp/blood/main.blood"
@@ -252,7 +258,8 @@ elif bench == "bundled":
 elif bench == "projection_shared":
     profile = "sequence" if os.environ.get("PROJECTION_SEQUENCE") == "1" else "large"
     cases = [(profile, "decode", f) for f in ("16", "24", "float")]
-    shared_corpus = subprocess.check_output(prefix + [f"{root}/native", profile, "packet", "16"])
+    shared_impl = "reference" if native_mode == "avx2" else "native"
+    shared_corpus = subprocess.check_output(prefix + [f"{root}/{shared_impl}", profile, "packet", "16"])
     _, _, size, packets = struct.unpack_from("<4I", shared_corpus)
     pos = 16 + size
     unique = set()
@@ -279,10 +286,16 @@ for profile, action, fmt in cases:
     if bench == "projection_shared":
         packet_data = shared_corpus
         verify = [profile, "verify", fmt]
-        checks = [subprocess.check_output(prefix + [f"{root}/{impl}"] + verify, input=packet_data) for impl in ("native", "port")]
+        checks = [subprocess.check_output(prefix + [f"{root}/{impl}"] + verify, input=packet_data) for impl in (shared_impl, "port")]
         if checks[0] != checks[1]:
             raise SystemExit(f"full pcm mismatch: {profile} {fmt}")
-        print(f"verified full pcm/range digest: {profile} {fmt} 32 frames", flush=True)
+        print(f"verified {shared_impl} full pcm/range digest: {profile} {fmt} 32 frames", flush=True)
+        if native_mode == "avx2":
+            avx = subprocess.check_output(prefix + [f"{root}/native"] + verify, input=packet_data)
+            if avx.split()[1] != checks[0].split()[1]:
+                raise SystemExit(f"avx2 range mismatch: {profile} {fmt}")
+            print(f"avx2 full pcm/range digest: {'exact' if avx == checks[0] else 'range-only'}", flush=True)
+            shared_expected = subprocess.check_output(prefix + [f"{root}/reference"] + args, input=packet_data).decode().strip()
     if bench in ("surround", "surround_decode"):
         args = profile.split("/") + action.split("/") + [fmt]
         if bench == "surround_decode":
@@ -313,7 +326,9 @@ for profile, action, fmt in cases:
             digest[impl] = out
     exact = digest["native"] == digest["port"]
     status = "exact" if exact else "different"
-    if bench in ("surround", "surround_decode") and not exact and digest["native"].split()[1:] == digest["port"].split()[1:]:
+    if bench == "projection_shared" and native_mode == "avx2" and digest["port"] != shared_expected:
+        raise SystemExit(f"shared reference mismatch: {profile} {fmt}")
+    if (bench in ("surround", "surround_decode") or (bench == "projection_shared" and native_mode == "avx2")) and not exact and digest["native"].split()[1:] == digest["port"].split()[1:]:
         status = "range-only"
     if bench == "reset" and digest["native"].split()[0] != digest["port"].split()[0]:
         raise SystemExit(f"duration/range mismatch: {profile} {action}")

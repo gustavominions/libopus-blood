@@ -80,7 +80,7 @@ int main(int argc,char **argv){
     int32_t *r=malloc(CH*N*sizeof(*r));
     float *f=malloc(CH*N*sizeof(*f));
     if(!pcm||!r||!f)return 2;
-    uint64_t h=UINT64_C(14695981039346656037);
+    uint64_t h=UINT64_C(14695981039346656037),rh=h;
     int reps=verify?32:128;
     for(int i=0;i<reps;i++){
         int at=i%count;
@@ -91,6 +91,7 @@ int main(int argc,char **argv){
         uint32_t range;
         if(used!=N||opus_projection_decoder_ctl(d,OPUS_GET_FINAL_RANGE(&range)))return 4;
         h=mix(h,range);
+        rh=mix(rh,range);
         int samples=verify||i==reps-1?CH*N:CH;
         for(int j=0;j<samples;j++){
             uint32_t v;
@@ -100,7 +101,7 @@ int main(int argc,char **argv){
             h=mix(h,v);
         }
     }
-    printf("%" PRIu64 "\n",h);
+    printf("%" PRIu64 " %" PRIu64 "\n",h,rh);
     opus_projection_decoder_destroy(d);free(packet);free(pcm);free(r);free(f);
     return 0;
 }
