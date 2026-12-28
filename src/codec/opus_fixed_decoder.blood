@@ -335,6 +335,33 @@ priv fn opus_fixed_decode_fec_packet_inner(mut d:OpusFixedDecoderState,plan:Celt
 }
 
 @overflow(wrap)
+priv fn opus_fixed_silk_output(left:[i16],right:[i16],mut out:[i32],samples:u64,chans:u64,res24:bool) {
+    let shift=if res24 {8i32} else {0i32}
+    let vshift=std.simd.i32x8.splat(shift)
+    let i=0u64
+    if chans==1 {
+        while i+8<=samples {
+            let v=std.simd.i32x8.widen_i16(std.simd.i16x8.load_slice(left,i))<<vshift
+            std.simd.i32x8.store_slice(v,mut out,i)
+            i+=8
+        }
+    } else {
+        while i+8<=samples {
+            let a=std.simd.i32x8.to_array(std.simd.i32x8.widen_i16(std.simd.i16x8.load_slice(left,i))<<vshift)
+            let b=std.simd.i32x8.to_array(std.simd.i32x8.widen_i16(std.simd.i16x8.load_slice(right,i))<<vshift)
+            std.simd.i32x8.store_slice(std.simd.i32x8.from_array([a[0],b[0],a[1],b[1],a[2],b[2],a[3],b[3]]),mut out,2*i)
+            std.simd.i32x8.store_slice(std.simd.i32x8.from_array([a[4],b[4],a[5],b[5],a[6],b[6],a[7],b[7]]),mut out,2*i+8)
+            i+=8
+        }
+    }
+    while i<samples {
+        out[i*chans]=left[i].to_i32()<<shift
+        if chans==2 {out[2*i+1]=right[i].to_i32()<<shift}
+        i+=1
+    }
+}
+
+@overflow(wrap)
 priv fn opus_fixed_silk(mut d:OpusFixedDecoderState,mut w:OpusFixedWork,mut r:OpusRange,p:OpusPacket,n:u64,fec:bool,mut out:[i32]) {
     if d.prev_mode==.Celt {d.silk.reset()}
     let done:u64=0
@@ -347,10 +374,7 @@ priv fn opus_fixed_silk(mut d:OpusFixedDecoderState,mut w:OpusFixedWork,mut r:Op
         if count==0 {break}
         done+=count
     }
-    for i in 0..samples {
-        out[i*d.channels]=w.silk0[i].to_i32() << if d.res24 {8} else {0}
-        if d.channels==2 {out[2*i+1]=w.silk1[i].to_i32() << if d.res24 {8} else {0}}
-    }
+    opus_fixed_silk_output(w.silk0,w.silk1,mut out,samples,d.channels,d.res24)
     d.silk_pitch=opus_silk_pitch(d.silk)
 }
 
@@ -488,10 +512,7 @@ priv fn opus_fixed_conceal_step(mut d:OpusFixedDecoderState,plan:CeltModeView,ba
         let fs=d.silk.ch[0].fs_khz
         opus_fixed_silk_prepare(mut w,d.rate/50)
         let _=d.silk.frame(mut r,mut w.silk0,mut w.silk1,.Lost,chans,fs,ms)
-        for i in 0..n*d.scale/d.downsample {
-            out[i*d.channels]=w.silk0[i].to_i32() << if d.res24 {8} else {0}
-            if d.channels==2 {out[2*i+1]=w.silk1[i].to_i32() << if d.res24 {8} else {0}}
-        }
+        opus_fixed_silk_output(w.silk0,w.silk1,mut out,n*d.scale/d.downsample,d.channels,d.res24)
         d.silk_pitch=opus_silk_pitch(d.silk)
     }
     if mode!=.Silk {

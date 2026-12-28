@@ -6502,3 +6502,30 @@ test "stereo preemphasis preserves scalar samples and state" {
         }
     }
 }
+
+test "fixed silk output preserves shift and interleave" {
+    let left=[0i16;137]
+    let right=[0i16;137]
+    let out=[0i32;275]
+    let seed=0x8be317cdu32
+    for i in 0..left.len() {
+        seed=celt_rand(seed)
+        left[i]=if i%5==0 {-32768i16} else {seed.to_i16()}
+        seed=celt_rand(seed)
+        right[i]=if i%5==1 {32767i16} else {seed.to_i16()}
+    }
+    for n in 0..138u64 {
+        for chans in [1u64,2] {
+            for res24 in [false,true] {
+                out.fill(0x16a3i32)
+                opus_fixed_silk_output(left,right,mut out,n,chans,res24)
+                let shift=if res24 {8i32} else {0i32}
+                for i in 0..n {
+                    assert out[i*chans]==left[i].to_i32()<<shift
+                    if chans==2 {assert out[2*i+1]==right[i].to_i32()<<shift}
+                }
+                for i in n*chans..out.len() {assert out[i]==0x16a3}
+            }
+        }
+    }
+}
