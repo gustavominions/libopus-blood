@@ -802,3 +802,31 @@ test "fixed projection float conversion preserves scalar rounding" {
         }
     }
 }
+
+test "fixed projection encoder tiles preserve per-term rounding" {
+    let seed:u32=0x195ab123
+    for rows in [1u64,4,7,8,9,16,36,169,171,255] {
+        let dim=rows+1
+        let coeff=Vec.filled(rows*dim,0i16)
+        let data=Vec.filled(4*rows,0i16)
+        let a=Vec.filled(4*rows,0i32)
+        let b=Vec.filled(4*rows,0i32)
+        for trial in 0..16u64 {
+            for i in 0..coeff.len() {
+                seed=celt_rand(seed)
+                coeff[i]=if trial==0 {32767} else if trial==1 {-32768} else {seed.to_i16()}
+            }
+            for i in 0..data.len() {
+                seed=celt_rand(seed)
+                data[i]=if trial==0 {-32768} else if trial==1 {-32768} else {seed.to_i16()}
+            }
+            for res24 in [false,true] {
+                fixed_project_mix_encode16x4(coeff,dim,data,mut a,res24)
+                for j in 0..4u64 {
+                    fixed_project_mix_encode16(coeff,dim,data[j*rows..(j+1)*rows],mut b[j*rows..(j+1)*rows],res24)
+                }
+                assert a[..]==b[..]
+            }
+        }
+    }
+}

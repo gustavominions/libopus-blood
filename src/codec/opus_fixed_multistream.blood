@@ -756,6 +756,12 @@ priv fn fixed_project_mix_input(projection:[i16],dimension:u64,channels:u64,pcm:
             fixed_project_mix_encode24x4(projection,dimension,res[at..at+4*channels],mut out[at..at+4*channels],res24)
             i+=4
         }
+    } else {
+        while i+4<=samples {
+            let at=i*channels
+            fixed_project_mix_encode16x4(projection,dimension,pcm[at..at+4*channels],mut out[at..at+4*channels],res24)
+            i+=4
+        }
     }
     while i<samples {
         let at=i*channels

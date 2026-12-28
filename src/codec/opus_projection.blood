@@ -506,15 +506,64 @@ priv fn fixed_project_mix_encode16(coeff:[i16],dim:u64,values:[i16],mut out:[i32
         for col in 0..values.len() {
             sum+=(std.simd.i32x8.splat(values[col].to_i32())*project_coeff8(coeff,col*dim+row))>>shift
         }
-        if res24 {sum=sum<<std.simd.i32x8.splat(1)}
-        else {sum=std.simd.i32x8.clamp((sum+std.simd.i32x8.splat(64))>>std.simd.i32x8.splat(7),-32768,32767)}
-        std.simd.i32x8.store_slice(sum,mut out,row)
+        std.simd.i32x8.store_slice(fixed_project_finish16(sum,res24),mut out,row)
         row+=8
     }
     while row<out.len() {
         let sum=0i32
         for col in 0..values.len() {sum+=(values[col].to_i32()*coeff[col*dim+row].to_i32())>>8}
         out[row]=if res24 {sum<<1} else {fix_sat16((sum+64)>>7).to_i32()}
+        row+=1
+    }
+}
+
+@inline(always)
+@overflow(wrap)
+priv fn fixed_project_finish16(sum:simd<i32,8>,res24:bool)->simd<i32,8> {
+    if res24 {return sum<<std.simd.i32x8.splat(1)}
+    std.simd.i32x8.clamp((sum+std.simd.i32x8.splat(64))>>std.simd.i32x8.splat(7),-32768,32767)
+}
+
+@overflow(wrap)
+priv fn fixed_project_mix_encode16x4(coeff:[i16],dim:u64,values:[i16],mut out:[i32],res24:bool) {
+    let cols=values.len()/4
+    let rows=out.len()/4
+    let row=0u64
+    let shift=std.simd.i32x8.splat(8)
+    while row+8<=rows {
+        let a=std.simd.i32x8.splat(0)
+        let b=a
+        let c=a
+        let d=a
+        for col in 0..cols {
+            let at=col*dim+row
+            let c0=std.simd.i16x8.to_array(std.simd.i16x8.load_slice(coeff,at))
+            let v=std.simd.i16x16.from_array([c0[0],0,c0[1],0,c0[2],0,c0[3],0,c0[4],0,c0[5],0,c0[6],0,c0[7],0])
+            a+=std.simd.i16x16.madd(std.simd.i16x16.splat(values[col]),v)>>shift
+            b+=std.simd.i16x16.madd(std.simd.i16x16.splat(values[cols+col]),v)>>shift
+            c+=std.simd.i16x16.madd(std.simd.i16x16.splat(values[2*cols+col]),v)>>shift
+            d+=std.simd.i16x16.madd(std.simd.i16x16.splat(values[3*cols+col]),v)>>shift
+        }
+        std.simd.i32x8.store_slice(fixed_project_finish16(a,res24),mut out,row)
+        std.simd.i32x8.store_slice(fixed_project_finish16(b,res24),mut out,rows+row)
+        std.simd.i32x8.store_slice(fixed_project_finish16(c,res24),mut out,2*rows+row)
+        std.simd.i32x8.store_slice(fixed_project_finish16(d,res24),mut out,3*rows+row)
+        row+=8
+    }
+    while row<rows {
+        let a=0i32
+        let b=a
+        let c=a
+        let d=a
+        for col in 0..cols {
+            let v=coeff[col*dim+row].to_i32()
+            a+=(values[col].to_i32()*v)>>8
+            b+=(values[cols+col].to_i32()*v)>>8
+            c+=(values[2*cols+col].to_i32()*v)>>8
+            d+=(values[3*cols+col].to_i32()*v)>>8
+        }
+        let sums=[a,b,c,d]
+        for j in 0..4u64 {out[j*rows+row]=if res24 {sums[j]<<1} else {fix_sat16((sums[j]+64)>>7).to_i32()}}
         row+=1
     }
 }
