@@ -702,6 +702,12 @@ priv fn shape_try_both(mode: CeltBandView,
     fill: u32,
     mut q:QextBandEnc,
 ) -> u32 {
+    if n==1 {
+        shape_one(mut s,mut r,x)
+        shape_one(mut s,mut r,y)
+        if keep!=CELT_NONE {s.w[keep]=s.w[x]}
+        return 1
+    }
     let r0 = r.s
     let band0 = s.band
     s.w.copy_within(SHAPE_X1, x, n)
@@ -714,7 +720,10 @@ priv fn shape_try_both(mode: CeltBandView,
     s.w.copy_within(SHAPE_X2, x, n)
     s.w.copy_within(SHAPE_Y2, y, n)
     if keep != CELT_NONE { s.w.copy_within(SHAPE_NORM, keep, n) }
-    for i in r0.offs..r0.storage { s.bytes[i] = r.buf[i] }
+    let end0=r0.storage-r0.end_offs
+    let end1=r1.storage-r1.end_offs
+    for i in r0.offs..r1.offs {s.bytes[i]=r.buf[i]}
+    for i in end1..end0 {s.bytes[i]=r.buf[i]}
 
     r.s = r0
     s.band = band0
@@ -734,7 +743,8 @@ priv fn shape_try_both(mode: CeltBandView,
     s.w.copy_within(x, SHAPE_X2, n)
     s.w.copy_within(y, SHAPE_Y2, n)
     if keep != CELT_NONE { s.w.copy_within(keep, SHAPE_NORM, n) }
-    for i in r0.offs..r0.storage { r.buf[i] = s.bytes[i] }
+    for i in r0.offs..r1.offs {r.buf[i]=s.bytes[i]}
+    for i in end1..end0 {r.buf[i]=s.bytes[i]}
     cm
 }
 
