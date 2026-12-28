@@ -629,6 +629,54 @@ priv fn multi_alloc_rates(mut e: OpusMultiEncoder, samples: u64) -> i32 {
 }
 
 @overflow(wrap)
+priv fn project_mix_pair4(projection:[i16],dim:u64,row0:u64,row1:u64,pcm16:[i16],pcmf:[f32],pcm24:[i32],mut out:[f32]) {
+    let samples=out.len()/2
+    let i=0u64
+    if !pcm24.is_empty() {
+        let c=[std.simd.f64x4.splat(0.0);4]
+        for col in 0..4u64 {
+            let a=projection[col*dim+row0].to_f64()
+            let b=projection[col*dim+row1].to_f64()
+            c[col]=std.simd.f64x4.from_array([a,b,a,b])
+        }
+        let scale=std.simd.f64x4.splat(1.0/274877906944.0)
+        while i+2<=samples {
+            let sum=std.simd.f64x4.splat(0.0)
+            for col in 0..4u64 {
+                let a=pcm24[4*i+col].to_f64()
+                let b=pcm24[4*i+4+col].to_f64()
+                sum+=c[col]*std.simd.f64x4.from_array([a,a,b,b])
+            }
+            let v=std.simd.f64x4.to_array(sum*scale)
+            std.simd.f32x4.store_slice(std.simd.f32x4.from_array([v[0].to_f32(),v[1].to_f32(),v[2].to_f32(),v[3].to_f32()]),mut out,2*i)
+            i+=2
+        }
+    } else {
+        let c=[std.simd.f32x4.splat(0.0);4]
+        for col in 0..4u64 {
+            let a=projection[col*dim+row0].to_f32()
+            let b=projection[col*dim+row1].to_f32()
+            c[col]=std.simd.f32x4.from_array([a,b,a,b])
+        }
+        let scale=std.simd.f32x4.splat(if pcm16.is_empty() {1.0/32768.0} else {1.0/1073741824.0})
+        while i+2<=samples {
+            let sum=std.simd.f32x4.splat(0.0)
+            for col in 0..4u64 {
+                let a=if pcm16.is_empty() {pcmf[4*i+col]} else {pcm16[4*i+col].to_f32()}
+                let b=if pcm16.is_empty() {pcmf[4*i+4+col]} else {pcm16[4*i+4+col].to_f32()}
+                sum+=c[col]*std.simd.f32x4.from_array([a,a,b,b])
+            }
+            std.simd.f32x4.store_slice(sum*scale,mut out,2*i)
+            i+=2
+        }
+    }
+    if i<samples {
+        out[2*i]=project_input(projection,dim,row0,4,i,pcm16,pcmf,pcm24)
+        out[2*i+1]=project_input(projection,dim,row1,4,i,pcm16,pcmf,pcm24)
+    }
+}
+
+@overflow(wrap)
 priv fn project_mix_input(projection:[i16],dimension:u64,channels:u64,pcm16:[i16],pcmf:[f32],pcm24:[i32],projection24:[f64],mut out:[f32]) {
     let samples=out.len()/channels
     let values=[0f32;1020]
@@ -997,18 +1045,22 @@ priv fn multi_encode_mixed_into(mut e:OpusMultiEncoder,pcm16:[i16],pcmf:[f32],pc
             multi_encode_stream_input(mut e.scratch,e.encoders[stream],samples,e.channels,e.sources,first,coded,e.mixed,pcm16,pcmf,pcm24,length,e.rate,true)
         } else {
             enc_input_prepare(mut e.scratch,samples*coded)
-            for channel in 0..coded {
-                let source = e.sources[first + channel]
-                for i in 0..samples {
-                    let at = i * e.channels + source
-                    e.scratch.input[i * coded + channel] = if dimension != 0 {
-                        project_input(projection, dimension, source, e.channels, i, pcm16, pcmf, pcm24)
-                    } else if pcm16.len() != 0 {
-                        pcm16[at].to_f32() * (1.0 / 32768.0)
-                    } else if pcm24.len() != 0 {
-                        pcm24[at].to_f32() * (1.0 / 8388608.0)
-                    } else {
-                        pcmf[at]
+            if dimension!=0&&e.channels==4&&coded==2 {
+                project_mix_pair4(projection,dimension,e.sources[first],e.sources[first+1],pcm16,pcmf,pcm24,mut e.scratch.input[..samples*2])
+            } else {
+                for channel in 0..coded {
+                    let source = e.sources[first + channel]
+                    for i in 0..samples {
+                        let at = i * e.channels + source
+                        e.scratch.input[i * coded + channel] = if dimension != 0 {
+                            project_input(projection, dimension, source, e.channels, i, pcm16, pcmf, pcm24)
+                        } else if pcm16.len() != 0 {
+                            pcm16[at].to_f32() * (1.0 / 32768.0)
+                        } else if pcm24.len() != 0 {
+                            pcm24[at].to_f32() * (1.0 / 8388608.0)
+                        } else {
+                            pcmf[at]
+                        }
                     }
                 }
             }

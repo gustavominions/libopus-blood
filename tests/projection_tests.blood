@@ -945,3 +945,33 @@ test "four channel float projection preserves rounded output" {
         }
     }
 }
+
+test "four channel projection stream mixing preserves scalar input" {
+    let seed:u32=0x88371a2f
+    for dim in [4u64,6,8] {
+        let coeff=Vec.filled(4*dim,0i16)
+        let pcm=Vec.filled(4*13,0i16)
+        let pcm24=Vec.filled(4*13,0i32)
+        let fp=Vec.filled(4*13,0.0f32)
+        let out=Vec.filled(2*13,0.0f32)
+        for trial in 0..128u64 {
+            for i in 0..coeff.len() {seed=celt_rand(seed);coeff[i]=if trial==0 {-32768} else if trial==1 {32767} else {seed.to_i16()}}
+            for i in 0..pcm.len() {seed=celt_rand(seed);pcm[i]=if trial<2 {-32768} else {seed.to_i16()};pcm24[i]=if trial==0 {-2147483648} else if trial==1 {2147483647} else {seed.to_i32()};fp[i]=if trial<64 {seed.to_i32().to_f32()/1073741824.0} else {std.f32.from_bits(seed)}}
+            for row0 in 0..4u64 {
+                for row1 in 0..4u64 {
+                    for mode in 0..3u64 {
+                        if mode==0 {project_mix_pair4(coeff,dim,row0,row1,pcm,[],[],mut out)} else if mode==1 {project_mix_pair4(coeff,dim,row0,row1,[],fp,[],mut out)} else {project_mix_pair4(coeff,dim,row0,row1,[],[],pcm24,mut out)}
+                        for i in 0..13u64 {
+                            for j in 0..2u64 {
+                                let row=if j==0 {row0} else {row1}
+                                let ref=if mode==0 {project_input(coeff,dim,row,4,i,pcm,[],[])} else if mode==1 {project_input(coeff,dim,row,4,i,[],fp,[])} else {project_input(coeff,dim,row,4,i,[],[],pcm24)}
+                                let v=out[2*i+j]
+                                assert v.to_bits()==ref.to_bits()||(v!=v&&ref!=ref)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
