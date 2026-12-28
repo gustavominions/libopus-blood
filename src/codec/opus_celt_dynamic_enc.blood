@@ -204,8 +204,12 @@ priv fn celt_dynamic_encode_frame(
         for i in 0..end {
             let a = mode.bands[i].to_u64() << lm
             let b = mode.bands[i + 1].to_u64() << lm
-            opus_copy(mut k.shape.w[c * layout + a..c * layout + b], k.freq[c * n + a..c * n + b])
-            celt_scale(mut k.shape.w[c * layout + a..c * layout + b], 1.0 / (1.0e-27 + k.shape.energy[i + c * stride]))
+            let gain=1.0/(1.0e-27+k.shape.energy[i+c*stride])
+            if lm==0 {celt_scale_copy(mut k.shape.w[c * layout + a..c * layout + b],k.freq[c * n + a..c * n + b],gain)}
+            else {
+                opus_copy(mut k.shape.w[c * layout + a..c * layout + b],k.freq[c * n + a..c * n + b])
+                celt_scale(mut k.shape.w[c * layout + a..c * layout + b],gain)
+            }
         }
     }
     let surround=surround_coding_mode(s,mode.bands,chans,hybrid)

@@ -120,6 +120,26 @@ priv fn celt_scale(mut x: [f32], g: f32) {
     }
 }
 
+@inline(always)
+@overflow(wrap)
+priv fn celt_scale_copy(mut out:[f32],x:[f32],g:f32) {
+    let i=0u64
+    let v=std.simd.f32x8.splat(g)
+    while i+8<=x.len() {
+        std.simd.f32x8.store_slice(std.simd.f32x8.load_slice(x,i)*v,mut out,i)
+        i+=8
+    }
+    if i+4<=x.len() {
+        std.simd.f32x4.store_slice(std.simd.f32x4.load_slice(x,i)*std.simd.f32x4.splat(g),mut out,i)
+        i+=4
+    }
+    if i+2<=x.len() {
+        std.simd.f32x2.store_slice(std.simd.f32x2.load_slice(x,i)*std.simd.f32x2.splat(g),mut out,i)
+        i+=2
+    }
+    while i<x.len() {out[i]=x[i]*g;i+=1}
+}
+
 /// Scales a vector to norm `gain`.
 priv fn celt_renormalise(mut x: [f32], gain: f32) {
     let e=plc_dot(x,x)+1.0e-15
