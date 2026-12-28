@@ -830,3 +830,28 @@ test "fixed projection encoder tiles preserve per-term rounding" {
         }
     }
 }
+
+test "fixed four channel projection pcm24 preserves rounding" {
+    let seed:u32=0x822795ad
+    let coeff=[0i16;16]
+    let signal=[0i32;212]
+    let flags=[false;4]
+    let a=[0i32;188]
+    let b=[0i32;188]
+    for trial in 0..128u64 {
+        for i in 0..16u64 {seed=celt_rand(seed);coeff[i]=if trial==0 {-32768} else if trial==1 {32767} else {seed.to_i16()}}
+        for i in 0..signal.len() {seed=celt_rand(seed);signal[i]=if trial==0 {-2147483648} else if trial==1 {2147483647} else {seed.to_i32()}}
+        for bits in 0..16u64 {
+            for c in 0..4u64 {flags[c]=(bits&(1<<c))!=0}
+            for n in [1u64,7,8,9,16,21,47] {
+                fixed_project_write24x4_channels(coeff,signal,flags,53,3,mut a[..n*4])
+                for i in 0..n {
+                    let samples=[0i32;4]
+                    for c in 0..4u64 {samples[c]=opus_fixed_res24(signal[c*53+3+i],flags[c])}
+                    project_mix24(coeff,samples,mut b[i*4..(i+1)*4])
+                }
+                assert a[..n*4]==b[..n*4]
+            }
+        }
+    }
+}

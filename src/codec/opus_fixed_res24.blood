@@ -465,7 +465,44 @@ priv fn fixed_project_write24(d:OpusFixedProjectionDecoder,n:u64,mut pcm:[i32]) 
 }
 
 @overflow(wrap)
+priv fn fixed_project_write24x4_channels(coeff:[i16],signal:[i32],flags:[bool],stride:u64,first:u64,mut pcm:[i32]) {
+    let n=pcm.len()/4
+    let i=0u64
+    let shift=std.simd.i32x8.splat(15)
+    let mask=std.simd.i32x8.splat(32767)
+    let round=std.simd.i32x8.splat(16384)
+    while i+8<=n {
+        let sums=[std.simd.i32x8.splat(0);4]
+        for col in 0..4u64 {
+            let v=std.simd.i32x8.load_slice(signal,col*stride+first+i)
+            if !flags[col] {v=v<<std.simd.i32x8.splat(8)}
+            let hi=v>>shift
+            let lo=v&mask
+            for row in 0..4u64 {
+                let c=std.simd.i32x8.splat(coeff[col*4+row].to_i32())
+                sums[row]+=hi*c+((lo*c+round)>>shift)
+            }
+        }
+        let a=std.simd.i32x8.to_array(sums[0])
+        let b=std.simd.i32x8.to_array(sums[1])
+        let c=std.simd.i32x8.to_array(sums[2])
+        let d=std.simd.i32x8.to_array(sums[3])
+        for j in 0..8u64 {
+            std.simd.i32x4.store_slice(std.simd.i32x4.from_array([a[j],b[j],c[j],d[j]]),mut pcm,(i+j)*4)
+        }
+        i+=8
+    }
+    while i<n {
+        let samples=[0i32;4]
+        for col in 0..4u64 {samples[col]=opus_fixed_res24(signal[col*stride+first+i],flags[col])}
+        project_mix24(coeff,samples,mut pcm[i*4..(i+1)*4])
+        i+=1
+    }
+}
+
+@overflow(wrap)
 priv fn fixed_project_write24_range(coeff:[i16],signal:[i32],flags:[bool],stride:u64,rows:u64,first:u64,mut pcm:[i32]) {
+    if rows==4 {fixed_project_write24x4_channels(coeff,signal,flags,stride,first,mut pcm);return}
     let n=pcm.len()/rows
     let samples=[0i32;1020]
     let i=0u64
