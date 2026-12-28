@@ -3,19 +3,20 @@ namespace opus
 @overflow(wrap)
 pub fn main() -> u8 needs {std.sys.Stdio,std.sys.Env} fails {std.sys.IoError} {
     let args=std.os.args()
-    if (args.len()!=4&&args.len()!=8&&args.len()!=9)||args[0]!="celt96" {return 1}
+    if (args.len()!=4&&args.len()!=8&&args.len()!=9)||(args[0]!="celt96"&&args[0]!="celt48") {return 1}
+    let qext=args[0]=="celt96"
     let decode=args[1]=="decode"
-    let rate=if args.len()>=8 {std.num.parse_u64(args[4]) ?? 0} else {96000u64}
+    let rate=if args.len()>=8 {std.num.parse_u64(args[4]) ?? 0} else {if qext {96000u64} else {48000u64}}
     let ch=if args.len()>=8 {std.num.parse_u64(args[5]) ?? 0} else {2u64}
     let bitrate=if args.len()>=8 {(std.num.parse_u64(args[6]) ?? 0).to_i32()} else {256000i32}
     let complexity=if args.len()>=8 {(std.num.parse_u64(args[7]) ?? 99).to_i32()} else {9i32}
     let loss=if args.len()==9 {(std.num.parse_u64(args[8]) ?? 101).to_i32()} else {0i32}
     if loss<0||loss>100 {return 1}
-    if (rate!=48000&&rate!=96000)||(ch!=1&&ch!=2)||bitrate<=0||complexity<0||complexity>10 {return 1}
+    if (rate!=48000&&(!qext||rate!=96000))||(ch!=1&&ch!=2)||bitrate<=0||complexity<0||complexity>10 {return 1}
     let app=OpusApplication.LowDelay
-    let e=match OpusEncoder.new_qext(rate,ch,app) {.Some(v)=>v,_=>return 2}
+    let e=match if qext {OpusEncoder.new_qext(rate,ch,app)} else {OpusEncoder.new(rate,ch,app)} {.Some(v)=>v,_=>return 2}
     e.configure(OpusConfig {bitrate,complexity,signal:.Music,vbr:false,bandwidth:.Auto,loss})
-    e.set_qext(true)
+    if qext {e.set_qext(true)}
     let k=OpusEncScratch.new()
     let n=rate/(match args[2] {"2.5"=>400u64,"5"=>200,"10"=>100,_=>50})
     let impulse=args[3]=="impulse"
@@ -33,7 +34,7 @@ pub fn main() -> u8 needs {std.sys.Stdio,std.sys.Env} fails {std.sys.IoError} {
         let packets=Vec.filled(64*capacity,0u8)
         let lengths=[0u64;64]
         let pcm=[0i16;3840]
-        let d=match OpusDecoder.new_qext(rate,ch) {.Some(v)=>v,_=>return 2}
+        let d=match if qext {OpusDecoder.new_qext(rate,ch)} else {OpusDecoder.new_rate(rate,ch)} {.Some(v)=>v,_=>return 2}
         let dk=OpusScratch.new()
         for i in 0..64u64 {
             lengths[i]=match e.encode(mut k,all[i*n*ch..(i+1)*n*ch],mut packets[i*capacity..(i+1)*capacity]) {.Some(v)=>v,_=>return 3}

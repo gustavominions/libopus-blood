@@ -26,6 +26,9 @@ if [ "${RECOVERY:-0}" = 1 ]; then test "$bench" = projection || test "$bench" = 
 fixture="$bench"
 if [ "${QEXT_LOSS:-0}" != 0 ]; then test "${QEXT_MATRIX:-0}" = 1; fi
 if [ "${QEXT_MATRIX:-0}" = 1 ]; then test "${QEXT96:-0}" = 1; test "$bench" = codec; fi
+if [ "${CELT_MATRIX:-0}" = 1 ]; then
+    test "$bench" = codec; test "${QEXT96:-0}" = 0; fixture=qext96
+fi
 if [ "${QEXT96:-0}" = 1 ]; then
     test "$bench" = codec || test "$bench" = reset
     defs="$defs ENABLE_QEXT"
@@ -41,7 +44,7 @@ if [ "${QEXT_ACTIVE:-0}" = 1 ]; then
 fi
 case "$native" in
     scalar)
-        if [ "${QEXT96:-0}" = 1 ]; then
+        if [ "${QEXT96:-0}" = 1 ] || [ "${CELT_MATRIX:-0}" = 1 ]; then
             sed -i '/^CFLAGS := -DUSE_ALLOCA/a CFLAGS += -DDISABLE_DEBUG_FLOAT -DHAVE_LRINTF -U__SSE__ -U__SSE2__ -U__AVX__ -U__AVX2__' "$tmp/opus/Makefile.unix"
         fi
         ;;
@@ -129,6 +132,10 @@ if [ "${BLOOD_PGO:-0}" = 1 ]; then
         "$tmp/train" celt96 decode 2.5 ramp >/dev/null
         "$tmp/train" celt96 decode 10 noise >/dev/null
         "$tmp/train" celt96 decode 20 impulse >/dev/null
+    elif [ "${CELT_MATRIX:-0}" = 1 ]; then
+        "$tmp/train" celt48 encode 2.5 noise 48000 2 512000 0 >/dev/null
+        "$tmp/train" celt48 encode 20 impulse 48000 2 256000 9 >/dev/null
+        "$tmp/train" celt48 decode 10 ramp 48000 1 128000 0 >/dev/null
     else
         for mode in silk hybrid celt; do
             "$tmp/train" "$mode" encode >/dev/null
@@ -157,7 +164,7 @@ repeats = int(os.environ.get("REPEATS", "5"))
 if repeats < 3:
     raise SystemExit("use at least three repeats")
 
-print(f"native build: {native_mode}, fixed: {os.environ.get('FIXED', '0')}, blood parallel: {os.environ.get('BLOOD_PARALLEL', '0')}, vbr: {os.environ.get('VBR', '0')}, qext96: {os.environ.get('QEXT96', '0')}, qext matrix: {os.environ.get('QEXT_MATRIX', '0')}, qext loss: {os.environ.get('QEXT_LOSS', '0')}, qext48: {os.environ.get('QEXT48', '0')}, qext active: {os.environ.get('QEXT_ACTIVE', '0')}, blood pgo: {os.environ.get('BLOOD_PGO', '0')}, blood cpu: {os.environ.get('BLOOD_CPU', 'default')}, recovery: {os.environ.get('RECOVERY', '0')}, mixed: {os.environ.get('MIXED', '0')}", flush=True)
+print(f"native build: {native_mode}, fixed: {os.environ.get('FIXED', '0')}, blood parallel: {os.environ.get('BLOOD_PARALLEL', '0')}, vbr: {os.environ.get('VBR', '0')}, qext96: {os.environ.get('QEXT96', '0')}, qext matrix: {os.environ.get('QEXT_MATRIX', '0')}, celt matrix: {os.environ.get('CELT_MATRIX', '0')}, qext loss: {os.environ.get('QEXT_LOSS', '0')}, qext48: {os.environ.get('QEXT48', '0')}, qext active: {os.environ.get('QEXT_ACTIVE', '0')}, blood pgo: {os.environ.get('BLOOD_PGO', '0')}, blood cpu: {os.environ.get('BLOOD_CPU', 'default')}, recovery: {os.environ.get('RECOVERY', '0')}, mixed: {os.environ.get('MIXED', '0')}", flush=True)
 print("mode action format frames native_ms blood_ms blood/native checksum native_cpu_ms blood_cpu_ms cpu_ratio", flush=True)
 if bench == "codec" and os.environ.get("QEXT96") == "1":
     if os.environ.get("QEXT_MATRIX") == "1":
@@ -181,6 +188,25 @@ if bench == "codec" and os.environ.get("QEXT96") == "1":
         cases = [("celt96", "encode", f"{d}/{signal}/{rate}/{ch}/{bps}/9/{loss}") for rate, ch, d, bps, signal in profiles]
     else:
         cases = [("celt96", a, d + "/" + s) for a in ("encode", "decode") for d, s in (("2.5", "noise"), ("10", "impulse"), ("20", "noise"), ("20", "ramp"))]
+elif bench == "codec" and os.environ.get("CELT_MATRIX") == "1":
+    profiles = (
+        (2, "2.5", 64000, 0, "noise"),
+        (2, "2.5", 128000, 0, "noise"),
+        (2, "2.5", 256000, 0, "noise"),
+        (2, "2.5", 512000, 0, "noise"),
+        (2, "2.5", 512000, 0, "impulse"),
+        (2, "2.5", 64000, 9, "noise"),
+        (2, "2.5", 512000, 9, "noise"),
+        (2, "5", 64000, 0, "ramp"),
+        (2, "10", 128000, 0, "noise"),
+        (2, "10", 512000, 9, "noise"),
+        (2, "20", 128000, 0, "noise"),
+        (2, "20", 512000, 9, "impulse"),
+        (1, "2.5", 128000, 0, "noise"),
+        (1, "20", 128000, 0, "noise"),
+    )
+    cases = [("celt48", "encode", f"{d}/{signal}/48000/{ch}/{bps}/{co}") for ch, d, bps, co, signal in profiles]
+    cases += [("celt48", "decode", f"{d}/{signal}/48000/{ch}/{bps}/{co}") for ch, d, bps, co, signal in (profiles[1], profiles[4], profiles[11], profiles[13])]
 elif bench == "reset":
     profiles = ("96000",) if os.environ.get("QEXT96") == "1" else ("16000", "48000")
     for rate in profiles:
@@ -231,7 +257,7 @@ for profile, action, fmt in cases:
             packet_data = subprocess.check_output([f"{root}/native"] + packet_args)
     if bench == "reset":
         args += [f"{root}/packet-{profile}"]
-    if profile == "celt96":
+    if profile in ("celt96", "celt48"):
         args += fmt.split("/")
     for i in range(repeats):
         for impl in (("native", "port") if i % 2 == 0 else ("port", "native")):
@@ -255,7 +281,7 @@ for profile, action, fmt in cases:
     if not exact and native_mode != "avx2" and status != "range-only":
         raise SystemExit(f"checksum mismatch: {profile} {action} {fmt}")
     if bench == "codec":
-        expected = {"silk": (64, 0, 0), "hybrid": (0, 64, 0), "celt": (0, 0, 64), "celt96": (0, 0, 64)}[profile]
+        expected = {"silk": (64, 0, 0), "hybrid": (0, 64, 0), "celt": (0, 0, 64), "celt96": (0, 0, 64), "celt48": (0, 0, 64)}[profile]
         for value in digest.values():
             if tuple(map(int, value.split()[1:])) != expected:
                 raise SystemExit("unexpected codec mode")

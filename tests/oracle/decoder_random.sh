@@ -1,24 +1,29 @@
 #!/bin/sh
 set -eu
 
-opus=$(cd "${1:?pass the pinned opus checkout}" && pwd)
 test_dir=$(cd "$(dirname "$0")" && pwd)
 root=$(cd "$test_dir/../.." && pwd)
-test "$(git -C "$opus" rev-parse HEAD)" = 02ba31e11009478dfde4a0604f2e56a8cefd7548
-git -C "$opus" diff --quiet HEAD
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT HUP INT TERM
-mkdir "$tmp/opus" "$tmp/blood"
-git -C "$opus" archive HEAD | tar -x -C "$tmp/opus"
-flags=
-fixed=
-defs=ENABLE_QEXT
-if [ "${FIXED:-0}" = 1 ]; then flags=-DFIXED_POINT; fixed=FIXED_POINT=1; fi
-if [ "${RES24:-0}" = 1 ]; then test "${FIXED:-0}" = 1; flags="$flags -DENABLE_RES24"; defs="$defs ENABLE_RES24"; fi
-make -s -C "$tmp/opus" -f Makefile.unix -j"${JOBS:-4}" $fixed CDEFINES="$defs" libopus.a
-if [ "${FEC:-0}" = 1 ]; then flags="$flags -DORACLE_FEC"; fi
-if [ "${CAPACITY:-0}" = 1 ]; then test "${FEC:-0}" = 0; flags="$flags -DORACLE_CAPACITY"; fi
-cc -O2 $flags -I"$tmp/opus/include" "$test_dir/decoder_random.c" "$tmp/opus/libopus.a" -lm -o "$tmp/decode"
+mkdir "$tmp/blood"
+if [ "${FUZZ_ONLY:-0}" != 1 ]; then
+    opus=$(cd "${1:?pass the pinned opus checkout}" && pwd)
+    test "$(git -C "$opus" rev-parse HEAD)" = 02ba31e11009478dfde4a0604f2e56a8cefd7548
+    git -C "$opus" diff --quiet HEAD
+    mkdir "$tmp/opus"
+    git -C "$opus" archive HEAD | tar -x -C "$tmp/opus"
+    flags=
+    fixed=
+    defs=ENABLE_QEXT
+    if [ "${FIXED:-0}" = 1 ]; then flags=-DFIXED_POINT; fixed=FIXED_POINT=1; fi
+    if [ "${RES24:-0}" = 1 ]; then test "${FIXED:-0}" = 1; flags="$flags -DENABLE_RES24"; defs="$defs ENABLE_RES24"; fi
+    make -s -C "$tmp/opus" -f Makefile.unix -j"${JOBS:-4}" $fixed CDEFINES="$defs" libopus.a
+    if [ "${FEC:-0}" = 1 ]; then flags="$flags -DORACLE_FEC"; fi
+    if [ "${CAPACITY:-0}" = 1 ]; then test "${FEC:-0}" = 0; flags="$flags -DORACLE_CAPACITY"; fi
+    cc -O2 $flags -I"$tmp/opus/include" "$test_dir/decoder_random.c" "$tmp/opus/libopus.a" -lm -o "$tmp/decode"
+fi
+if [ "${RES24:-0}" = 1 ]; then test "${FIXED:-0}" = 1; fi
+if [ "${CAPACITY:-0}" = 1 ]; then test "${FEC:-0}" = 0; fi
 cp "$root/package.blood" "$tmp/blood/"
 cp -R "$root/src" "$tmp/blood/"
 cp "$test_dir/decoder_random.blood.in" "$tmp/blood/main.blood"
@@ -31,7 +36,19 @@ fi
 if [ "${FEC:-0}" = 1 ]; then sed -i 's/ORACLE_FEC:bool=false/ORACLE_FEC:bool=true/' "$tmp/blood/main.blood"; fi
 if [ "${CAPACITY:-0}" = 1 ]; then sed -i 's/ORACLE_CAPACITY:bool=false/ORACLE_CAPACITY:bool=true/' "$tmp/blood/main.blood"; fi
 cd "$tmp/blood"
-"$tmp/decode" > "$tmp/expected"
-blood run --release opus.main > "$tmp/actual"
-diff -u "$tmp/expected" "$tmp/actual"
-printf '%s random packet results match native\n' "$(wc -l < "$tmp/actual")"
+case "${SANITIZER:-none}" in
+    none) blood run --release opus.main > "$tmp/actual" ;;
+    asan|ubsan)
+        blood build --release "--$SANITIZER" opus.main -o "$tmp/fuzz"
+        "$tmp/fuzz" > "$tmp/actual"
+        ;;
+    *) echo "invalid sanitizer" >&2; exit 1 ;;
+esac
+test "$(wc -l < "$tmp/actual")" -eq 30720
+if [ "${FUZZ_ONLY:-0}" = 1 ]; then
+    printf '%s random packet checks passed\n' "$(wc -l < "$tmp/actual")"
+else
+    "$tmp/decode" > "$tmp/expected"
+    diff -u "$tmp/expected" "$tmp/actual"
+    printf '%s random packet results match native\n' "$(wc -l < "$tmp/actual")"
+fi

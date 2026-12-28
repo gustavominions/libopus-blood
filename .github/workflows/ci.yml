@@ -4,10 +4,16 @@ on:
   push:
     branches: [main]
   pull_request:
+  schedule:
+    - cron: "19 3 * * 0"
   workflow_dispatch:
     inputs:
       native_oracle:
         description: run the pinned c reference tests
+        type: boolean
+        default: false
+      sanitizers:
+        description: run standalone decoder fuzz checks
         type: boolean
         default: false
 
@@ -58,6 +64,17 @@ jobs:
         run: blood test --release
       - name: wasm parity
         run: sh tests/oracle/wasm_codec.sh
+      - name: standalone decoder fuzz
+        if: ${{ matrix.arch == 'x86_64' && (github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && inputs.sanitizers)) }}
+        shell: bash
+        env:
+          ASAN_OPTIONS: detect_leaks=0
+          UBSAN_OPTIONS: halt_on_error=1
+        run: |
+          FUZZ_ONLY=1 SANITIZER=asan sh tests/oracle/decoder_random.sh
+          FUZZ_ONLY=1 SANITIZER=asan FIXED=1 RES24=1 FEC=1 sh tests/oracle/decoder_random.sh
+          FUZZ_ONLY=1 SANITIZER=ubsan CAPACITY=1 sh tests/oracle/decoder_random.sh
+          FUZZ_ONLY=1 SANITIZER=ubsan FIXED=1 RES24=1 sh tests/oracle/decoder_random.sh
       - name: native reference
         if: ${{ matrix.arch == 'x86_64' && github.event_name == 'workflow_dispatch' && inputs.native_oracle }}
         shell: bash
