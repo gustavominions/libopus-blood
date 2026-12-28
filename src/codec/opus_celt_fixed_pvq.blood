@@ -425,6 +425,62 @@ priv fn fixed_pvq_greedy_registers(x:[i32],mut y:[i32],mut iy:[i32],k:i32,left:i
     yy
 }
 
+@inline(always)
+@overflow(wrap)
+priv fn fixed_pvq_greedy_partial(x:[i32],mut y:[i32],mut iy:[i32],k:i32,left:i32,xy0:i32,yy0:i32,wide:bool)->i32 {
+    let xy=xy0
+    let yy=yy0
+    let zero=std.simd.i32x8.splat(0)
+    let two=std.simd.i32x8.splat(2)
+    let q15=std.simd.i32x8.splat(15)
+    let one=std.simd.i32x8.splat(1)
+    let idx0=std.simd.i32x8.from_array([0,1,2,3,4,5,6,7])
+    let base=if wide {x.len()-8} else {0}
+    let idx1=idx0+std.simd.i32x8.splat(base.to_i32())
+    let valid0=idx0<std.simd.i32x8.splat(x.len().to_i32())
+    let valid1=idx1>=std.simd.i32x8.splat(8)
+    let x0=if wide {std.simd.i32x8.load_slice(x,0)} else {std.simd.i32x8.from_array([x[0],x[1],x[2],x[3],x[4],x[5],0,0])}
+    let x1=if wide {std.simd.i32x8.load_slice(x,base)} else {zero}
+    let y0=if wide {std.simd.i32x8.load_slice(y,0)} else {std.simd.i32x8.from_array([y[0],y[1],y[2],y[3],y[4],y[5],0,0])}
+    let y1=if wide {std.simd.i32x8.load_slice(y,base)} else {zero}
+    for i in 0..left {
+        let shift=std.simd.i32x8.splat(1+celt_fix_logi(k-left+i+1))
+        let a=std.simd.i32x8.splat(xy)
+        let e=std.simd.i32x8.splat(yy+1)
+        let cross=(a+x0)>>shift
+        let num=(cross*cross)>>q15
+        if !wide {num=std.simd.i32x8.select(valid0,num,zero)}
+        let den=e+y0
+        let idx=idx0
+        if wide {
+            let cross=(a+x1)>>shift
+            let n=std.simd.i32x8.select(valid1,(cross*cross)>>q15,zero)
+            let d=e+y1
+            let better=den*n>d*num
+            num=std.simd.i32x8.select(better,n,num)
+            den=std.simd.i32x8.select(better,d,den)
+            idx=std.simd.i32x8.select(better,idx1,idx)
+        }
+        let (best,_,bd)=fixed_pvq_best_lanes(num,den,idx)
+        yy=bd
+        xy+=x[best]
+        let want=std.simd.i32x8.splat(best.to_i32())
+        y0+=std.simd.i32x8.select(idx0==want,two,zero)
+        if wide {y1+=std.simd.i32x8.select(idx1==want,two,zero)}
+    }
+    if wide {
+        std.simd.i32x8.store_slice(y1,mut y,base)
+        std.simd.i32x8.store_slice(y1>>one,mut iy,base)
+        std.simd.i32x8.store_slice(y0,mut y,0)
+        std.simd.i32x8.store_slice(y0>>one,mut iy,0)
+    } else {
+        let q=std.simd.i32x8.to_array(y0)
+        for j in 0..6u64 {y[j]=q[j];iy[j]=q[j]>>1}
+    }
+    yy
+}
+
+
 priv struct CeltFixedPvqScratch {
     iy:[i32;208]=[0;208]
     y:[i32;208]=[0;208]
@@ -504,7 +560,7 @@ priv fn celt_fixed_pvq_search(mut x:[i32],mut iy:[i32],k:u64,mut neg:[u8],mut y:
     let shift=fix_max(0,(celt_fix_logi(1+(power>>(2*(CELT_NORM_SHIFT-14)).to_i64()).to_i32())+1)/2+CELT_NORM_SHIFT-28)
     let (peak,sum)=fixed_pvq_prepare(mut x,mut iy,mut y,mut neg,shift)
     // k^2 fits signed 16 bits; the shifted cross term fits with q15 input.
-    let safe=(n==4||n>=8)&&k<=181&&peak<=32767
+    let safe=(n==4||n==6||n>=8)&&k<=181&&peak<=32767
     let left=k.to_i32()
     let xy:i32=0
     let yy:i32=0
@@ -565,11 +621,13 @@ priv fn celt_fixed_pvq_search(mut x:[i32],mut iy:[i32],k:u64,mut neg:[u8],mut y:
         yy=fixed_pvq_greedy_registers(x,mut y[..n],mut iy[..n],k.to_i32(),left,xy,yy,false)
     } else if safe&&n==16&&left>0 {
         yy=fixed_pvq_greedy_registers(x,mut y[..n],mut iy[..n],k.to_i32(),left,xy,yy,true)
+    } else if safe&&(n==6||(n>8&&n<16))&&left>=2 {
+        yy=fixed_pvq_greedy_partial(x,mut y[..n],mut iy[..n],k.to_i32(),left,xy,yy,n>8)
     } else {
         for i in 0..left {
             let shift0=1+celt_fix_logi(k.to_i32()-left+i+1)
             yy+=1
-            let best=if safe {fixed_pvq_best_guarded(x,y[..n],xy,yy,shift0)} else {fixed_pvq_best_scalar(x,y[..n],xy,yy,shift0)}
+            let best=if safe&&n>=8 {fixed_pvq_best_guarded(x,y[..n],xy,yy,shift0)} else {fixed_pvq_best_scalar(x,y[..n],xy,yy,shift0)}
             xy+=x[best]
             yy+=y[best]
             iy[best]+=1
