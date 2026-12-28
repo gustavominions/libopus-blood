@@ -379,7 +379,7 @@ test "unpadding the maximum stream count" {
 }
 
 test "extension padding runs preserve payload and repeat boundaries" {
-    for n in [0u64,1,15,16,31,32,33,63,64,65,4096] {
+    for n in [0u64,1,15,16,31,32,33,63,64,65,95,96,97,127,128,129,255,256,257,511,512,513,1023,1024,1025,1151,1152,1153,4095,4096,4097] {
         let p=Vec.filled(n,1u8)
         p.push_bytes([7u8,1])
         p.resize_u8(p.len()+n,1)
@@ -391,6 +391,8 @@ test "extension padding runs preserve payload and repeat boundaries" {
         assert ext[2].id==3 && ext[2].frame==1 && ext[2].offset==2*n+7 && ext[2].len==1
         assert ext[3].id==32 && ext[3].frame==1 && ext[3].offset==2*n+8 && ext[3].len==2
         assert p[ext[2].offset]==1
+        let only=Vec.filled(n,1u8)
+        assert parse_extensions(only,1) is .Some(empty)&&empty.is_empty()
     }
 }
 

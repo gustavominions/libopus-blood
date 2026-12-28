@@ -71,6 +71,17 @@ priv fn extension_skip(data:[u8],start:u64,end:u64,id:u8,trailing:u64) -> Option
 priv fn extension_skip_padding(data:[u8],start:u64,end:u64)->u64 {
     let i=start
     let one=std.simd.u8x32.splat(1)
+    let zero=std.simd.u8x32.splat(0)
+    if end-i>=1024&&std.simd.boolx32.all(std.simd.u8x32.load_slice(data,i)==one) {
+        while end-i>=128 {
+            let a=std.simd.u8x32.load_slice(data,i)^one
+            let b=std.simd.u8x32.load_slice(data,i+32)^one
+            let c=std.simd.u8x32.load_slice(data,i+64)^one
+            let d=std.simd.u8x32.load_slice(data,i+96)^one
+            if !std.simd.boolx32.all((a|b|c|d)==zero) {break}
+            i+=128
+        }
+    }
     while end-i>=32&&std.simd.boolx32.all(std.simd.u8x32.load_slice(data,i)==one) {i+=32}
     while i<end&&data[i]==1 {i+=1}
     i
