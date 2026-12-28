@@ -6299,3 +6299,44 @@ test "pitch deferral requires a certified zero gain" {
         }
     }
 }
+
+test "dominant packet loss bias preserves intra energy coding" {
+    let log=[0.0f32;50]
+    let fixed_log=[0i32;50]
+    let seed=0x952b1ed7u32
+    for lm in 0..4u64 {
+        for loss in [5i32,10,20,50] {
+            let s=EncEnergy {};let ref=EncEnergy {}
+            let f=CeltFixedEnergy {delayed:200};let fixed_ref=CeltFixedEnergy {delayed:200}
+            let delayed=200.0f32;let want_delayed=delayed
+            for i in 0..42u64 {
+                seed=celt_rand(seed)
+                let v=(seed%9).to_i32()-4
+                log[i]=v.to_f32()*0.5
+                fixed_log[i]=v*(CELT_FIX_UNIT/2)
+                s.old[i]=log[i]+1.0
+                f.old[i]=fixed_log[i]+CELT_FIX_UNIT
+                ref.old[i]=s.old[i]
+                fixed_ref.old[i]=f.old[i]
+            }
+            let r=OpusRangeEnc.new(512);let rr=OpusRangeEnc.new(512)
+            let fr=OpusRangeEnc.new(512);let frr=OpusRangeEnc.new(512)
+            let bytes=[0u8;1276]
+            let p=EncCoarse {start:0,end:21,chans:2,lm,budget:4096,decay:16.0}
+            let fp=CeltFixedCoarse {start:0,end:21,stride:21,effective:21,chans:2,lm,budget:4096,room:512}
+            enc_coarse_energy(mut r,log,mut s,p,mut delayed,mut bytes,false,true,loss,512)
+            enc_coarse_energy(mut rr,log,mut ref,p,mut want_delayed,mut bytes,true,false,loss,512)
+            celt_fixed_energy_encode(mut fr,fixed_log,mut f,fp,mut bytes,false,true,loss)
+            celt_fixed_energy_encode(mut frr,fixed_log,mut fixed_ref,fp,mut bytes,true,false,loss)
+            assert delayed.to_bits()==want_delayed.to_bits()&&f.delayed==fixed_ref.delayed
+            for i in 0..42u64 {
+                assert s.old[i].to_bits()==ref.old[i].to_bits()&&s.error[i].to_bits()==ref.error[i].to_bits()
+                assert f.old[i]==fixed_ref.old[i]&&f.error[i]==fixed_ref.error[i]
+            }
+            assert r.s.rng==rr.s.rng&&fr.s.rng==frr.s.rng
+            r.finish();rr.finish();fr.finish();frr.finish()
+            assert !r.s.error&&!rr.s.error&&!fr.s.error&&!frr.s.error
+            assert r.buf[..512]==rr.buf[..512]&&fr.buf[..512]==frr.buf[..512]
+        }
+    }
+}

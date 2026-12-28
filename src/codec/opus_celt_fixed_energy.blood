@@ -97,6 +97,10 @@ priv fn celt_fixed_energy_encode(mut r: OpusRangeEnc,log: [i32],mut s: CeltFixed
     let old=s.old
     let bad1:i32=0
     if twice||intra { bad1=celt_fixed_energy_pass(mut r,log,mut s,p,true) }
+    if twice&&!intra&&bad1==0&&bias>0&&bias<536870912&&first.total_bits>=33&&first.total_bits<1048576&&p.budget<65536 {
+        let lower=((first.total_bits-33)*8).to_i32()
+        if lower+bias>r.tell_frac() {intra=true}
+    }
     if !intra {
         let state=r.s
         let cost=r.tell_frac()
