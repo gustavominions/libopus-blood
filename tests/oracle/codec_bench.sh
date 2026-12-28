@@ -24,6 +24,7 @@ case "$bench" in
 esac
 if [ "${RECOVERY:-0}" = 1 ]; then test "$bench" = projection || test "$bench" = multistream; fi
 fixture="$bench"
+if [ "${QEXT_MATRIX:-0}" = 1 ]; then test "${QEXT96:-0}" = 1; test "$bench" = codec; fi
 if [ "${QEXT96:-0}" = 1 ]; then
     test "$bench" = codec || test "$bench" = reset
     defs="$defs ENABLE_QEXT"
@@ -38,7 +39,11 @@ if [ "${QEXT_ACTIVE:-0}" = 1 ]; then
     test "${QEXT48:-0}" = 1
 fi
 case "$native" in
-    scalar) ;;
+    scalar)
+        if [ "${QEXT96:-0}" = 1 ]; then
+            sed -i '/^CFLAGS := -DUSE_ALLOCA/a CFLAGS += -DDISABLE_DEBUG_FLOAT -DHAVE_LRINTF -U__SSE__ -U__SSE2__ -U__AVX__ -U__AVX2__' "$tmp/opus/Makefile.unix"
+        fi
+        ;;
     tuned|avx2)
         flags="-O3 -march=native -ffp-contract=off"
         sed -i "s/CFLAGS  += -O2 -g/CFLAGS  += $flags -g/" "$tmp/opus/Makefile.unix"
@@ -83,7 +88,7 @@ if [ "${MIXED:-0}" = 1 ]; then sed -i 's/let coupled=0u64/let coupled=channels\/
 if [ "${VBR:-0}" = 1 ]; then sed -i 's/vbr:false/vbr:true/' "$tmp/blood/main.blood"; fi
 if [ "${FIXED:-0}" = 1 ]; then
     case "$bench" in
-        codec|reset) sed -i 's/OpusEncoder.new(/OpusFixedEncoder.new_res24(/;s/OpusDecoder.new_rate(/OpusFixedDecoder.new_res24(/;s/OpusEncScratch/OpusFixedEncScratch/;s/OpusScratch/OpusFixedScratch/' "$tmp/blood/main.blood" ;;
+        codec|reset) sed -i 's/OpusEncoder.new(/OpusFixedEncoder.new_res24(/;s/OpusDecoder.new_rate(/OpusFixedDecoder.new_res24(/;s/OpusEncoder.new_qext(rate,ch,app)/OpusFixedEncoder.new_qext(rate,ch,app,true)/;s/OpusDecoder.new_qext(rate,ch)/OpusFixedDecoder.new_qext(rate,ch,true)/;s/OpusEncScratch/OpusFixedEncScratch/;s/OpusScratch/OpusFixedScratch/' "$tmp/blood/main.blood" ;;
         surround_decode) sed -i 's/OpusMultiDecoder.new_surround(rate,ch,1)/OpusFixedMultiDecoder.new_surround_qext(rate,ch,1,true)/' "$tmp/blood/main.blood" ;;
         surround) sed -i 's/OpusMultiEncoder.new_surround(rate,ch,1,.LowDelay)/OpusFixedMultiEncoder.new_surround_qext(rate,ch,1,.LowDelay,true)/' "$tmp/blood/main.blood" ;;
         multistream) sed -i 's/OpusMultiEncoder.new(/OpusFixedMultiEncoder.new_res24(/;s/OpusMultiDecoder.new_rate(/OpusFixedMultiDecoder.new_res24(/' "$tmp/blood/main.blood" ;;
@@ -151,10 +156,27 @@ repeats = int(os.environ.get("REPEATS", "5"))
 if repeats < 3:
     raise SystemExit("use at least three repeats")
 
-print(f"native build: {native_mode}, fixed: {os.environ.get('FIXED', '0')}, blood parallel: {os.environ.get('BLOOD_PARALLEL', '0')}, vbr: {os.environ.get('VBR', '0')}, qext96: {os.environ.get('QEXT96', '0')}, qext48: {os.environ.get('QEXT48', '0')}, qext active: {os.environ.get('QEXT_ACTIVE', '0')}, blood pgo: {os.environ.get('BLOOD_PGO', '0')}, blood cpu: {os.environ.get('BLOOD_CPU', 'default')}, recovery: {os.environ.get('RECOVERY', '0')}, mixed: {os.environ.get('MIXED', '0')}", flush=True)
+print(f"native build: {native_mode}, fixed: {os.environ.get('FIXED', '0')}, blood parallel: {os.environ.get('BLOOD_PARALLEL', '0')}, vbr: {os.environ.get('VBR', '0')}, qext96: {os.environ.get('QEXT96', '0')}, qext matrix: {os.environ.get('QEXT_MATRIX', '0')}, qext48: {os.environ.get('QEXT48', '0')}, qext active: {os.environ.get('QEXT_ACTIVE', '0')}, blood pgo: {os.environ.get('BLOOD_PGO', '0')}, blood cpu: {os.environ.get('BLOOD_CPU', 'default')}, recovery: {os.environ.get('RECOVERY', '0')}, mixed: {os.environ.get('MIXED', '0')}", flush=True)
 print("mode action format frames native_ms blood_ms blood/native checksum native_cpu_ms blood_cpu_ms cpu_ratio", flush=True)
 if bench == "codec" and os.environ.get("QEXT96") == "1":
-    cases = [("celt96", a, d + "/" + s) for a in ("encode", "decode") for d, s in (("2.5", "noise"), ("10", "impulse"), ("20", "noise"), ("20", "ramp"))]
+    if os.environ.get("QEXT_MATRIX") == "1":
+        profiles = (
+            (48000, 2, "2.5", 512000, "noise"),
+            (48000, 2, "10", 512000, "noise"),
+            (48000, 2, "20", 512000, "impulse"),
+            (96000, 2, "2.5", 256000, "noise"),
+            (96000, 2, "2.5", 512000, "noise"),
+            (96000, 2, "5", 512000, "noise"),
+            (96000, 2, "10", 256000, "impulse"),
+            (96000, 2, "10", 512000, "noise"),
+            (96000, 2, "20", 256000, "noise"),
+            (96000, 2, "20", 512000, "noise"),
+            (96000, 2, "20", 512000, "impulse"),
+            (96000, 1, "20", 256000, "noise"),
+        )
+        cases = [("celt96", "encode", f"{d}/{signal}/{rate}/{ch}/{bps}/9") for rate, ch, d, bps, signal in profiles]
+    else:
+        cases = [("celt96", a, d + "/" + s) for a in ("encode", "decode") for d, s in (("2.5", "noise"), ("10", "impulse"), ("20", "noise"), ("20", "ramp"))]
 elif bench == "reset":
     profiles = ("96000",) if os.environ.get("QEXT96") == "1" else ("16000", "48000")
     for rate in profiles:
