@@ -2,8 +2,36 @@
 namespace opus
 
 @inline
-priv fn celt_log2(x:f32) -> f32 {
+priv fn celt_log2_reference(x:f32)->f32 {
     (1.442695040888963387*x.to_f64().ln()).to_f32()
+}
+
+priv fn celt_log2_table()->[[f64;2];256] {
+    let table=[[0.0f64;2];256]
+    for i in 0..256u64 {
+        let m=1.0+i.to_f64()/256.0
+        table[i]=[1.442695040888963387*m.ln(),1.0/(8388608.0*m)]
+    }
+    table
+}
+
+priv const CELT_LOG2_TABLE:[[f64;2];256]=celt_log2_table()
+
+@inline
+@overflow(wrap)
+priv fn celt_log2(x:f32)->f32 {
+    let bits=x.to_bits()
+    let exp=bits>>23
+    if exp<82||exp>191 {return celt_log2_reference(x)}
+    let m=bits&0x7fffff
+    let row=CELT_LOG2_TABLE[(m>>15).to_u64()]
+    let d=(m&32767).to_f64()*row[1]
+    let log=d*(1.0+d*(-0.5+d*0.333333333333333333))
+    let v=(exp.to_i32()-127).to_f64()+row[0]+1.442695040888963387*log
+    // cubic remainder < 8.5e-11; keep a wider f64 rounding guard.
+    let lo=(v-1.0e-9).to_f32()
+    let hi=(v+1.0e-9).to_f32()
+    if lo.to_bits()==hi.to_bits() {lo} else {celt_log2_reference(x)}
 }
 
 /// Amplitude of each band and its logarithm relative to the long-term mean.

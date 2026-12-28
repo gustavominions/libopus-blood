@@ -1,0 +1,26 @@
+namespace opus
+
+@overflow(wrap)
+pub fn main()->u8 needs {std.sys.Stdio,std.sys.Env} fails {std.sys.IoError} {
+    let args=std.os.args()
+    if args.len()!=2 {return 2}
+    let first=std.num.parse_u64(args[0])??0
+    let end=std.num.parse_u64(args[1])??0
+    if first<82||end>192||first>=end {return 2}
+    let h:u64=14695981039346656037
+    for exp in first..end {
+        for mant in 0..8388608u64 {
+            let bits=((exp<<23)|mant).to_u32()
+            let x=std.f32.from_bits(bits)
+            let a=celt_log2_reference(x)
+            let b=celt_log2(x)
+            h=(h^a.to_bits().to_u64())*1099511628211
+            if a.to_bits()!=b.to_bits() {
+                std.sys.Stdio.write_out(std.bytes.of_str("mismatch $bits ${a.to_bits()} ${b.to_bits()}\n"))?
+                return 1
+            }
+        }
+    }
+    std.sys.Stdio.write_out(std.bytes.of_str("$first $end ${(end-first)*8388608} $h\n"))?
+    0
+}
