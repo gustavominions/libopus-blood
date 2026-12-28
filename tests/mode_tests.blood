@@ -6529,3 +6529,24 @@ test "fixed silk output preserves shift and interleave" {
         }
     }
 }
+
+test "stereo width and mean energy share exact products" {
+    let x=[0.0f32;257]
+    let seed=0x86ad71bdu32
+    let a=OpusWidth {}
+    let b=OpusWidth {}
+    for frames in [10u64,50,100,400] {
+        for n in 1..258u64 {
+            for i in 0..n {
+                seed=celt_rand(seed)
+                x[i]=if i%13==0 {0.0} else {seed.to_i16().to_f32()*(1.0/32768.0)}
+            }
+            let expected=enc_stereo_width(mut a,x[..n],frames)
+            let energy=enc_mean_energy(x[..n])
+            let (width,mean)=enc_stereo_width_energy(mut b,x[..n],frames)
+            assert width.to_bits()==expected.to_bits()&&mean.to_bits()==energy.to_bits()
+            assert a.xx.to_bits()==b.xx.to_bits()&&a.xy.to_bits()==b.xy.to_bits()&&a.yy.to_bits()==b.yy.to_bits()
+            assert a.smooth.to_bits()==b.smooth.to_bits()&&a.top.to_bits()==b.top.to_bits()
+        }
+    }
+}
