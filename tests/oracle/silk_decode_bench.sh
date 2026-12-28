@@ -65,20 +65,39 @@ if os.path.exists(f"{root}/base.bin"):
     names.insert(1, "base")
 qext = os.environ.get("QEXT96") == "1"
 force_stereo = os.environ.get("FORCE_STEREO") == "1"
-for rate in ((8000,12000,16000) if qext else (8000,12000,16000,48000)):
+hybrid=os.environ.get("HYBRID")=="1"
+long=os.environ.get("LONG")=="1"
+verify=os.environ.get("VERIFY")=="1" or long or hybrid
+cpu=os.environ.get("CPU")
+prefix=["taskset","-c",cpu] if cpu else []
+rates=(48000,) if hybrid else (8000,12000,16000) if qext else (8000,12000,16000,48000)
+durations=(10,20,40,60) if hybrid else (40,60) if long else (10,20)
+for rate in rates:
     out_rate = 96000 if qext else rate
     for ch in ((2,) if force_stereo else (1,2)):
-        for ms in (10, 20):
+        for ms in durations:
             path = f"{root}/packets"
-            subprocess.check_call([f"{root}/c", "generate", str(rate), str(ch), str(ms), path, str(out_rate), str(int(force_stereo))])
+            stereo=force_stereo or ((long or hybrid) and ch==2)
+            generate=[f"{root}/c", "generate", str(rate), str(ch), str(ms), path, str(out_rate), str(int(stereo))]
+            if hybrid: generate.append("hybrid")
+            subprocess.check_call(generate)
             for loss in ("normal", "loss"):
+                full={}
+                if verify:
+                    for name in names:
+                        cmd=[f"{root}/c","decode",path,loss] if name=="c" else [f"{root}/{name}.bin",path,loss]
+                        full[name]=subprocess.check_output(prefix+cmd+["verify"],text=True).strip()
+                    if "base" in full and full["base"]!=full["port"]:
+                        raise SystemExit("baseline PCM mismatch")
+                    if native=="scalar" and full["c"]!=full["port"]:
+                        raise SystemExit("native PCM mismatch")
                 times = {name: [] for name in names}
                 hashes = {}
                 for i in range(repeats):
                     for name in names[i % len(names):] + names[:i % len(names)]:
                         cmd = [f"{root}/c", "decode", path, loss] if name == "c" else [f"{root}/{name}.bin", path, loss]
                         before = resource.getrusage(resource.RUSAGE_CHILDREN)
-                        out = subprocess.check_output(cmd, text=True).strip()
+                        out = subprocess.check_output(prefix+cmd, text=True).strip()
                         after = resource.getrusage(resource.RUSAGE_CHILDREN)
                         if name in hashes and out != hashes[name]:
                             raise SystemExit("unstable checksum")
@@ -91,5 +110,5 @@ for rate in ((8000,12000,16000) if qext else (8000,12000,16000,48000)):
                     raise SystemExit("native checksum mismatch")
                 med = {name: statistics.median(times[name]) for name in names}
                 label = (rate,out_rate,ch,ms,loss) if qext else (rate,ch,ms,loss)
-                print(*label, med, "native_speed", round(med["c"]/med["port"], 3), "native_exact", exact, flush=True)
+                print(*label, med, "native_speed", round(med["c"]/med["port"], 3), "native_exact", exact, *(("full_pcm_exact",full["c"]==full["port"]) if verify else ()), flush=True)
 PY
