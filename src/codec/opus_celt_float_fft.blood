@@ -1101,6 +1101,44 @@ priv fn celt_cf_radix4_unit(mut re:[f32],mut im:[f32],at:u64) {
 
 @overflow(wrap)
 priv fn celt_float_fft_planar(mut re:[f32],mut im:[f32],n:u64,factors:[u64]) {
+    if n==120 {
+        for a in 0..30u64 {celt_cf_radix4_unit(mut re,mut im,4*a)}
+        for a in 0..15u64 {celt_cf_radix2_planar(mut re,mut im,8*a,4)}
+        for a in 0..5u64 {
+            for j in 0..2u64 {celt_cf_radix3x4(mut re,mut im,24*a,8,4*j,CELT_TWIDDLE_3_8,CELT_NATIVE_FFT480[321])}
+        }
+        let ya=celt_cf_twiddle(CELT_NATIVE_FFT480,96)
+        let yb=celt_cf_twiddle(CELT_NATIVE_FFT480,192)
+        for j in 0..6u64 {celt_cf_radix5x4(mut re,mut im,0,24,4*j,CELT_TWIDDLE_5_24,ya,yb)}
+        return
+    }
+    if n==240 {
+        for a in 0..60u64 {celt_cf_radix4_unit(mut re,mut im,4*a)}
+        for a in 0..15u64 {
+            for j in 0..1u64 {celt_cf_radix4x4(mut re,mut im,16*a,4,4*j,CELT_TWIDDLE_4_4,30)}
+        }
+        for a in 0..5u64 {
+            for j in 0..4u64 {celt_cf_radix3x4(mut re,mut im,48*a,16,4*j,CELT_TWIDDLE_3_16,CELT_NATIVE_FFT480[321])}
+        }
+        let ya=celt_cf_twiddle(CELT_NATIVE_FFT480,96)
+        let yb=celt_cf_twiddle(CELT_NATIVE_FFT480,192)
+        for j in 0..12u64 {celt_cf_radix5x4(mut re,mut im,0,48,4*j,CELT_TWIDDLE_5_48,ya,yb)}
+        return
+    }
+    if n==480 {
+        for a in 0..120u64 {celt_cf_radix4_unit(mut re,mut im,4*a)}
+        for a in 0..60u64 {celt_cf_radix2_planar(mut re,mut im,8*a,4)}
+        for a in 0..15u64 {
+            for j in 0..2u64 {celt_cf_radix4x4(mut re,mut im,32*a,8,4*j,CELT_TWIDDLE_4_8,15)}
+        }
+        for a in 0..5u64 {
+            for j in 0..8u64 {celt_cf_radix3x4(mut re,mut im,96*a,32,4*j,CELT_TWIDDLE_3_32,CELT_NATIVE_FFT480[321])}
+        }
+        let ya=celt_cf_twiddle(CELT_NATIVE_FFT480,96)
+        let yb=celt_cf_twiddle(CELT_NATIVE_FFT480,192)
+        for j in 0..24u64 {celt_cf_radix5x4(mut re,mut im,0,96,4*j,CELT_TWIDDLE_5_96,ya,yb)}
+        return
+    }
     let i=factors.len()/2
     while i>0 {
         i-=1
