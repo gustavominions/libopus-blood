@@ -183,6 +183,7 @@ pub fn parse_extensions(data:[u8],frames:u64) -> Option<Vec<PacketExtension>> {
     .Some(out)
 }
 
+@inline(always)
 priv fn extension_write_payload(mut out:Vec<u8>,limit:u64,data:[u8],ext:PacketExtension,last:bool) -> bool {
     if ext.id<32 {
         if ext.len>1||ext.len>limit-out.len() {return false}
@@ -196,26 +197,101 @@ priv fn extension_write_payload(mut out:Vec<u8>,limit:u64,data:[u8],ext:PacketEx
     true
 }
 
+priv fn generate_single_extensions(data:[u8],exts:[PacketExtension],limit:u64,pad:bool)->Option<Vec<u8>> {
+    let size=0u64
+    for i in 0..exts.len() {
+        let ext=exts[i]
+        if ext.id<3||ext.id>127||ext.frame!=0||ext.offset>data.len()||ext.len>data.len()-ext.offset||(ext.id<32&&ext.len>1) {return .None}
+        let extra=1+if ext.id>=32&&i+1<exts.len() {1+ext.len/255} else {0}
+        if extra>limit-size||ext.len>limit-size-extra {return .None}
+        size+=extra+ext.len
+    }
+    let out=Vec.with_capacity<u8>(if pad {limit} else {size})
+    if pad {out.resize_u8(limit-size,1)}
+    for i in 0..exts.len() {
+        let ext=exts[i]
+        let last=i+1==exts.len()
+        out.push((ext.id<<1)|if ext.id<32 {ext.len.to_u8()} else if last {0u8} else {1u8})
+        if !extension_write_payload(mut out,limit,data,ext,last) {return .None}
+    }
+    .Some(out)
+}
+
+priv fn generate_repeated_extensions(data:[u8],exts:[PacketExtension],count:u64,limit:u64,pad:bool)->Option<Vec<u8>> {
+    let last_long=exts.len()
+    for i in 0..exts.len() {if exts[i].id>=32 {last_long=i}}
+    let size=count+1
+    if size>limit {return .None}
+    for i in 0..exts.len() {
+        let ext=exts[i]
+        let extra=if ext.id>=32&&i!=last_long {1+ext.len/255} else {0}
+        if extra>limit-size||ext.len>limit-size-extra {return .None}
+        size+=extra+ext.len
+    }
+    let out=Vec.with_capacity<u8>(if pad {limit} else {size})
+    if pad {out.resize_u8(limit-size,1)}
+    for i in 0..count {
+        let ext=exts[i]
+        out.push((ext.id<<1)|if ext.id<32 {ext.len.to_u8()} else {1u8})
+        if !extension_write_payload(mut out,limit,data,ext,false) {return .None}
+    }
+    out.push(4)
+    for i in count..exts.len() {
+        if !extension_write_payload(mut out,limit,data,exts[i],i==last_long) {return .None}
+    }
+    .Some(out)
+}
+
 pub fn generate_extensions(data:[u8],exts:[PacketExtension],frames:u64,limit:u64,pad:bool) -> Option<Vec<u8>> {
     if frames==0||frames>48 {return .None}
+    if exts.is_empty() {return .Some(if pad {Vec.filled(limit,1u8)} else {Vec.new<u8>()})}
+    if frames==1 {return generate_single_extensions(data,exts,limit,pad)}
     let counts=[0u64;48]
+    let ordered=true
+    let previous=0u64
+    let reserve=0u64
     for ext in exts {
         if ext.id<3||ext.id>127||ext.frame>=frames||ext.offset>data.len()||ext.len>data.len()-ext.offset||(ext.id<32&&ext.len>1) {return .None}
         counts[ext.frame]+=1
+        if ext.frame<previous {ordered=false}
+        previous=ext.frame
+        let extra=1+if ext.id>=32 {1+ext.len/255} else {0}
+        if ext.len>limit-reserve||extra>limit-reserve-ext.len {reserve=limit}
+        else {reserve+=ext.len+extra}
     }
+    if ordered&&counts[0]!=0 {
+        let repeat=true
+        for f in 1..frames {if counts[f]!=counts[0] {repeat=false;break}}
+        if repeat {
+            let same=true
+            for f in 1..frames {
+                for i in 0..counts[0] {
+                    let a=exts[i]
+                    let b=exts[f*counts[0]+i]
+                    if a.id!=b.id||(a.id<32&&a.len!=b.len) {same=false;break}
+                }
+                if !same {break}
+            }
+            if same {return generate_repeated_extensions(data,exts,counts[0],limit,pad)}
+        }
+    }
+    reserve+=std.num.min(limit-reserve,3*(frames-1))
     let current=[0u64;48]
     let end=[0u64;48]
     let total:u64=0
     for f in 0..frames {current[f]=total;total+=counts[f];end[f]=total}
-    let order=Vec.filled(exts.len(),0u64)
-    let fill=current
-    for i in 0..exts.len() {
-        let f=exts[i].frame
-        order[fill[f]]=i
-        fill[f]+=1
+    let order=Vec.new<u64>()
+    if !ordered {
+        order=Vec.filled(exts.len(),0u64)
+        let fill=current
+        for i in 0..exts.len() {
+            let f=exts[i].frame
+            order[fill[f]]=i
+            fill[f]+=1
+        }
     }
     let repeat=current
-    let out=Vec.new<u8>()
+    let out=Vec.with_capacity<u8>(if pad {limit} else {reserve})
     let written:u64=0
     let frame:u64=0
     for f in 0..frames {
@@ -223,11 +299,11 @@ pub fn generate_extensions(data:[u8],exts:[PacketExtension],frames:u64,limit:u64
         let repeat_count:u64=0
         if f+1<frames {
             while repeat[f]<end[f] {
-                let ext=exts[order[repeat[f]]]
+                let ext=exts[if ordered {repeat[f]} else {order[repeat[f]]}]
                 let can=true
                 for g in f+1..frames {
                     if repeat[g]>=end[g] {can=false;break}
-                    let other=exts[order[repeat[g]]]
+                    let other=exts[if ordered {repeat[g]} else {order[repeat[g]]}]
                     if ext.id!=other.id||(ext.id<32&&ext.len!=other.len) {can=false;break}
                 }
                 if !can {break}
@@ -244,7 +320,7 @@ pub fn generate_extensions(data:[u8],exts:[PacketExtension],frames:u64,limit:u64
                 frame=f
             }
             if out.len()>=limit {return .None}
-            let ext=exts[order[current[f]]]
+            let ext=exts[if ordered {current[f]} else {order[current[f]]}]
             let last=written+1==exts.len()
             out.push((ext.id<<1)|if ext.id<32 {ext.len.to_u8()} else if last {0u8} else {1u8})
             if !extension_write_payload(mut out,limit,data,ext,last) {return .None}
@@ -256,7 +332,7 @@ pub fn generate_extensions(data:[u8],exts:[PacketExtension],frames:u64,limit:u64
                 out.push(if last {4} else {5})
                 for g in f+1..frames {
                     while current[g]<repeat[g] {
-                        let ext=exts[order[current[g]]]
+                        let ext=exts[if ordered {current[g]} else {order[current[g]]}]
                         if !extension_write_payload(mut out,limit,data,ext,last&&g==frames-1&&current[g]==last_long) {return .None}
                         current[g]+=1
                         written+=1
@@ -267,10 +343,11 @@ pub fn generate_extensions(data:[u8],exts:[PacketExtension],frames:u64,limit:u64
         }
     }
     if pad&&out.len()<limit {
-        let padded=Vec.with_capacity<u8>(limit)
-        padded.resize_u8(limit-out.len(),1)
-        padded.push_bytes(out.view_of())
-        return .Some(padded)
+        let n=out.len()
+        let gap=limit-n
+        out.resize_u8(limit,1)
+        out.items.copy_within(gap,0,n)
+        for i in 0..std.num.min(gap,n) {out[i]=1}
     }
     .Some(out)
 }

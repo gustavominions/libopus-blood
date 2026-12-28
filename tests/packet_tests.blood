@@ -467,3 +467,57 @@ test "unpad single frame stream prefixes" {
     assert try {let _=opus.packet.unpad_multistream_into([128u8,20,0],2,mut out)?;false} catch {opus.packet.PacketError.BadFrameSize=>true,_=>false}
     assert out==[128u8].to_vec()
 }
+
+test "single frame extension size and padding" {
+    let payload=Vec.filled(512,0u8)
+    for i in 0..payload.len() {payload[i]=(i%251).to_u8()}
+    let exts=[opus.packet.PacketExtension {id:3,frame:0,offset:0,len:1},
+        opus.packet.PacketExtension {id:32,frame:0,offset:1,len:255},
+        opus.packet.PacketExtension {id:127,frame:0,offset:256,len:256}]
+    assert opus.packet.generate_extensions(payload,exts,1,516,false) is .None
+    let data=match opus.packet.generate_extensions(payload,exts,1,517,false) {.Some(v)=>v,_=>{assert false;return}}
+    assert data.len()==517
+    assert data[0]==7&&data[2]==65&&data[3]==255&&data[4]==0
+    assert data[260]==254
+    let padded=match opus.packet.generate_extensions(payload,exts,1,777,true) {.Some(v)=>v,_=>{assert false;return}}
+    assert padded.len()==777
+    for v in padded[..260] {assert v==1}
+    assert padded[260..]==data[..]
+    assert opus.packet.generate_extensions(payload,[],1,0,false) is .Some
+    let empty=match opus.packet.generate_extensions(payload,[],1,32,true) {.Some(v)=>v,_=>{assert false;return}}
+    assert empty==Vec.filled(32,1u8)
+    assert opus.packet.generate_extensions(payload,[opus.packet.PacketExtension {id:2,frame:0,offset:0,len:0}],1,32,false) is .None
+    assert opus.packet.generate_extensions(payload,[opus.packet.PacketExtension {id:4,frame:1,offset:0,len:0}],1,32,false) is .None
+    assert opus.packet.generate_extensions(payload,[opus.packet.PacketExtension {id:4,frame:0,offset:0,len:2}],1,32,false) is .None
+    assert opus.packet.generate_extensions(payload,[opus.packet.PacketExtension {id:32,frame:0,offset:511,len:2}],1,32,false) is .None
+}
+
+test "extension generation repeated and reordered frames" {
+    let payload=Vec.filled(1024,0u8)
+    for i in 0..payload.len() {payload[i]=(i%251).to_u8()}
+    for frames in [2u64,8,48] {
+        let exts=Vec.new<opus.packet.PacketExtension>()
+        for f in 0..frames {
+            exts.push(opus.packet.PacketExtension {id:33,frame:f,offset:f,len:255+f%3})
+            exts.push(opus.packet.PacketExtension {id:4,frame:f,offset:300+f,len:1})
+            exts.push(opus.packet.PacketExtension {id:34,frame:f,offset:400+f,len:3+f%5})
+            exts.push(opus.packet.PacketExtension {id:5,frame:f,offset:700+f,len:0})
+        }
+        let reversed=Vec.new<opus.packet.PacketExtension>()
+        for i in 0..frames {
+            let f=frames-1-i
+            for j in 0..4u64 {reversed.push(exts[4*f+j].clone())}
+        }
+        let raw=match opus.packet.generate_extensions(payload,exts,frames,16384,false) {.Some(v)=>v,_=>{assert false;return}}
+        assert opus.packet.generate_extensions(payload,reversed,frames,raw.len(),false) is .Some(v)&&v==raw
+        assert opus.packet.generate_extensions(payload,exts,frames,raw.len()-1,false) is .None
+        let padded=match opus.packet.generate_extensions(payload,exts,frames,raw.len()+257,true) {.Some(v)=>v,_=>{assert false;return}}
+        assert padded[257..]==raw[..]
+        for v in padded[..257] {assert v==1}
+        let partial=exts[..exts.len()-1]
+        let raw=match opus.packet.generate_extensions(payload,partial,frames,16384,false) {.Some(v)=>v,_=>{assert false;return}}
+        let padded=match opus.packet.generate_extensions(payload,partial,frames,raw.len()+257,true) {.Some(v)=>v,_=>{assert false;return}}
+        assert padded[257..]==raw[..]
+        for v in padded[..257] {assert v==1}
+    }
+}
