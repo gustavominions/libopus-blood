@@ -6645,3 +6645,38 @@ test "stereo high pass preserves output and state" {
         }
     }
 }
+
+test "prefilter cancellation agrees when the interval decides" {
+    let pre=[0.0f32;8210]
+    let x=[0.0f32;8210]
+    let seed:u32=0x51a2b480
+    let accepted=0u64
+    for n in [1u64,7,8,9,31,120,240,480,960,1920,4096] {
+        let history=8u64
+        let overlap=4u64
+        let span=n+history
+        let stride=n+overlap
+        for chans in 1..3u64 {
+            for trial in 0..128u64 {
+                let gain=(trial%9).to_f32()*0.09375
+                for c in 0..chans {
+                    for j in 0..n {
+                        seed=celt_rand(seed)
+                        let v=if trial%7==0 {std.f32.from_bits(seed)} else if trial%7==1 {0.0} else {seed.to_i16().to_f32()/32768.0}
+                        pre[c*span+history+j]=v
+                        let ratio=match trial%6 {0=>1.0,1=>0.5,2=>2.0,3=>0.99+0.0002*(trial%101).to_f32(),4=>1.01+0.25*gain+0.00001*((trial%5).to_i32()-2).to_f32(),_=>0.99-0.25*gain+0.00001*((trial%5).to_i32()-2).to_f32()}
+                        x[c*stride+overlap+j]=v*ratio
+                    }
+                }
+                let exact=enc_cancel_scalar(pre,x,span,history,n,stride,overlap,chans,gain)
+                assert enc_prefilter_cancel(pre,x,span,history,n,stride,overlap,chans,gain,true)==exact
+                assert enc_prefilter_cancel(pre,x,span,history,n,stride,overlap,chans,gain,false)==exact
+                if enc_cancel_fast(pre,x,span,history,n,stride,overlap,chans,gain) is .Some(v) {
+                    assert v==exact
+                    accepted+=1
+                }
+            }
+        }
+    }
+    assert accepted>1024
+}

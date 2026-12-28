@@ -323,6 +323,78 @@ priv fn enc_prefilter_lazy(mut s:CeltEncoder,mut x:[f32],mut pre:[f32],mut t:[f3
     (old,new,code)
 }
 
+@inline(always)
+@overflow(wrap)
+priv fn enc_fast_abs_pair(x:[f32],y:[f32])->(f32,f32) {
+    let a=std.simd.f32x8.splat(0.0)
+    let b=std.simd.f32x8.splat(0.0)
+    let j=0u64
+    while j+8<=x.len() {
+        a+=std.simd.f32x8.abs(std.simd.f32x8.load_slice(x,j))
+        b+=std.simd.f32x8.abs(std.simd.f32x8.load_slice(y,j))
+        j+=8
+    }
+    let xsum=std.simd.f32x8.reduce_add(a)
+    let ysum=std.simd.f32x8.reduce_add(b)
+    for i in j..x.len() {xsum+=x[i].abs();ysum+=y[i].abs()}
+    (xsum,ysum)
+}
+
+@overflow(wrap)
+priv fn enc_cancel_fast(pre:[f32],x:[f32],span:u64,history:u64,n:u64,stride:u64,overlap:u64,chans:u64,gain:f32)->Option<bool> {
+    let before=[0.0f32;2]
+    let after=[0.0f32;2]
+    for c in 0..chans {
+        let (a,b)=enc_fast_abs_pair(pre[c*span+history..c*span+history+n],x[c*stride+overlap..c*stride+overlap+n])
+        before[c]=a
+        after[c]=b
+    }
+    let total=before[0]+before[1]+after[0]+after[1]
+    if !(total>=0.0&&total<=1.0e20&&gain>=0.0&&gain<=0.75) {return .None}
+    let margin=0.002*total+1.0e-20 // covers both sum orders and comparisons for n <= 4096.
+    if chans==1 {
+        if after[0]>before[0]+margin {return .Some(true)}
+        if after[0]<=before[0]-margin {return .Some(false)}
+        return .None
+    }
+    let a=0.25*gain*before[0]+0.01*before[1]
+    let b=0.25*gain*before[1]+0.01*before[0]
+    let d0=after[0]-before[0]
+    let d1=after[1]-before[1]
+    let e0=before[0]-after[0]
+    let e1=before[1]-after[1]
+    if d0>a+margin||d1>b+margin||(e0<a-margin&&e1<b-margin) {return .Some(true)}
+    if d0<=a-margin&&d1<=b-margin&&(e0>=a+margin||e1>=b+margin) {return .Some(false)}
+    .None
+}
+
+@overflow(wrap)
+priv fn enc_cancel_scalar(pre:[f32],x:[f32],span:u64,history:u64,n:u64,stride:u64,overlap:u64,chans:u64,gain:f32)->bool {
+    let before=[0.0f32;2]
+    let after=[0.0f32;2]
+    for c in 0..chans {
+        let src=pre[c*span..(c+1)*span]
+        let at=c*stride+overlap
+        for i in 0..n {before[c]+=src[history+i].abs();after[c]+=x[at+i].abs()}
+    }
+    let cancel=after[0]>before[0]
+    if chans==2 {
+        let a=0.25*gain*before[0]+0.01*before[1]
+        let b=0.25*gain*before[1]+0.01*before[0]
+        cancel=after[0]-before[0]>a||after[1]-before[1]>b||(before[0]-after[0]<a&&before[1]-after[1]<b)
+    }
+    cancel
+}
+
+@inline(never)
+@overflow(wrap)
+priv fn enc_prefilter_cancel(pre:[f32],x:[f32],span:u64,history:u64,n:u64,stride:u64,overlap:u64,chans:u64,gain:f32,fast:bool)->bool {
+    if fast {
+        if enc_cancel_fast(pre,x,span,history,n,stride,overlap,chans,gain) is .Some(v) {return v}
+    }
+    enc_cancel_scalar(pre,x,span,history,n,stride,overlap,chans,gain)
+}
+
 @overflow(wrap)
 priv fn enc_prefilter_impl(mut s: CeltEncoder,mut x: [f32],mut pre: [f32],mut t: [f32],mut t1: [f32],n: u64,stride: u64,short: u64,window: [f32],on: bool,bytes: i32,tone: CeltTone,estimate: f32,scale:u64,deferred:bool) -> (CeltComb, u32) {
     let history=ENC_PAST*scale
@@ -384,8 +456,6 @@ priv fn enc_prefilter_impl(mut s: CeltEncoder,mut x: [f32],mut pre: [f32],mut t:
         }
         return (new,code)
     }
-    let before=[0.0f32;2]
-    let after=[0.0f32;2]
     for c in 0..s.chans {
         let at=c*stride
         let src=pre[c*span..(c+1)*span]
@@ -395,14 +465,8 @@ priv fn enc_prefilter_impl(mut s: CeltEncoder,mut x: [f32],mut pre: [f32],mut t:
         } else {
             enc_comb_mode(mut x[at+overlap..at+overlap+n],src,old,new,window,offset,false,scale)
         }
-        for i in 0..n { before[c]+=src[history+i].abs(); after[c]+=x[at+overlap+i].abs() }
     }
-    let cancel=after[0]>before[0]
-    if s.chans==2 {
-        let a=0.25*new.gain*before[0]+0.01*before[1]
-        let b=0.25*new.gain*before[1]+0.01*before[0]
-        cancel=after[0]-before[0]>a || after[1]-before[1]>b || (before[0]-after[0]<a && before[1]-after[1]<b)
-    }
+    let cancel=enc_prefilter_cancel(pre,x,span,history,n,stride,overlap,s.chans,new.gain,scale==2&&n>=480&&n<=4096)
     if cancel {
         new.gain=0.0
         code=0
