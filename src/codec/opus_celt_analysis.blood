@@ -502,6 +502,23 @@ priv fn enc_median5(x: [f32], at: u64) -> f32 {
     if t2 < t3 { std.f32.min(t1, t3) } else { std.f32.min(t2, t4) }
 }
 
+@inline(always)
+priv fn enc_follow_median8(x:[f32],at:u64,mut follow:[f32],offset:u64) {
+    let a=std.simd.f32x8.load_slice(x,at)
+    let b=std.simd.f32x8.load_slice(x,at+1)
+    let c=std.simd.f32x8.load_slice(x,at+2)
+    let d=std.simd.f32x8.load_slice(x,at+3)
+    let e=std.simd.f32x8.load_slice(x,at+4)
+    let f=std.simd.f32x8.load_slice(follow,offset)
+    let lo=std.simd.f32x8.max(std.simd.f32x8.min(a,b),std.simd.f32x8.min(c,d))
+    let hi=std.simd.f32x8.min(std.simd.f32x8.max(a,b),std.simd.f32x8.max(c,d))
+    let m=std.simd.f32x8.min(std.simd.f32x8.max(lo,hi),std.simd.f32x8.max(std.simd.f32x8.min(lo,hi),e))
+    let r=std.simd.f32x8.max(f,m-std.simd.f32x8.splat(1.0))
+    if !((a==a)&(b==b)&(c==c)&(d==d)&(e==e)&(f==f)).all()||(r==std.simd.f32x8.splat(0.0)).any() {
+        for j in 0..8u64 {follow[offset+j]=std.f32.max(follow[offset+j],enc_median5(x,at+j)-1.0)}
+    } else {std.simd.f32x8.store_slice(r,mut follow,offset)}
+}
+
 @inline
 @overflow(wrap)
 priv fn enc_median3(x: [f32], at: u64) -> f32 {
@@ -604,7 +621,9 @@ priv fn enc_boosts_mode_selected(bands: [i16],logn: [i16],log: [f32],log2: [f32]
             i -= 1
             follow[b + i] = std.f32.min(follow[b + i], std.f32.min(follow[b + i + 1] + 2.0, e[i]))
         }
-        for i in 2..end - 2 { follow[b + i] = std.f32.max(follow[b + i], enc_median5(e, i - 2) - 1.0) }
+        let j=2u64
+        while j+8<=end-2 {enc_follow_median8(e,j-2,mut follow,b+j);j+=8}
+        while j<end-2 {follow[b+j]=std.f32.max(follow[b+j],enc_median5(e,j-2)-1.0);j+=1}
         let t = enc_median3(e, 0) - 1.0
         follow[b] = std.f32.max(follow[b], t)
         follow[b + 1] = std.f32.max(follow[b + 1], t)
